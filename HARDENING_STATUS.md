@@ -684,6 +684,16 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - `hardened.1` also put the password into the settings of the user who had set it, where each of his programs can read it. As soon as the
   service has the password, the programs of RustDesk that this user runs remove it there, and from what is left of damaged settings. For
   another account that happens at its next logon. (tested) Whoever has read it before still knows it; only a new password helps against that.
+- `rustdesk-viewer.exe` is the viewer in a single file, for a computer of somebody else (`libs/portable/src/viewer_starter.rs`, `src/viewer_file.rs`). It
+  needs no rights and installs nothing. **Nobody has opened it on Windows yet**; there it is only compiled.
+  - Its settings lie in memory in place of all files, and it asks no service, opens no port and takes no password for this computer. No setting or
+    argument of the installed program leads there, and a service refuses it. (tested on Linux, with each kind of setting, in a process that the
+    kernel ends at the first system call that could change a file)
+  - The program lies in a folder that only this account can open, as administrator only administrators. Each file is held against changes and compared
+    then. DLLs come from there and from Windows only. The folder goes at the end, or at the next start after a power cut.
+  - At the end, what came from the remote computer goes from the clipboard. Before that, it is marked for no history and no cloud.
+  - A folder beside the file keeps addresses and settings if the user wants that, and never a password or a ticket. A second copy changes nothing
+    there, and a stick that was away gets what it has missed. (tested on Linux)
 - Whether a local program is ours is decided by the names that the kernel gives, without opening its file.
 - An update that the owner starts in the RustDesk terminal goes on when the terminal ends with the service. (used) This needs a
   version that already has it, so it works from the second update on.
@@ -969,7 +979,6 @@ if it does not make the program much larger or easier to attack.
 | --- | --- |
 | A Windows computer without a monitor shows nothing | Back: ship the signed driver and use it only when there is no display. |
 | Video coding by the graphics hardware | Back: encoding first, decoding with the system's own decoders later. AV1 stays out. |
-| Using it on Windows without installation | Back as a portable viewer. |
 | A terminal with administrator rights on Windows | Back, with the user's own elevated token. |
 | Sending a stored system password by a click | Later. Only by a click, never by itself. |
 | Files and pictures from the host to an iOS viewer | Back, with a limit of size. |

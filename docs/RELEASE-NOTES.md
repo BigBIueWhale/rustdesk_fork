@@ -108,7 +108,9 @@ These limits come from the former releases, and end when that computer is update
 - **Windows, coming from `hardened.1`:** that release also left the password in the settings of the user who had set it, where every program of his
   could read it. This one removes it there. If you do not trust all programs that have run on that computer, set a new password.
 - **Windows: setting the password** opens a small window that asks for administrator rights. `rustdesk --password` needs them too.
-- **Windows: `rustdesk-setup.exe` installs.** The former one also ran the program without installing it when you just opened it. That is gone for now.
+- **Windows: `rustdesk-setup.exe` installs.** The former one also ran the program without installing it when you just opened it. There is a file of its own
+  for that now, `rustdesk-1.4.7-hardened.7-viewer.exe`. It can only control others, and keeps nothing on the computer
+  ([more](DEPLOYMENT.md#on-a-computer-that-is-not-yours)). The former one left addresses and passwords behind.
 - **Linux without a desktop and without a login screen,** for example after a failed update of a graphics driver: after 30 seconds the terminal and
   the files are there, with the rights of **root**.
 - **A sleeping computer can be woken:** "Wake up" in its menu, through another of your computers that is awake there. Both need the new version, and

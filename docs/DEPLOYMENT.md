@@ -40,6 +40,36 @@ the window of the program.
 - `rustdesk-setup.exe --silent-install` asks nothing and returns 0 for success, 3010 if Windows has to be restarted to finish, and
   another number for a failure. It never restarts Windows itself.
 
+## On a computer that is not yours
+
+To reach your computers from there, nothing has to be installed, and you need no rights on it.
+
+**On Windows,** open `rustdesk-1.4.7-hardened.7-viewer.exe`, for example from a stick. It can only control others; nobody can reach the computer
+through it. It does not touch a RustDesk that is installed there. When you close it, it has forgotten all addresses, passwords and settings, and removes its
+own files and what it has put into the clipboard.
+
+- *Take your computers along:* "Keep settings beside this file" in the settings puts addresses, names and settings into a folder on the stick. Passwords
+  never get there. Whoever finds the stick can read the rest.
+- *Windows warns of the file* because nobody known to Microsoft has signed it: *More info*, then *Run anyway*. [Check it](RELEASE-VERIFICATION.md)
+  before, on a computer of yours. If the rules of a company allow only installed programs, or *Smart App Control* is on, it does not start.
+- *If it could not clean up,* because the power failed or somebody ended it in the task manager, the files of the program stay in
+  `%LOCALAPPDATA%\RustDesk Viewer`, with nothing of yours in them. The next start there removes them, or you do.
+
+**What no program can prevent:** the computer belongs to somebody else. It can record what you type and see, the password too. So set a different password
+on the host afterwards, from a computer that you trust. Windows also notes that a program with this name has run, and the network sees which address
+you connect to.
+
+**On Debian and Ubuntu,** unpack the package instead of installing it, and give the program an empty home folder:
+
+```sh
+dpkg-deb -x rustdesk-1.4.7-hardened.7.deb viewer
+mkdir viewer/home
+XAUTHORITY=${XAUTHORITY:-$HOME/.Xauthority} HOME=$PWD/viewer/home XDG_CONFIG_HOME= viewer/usr/share/rustdesk/rustdesk
+rm -r viewer
+```
+
+All that it keeps lies in `viewer/home` until the last line. It needs the libraries of an ordinary desktop.
+
 ## Make it reachable
 
 The program listens on **TCP port 21118**, IPv4 and IPv6, and on nothing else.

@@ -13,7 +13,7 @@ use hbb_common::{
         ClipboardPart, Cliprdr, CliprdrFileContentsResponse, CliprdrServerFormatDataResponse, Message, MultiClipboards,
     },
     protobuf::Message as _,
-    tcp::{moving::Signals, WriterReceipt},
+    tcp::{moving::{Signals, REPORT_MESSAGE}, WriterReceipt},
     ResultType, Stream,
 };
 use std::{
@@ -45,7 +45,7 @@ const MAX_ARRIVING_BYTES: usize = if cfg!(any(target_os = "android", target_os =
 const MAX_MESSAGE_BYTES: usize = hbb_common::cpace::MAX_SESSION_PACKET - 1024;
 
 /// Between two parts other messages are sent, so this decides how long they may have to wait.
-/// On a line of 10 Mbit/s that is a twentieth of a second.
+/// On a line of 10 Mbit/s that is a twentieth of a second. On a slow one the parts are smaller, see `Way::piece`.
 const PART_BYTES: usize = 64 * 1024;
 
 /// The most that an answer with the content of a file has on the wire: `clipboard::MAX_FILE_CONTENTS_BYTES`, and its header.
@@ -82,7 +82,7 @@ const RESPONSE_FAIL: i32 = 2;
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Peer {
     pub(crate) takes_parts: bool,
-    /// Also of the content of files.
+    /// Also of the content of files. Such a program also reports each part as soon as it has it (`REPORT_MESSAGE`).
     takes_contents: bool,
     /// Phones put nothing but text on their clipboard.
     phone: bool,
@@ -375,9 +375,9 @@ impl Parts {
         Self { clip: CLIP.fetch_add(1, Ordering::Relaxed), whole, data, sent: 0 }
     }
 
-    /// The next part, and whether another one follows.
-    fn take(&mut self) -> (Message, bool) {
-        let end = self.data.len().min(self.sent + PART_BYTES);
+    /// The next part of at most so many bytes, and whether another one follows.
+    fn take(&mut self, most: usize) -> (Message, bool) {
+        let end = self.data.len().min(self.sent + most);
         let mut message = Message::new();
         message.set_clipboard_part(ClipboardPart {
             clip: self.clip,
@@ -413,6 +413,16 @@ pub(crate) struct Way {
     /// All that was sent so far, and how much of it was on the line at the last look.
     sent: u64,
     on_line: usize,
+    /// Whether the peer confirms each piece at once. One up to 1.4.7-hardened.6 waits until 64 KiB have come together, or for a
+    /// tenth of a second.
+    confirms_pieces: bool,
+    /// How large the next pieces are. Whoever types waits for the one that is on the line, so it takes that no longer than
+    /// `PIECE_TAKES`, as far as that is possible.
+    piece: usize,
+    /// How many bytes a second the line has carried when it was full, with the pictures and everything else.
+    speed: Option<f64>,
+    /// Of all that was ever sent on the connection, how much had to go before the last part that has arrived, and with it.
+    passed: u64,
     /// The peer confirms something so long at once, and what is shorter only after a while, so that says nothing. But small
     /// messages that follow each other are confirmed as soon as so much has come together.
     parts: VecDeque<Part>,
@@ -422,11 +432,16 @@ pub(crate) struct Way {
     fastest: Option<(Duration, Instant)>,
     /// Until then the room grows fast.
     was_full: bool,
+    /// What was sent before this was held up by a pause of the network, and says nothing about the line.
+    held_up: Option<u64>,
     round: Option<Round>,
 }
 
 struct Part {
     sent: Instant,
+    bytes: usize,
+    /// Of all that was ever sent on the connection, how much goes before it, and with it.
+    total: u64,
     /// How much was sent before it, ever.
     before: u64,
     /// How much was on the line, with this part.
@@ -438,38 +453,78 @@ struct Round {
     began: Instant,
     sent: u64,
     confirmed: u64,
+    passed: u64,
     shortest: Duration,
 }
 
 impl Default for Way {
     fn default() -> Self {
-        Self { room: 4 * PART_BYTES, ramp: Self::BEGIN, sent: 0, on_line: 0, parts: VecDeque::new(), small: 0, fastest: None, was_full: false, round: None }
+        Self {
+            room: 4 * PART_BYTES,
+            ramp: 2 * PART_BYTES,
+            sent: 0,
+            on_line: 0,
+            confirms_pieces: false,
+            piece: PART_BYTES,
+            speed: None,
+            passed: 0,
+            parts: VecDeque::new(),
+            small: 0,
+            fastest: None,
+            was_full: false,
+            held_up: None,
+            round: None,
+        }
     }
 }
 
 impl Way {
-    const LEAST: usize = PART_BYTES;
-    const BEGIN: usize = 2 * PART_BYTES;
     const MOST: usize = 8 << 20;
+    /// In seconds.
+    const PIECE_TAKES: f64 = 0.08;
+    /// So much of what the line carries may be on it at the most to get half of it beside the pictures. In seconds as well.
+    const CROWDED: f64 = 0.3;
+    /// Before anything is known about the line.
+    const FIRST_PIECE: usize = PART_BYTES / 2;
     /// Parts that all take so much longer than the fastest one wait for others. Pictures and input wait as long.
     const FULL: Duration = Duration::from_millis(40);
+    /// So much longer it takes when the network was away for a moment. If the next parts take as long, it is the line.
+    const PAUSE: Duration = Duration::from_secs(1);
     /// Without anything that waits, the line would stand still now and then.
     const WAITS: Duration = Duration::from_millis(15);
     /// The session can have moved to another network, so the fastest part does not count for ever.
     const MEASURED_FOR: Duration = Duration::from_secs(10);
-    /// There is always something small on the line.
-    const SMALL: usize = PART_BYTES / 2;
-    /// The peer confirms what is shorter than a piece only when so much has come together, or after a tenth of a second. So many
-    /// small files may be on the line that it does not have to wait for that.
-    const LEAST_OF_SMALL: usize = PART_BYTES * 3 / 2;
+    /// The peer confirms small messages only when so much has come together, or after a tenth of a second. So many small files may
+    /// be on the line that it does not have to wait for that.
+    const MOST_OF_SMALL: usize = PART_BYTES * 3 / 2;
+    /// In seconds.
+    const CONFIRMS_SMALL_AFTER: f64 = 0.1;
 
-    pub(crate) fn sends(&mut self, bytes: usize, now: Instant) {
+    /// The peer takes pieces of every size, and confirms each at once.
+    pub(crate) fn peer_confirms_pieces(&mut self) {
+        if !self.confirms_pieces {
+            self.confirms_pieces = true;
+            self.piece = Self::FIRST_PIECE;
+            self.ramp = self.ramp.min(2 * self.piece);
+        }
+    }
+
+    pub(crate) fn piece(&self) -> usize { self.piece }
+
+    /// With less than this, the line would stand still between two pieces. The way to the peer counts more if they are small.
+    fn least(&self) -> usize {
+        // A piece has a header, too.
+        if self.piece < PART_BYTES { self.piece * 3 / 2 + 64 } else { PART_BYTES }
+    }
+
+    /// `total` is all that was ever sent on the connection, with this.
+    pub(crate) fn sends(&mut self, bytes: usize, total: u64, now: Instant) {
         let was_empty = self.parts.is_empty();
         self.on_line += bytes;
         self.small += bytes;
-        if self.small >= PART_BYTES {
-            self.small = 0;
-            self.parts.push_back(Part { sent: now, before: self.sent, on_line: self.on_line });
+        if self.small >= PART_BYTES || self.confirms_pieces && bytes >= REPORT_MESSAGE {
+            let bytes = std::mem::take(&mut self.small);
+            self.parts.push_back(Part { sent: now, bytes, total, before: self.sent, on_line: self.on_line });
             if was_empty {
                 self.round = Some(self.round_from(now));
             }
@@ -478,7 +533,7 @@ impl Way {
     }
 
     fn round_from(&self, now: Instant) -> Round {
-        Round { began: now, sent: self.sent, confirmed: self.confirmed(), shortest: Duration::MAX }
+        Round { began: now, sent: self.sent, confirmed: self.confirmed(), passed: self.passed, shortest: Duration::MAX }
     }
 
     fn confirmed(&self) -> u64 { self.sent.saturating_sub(self.on_line as u64) }
@@ -488,15 +543,20 @@ impl Way {
         self.on_line = unconfirmed;
         while self.parts.front().map_or(false, |part| (unconfirmed as u64) < self.sent - part.before) {
             let Some(part) = self.parts.pop_front() else { return };
-            let took = now.saturating_duration_since(part.sent);
-            self.ramp = (self.ramp + PART_BYTES).min(Self::MOST);
-            let (is_alone, is_outdated) = (part.on_line < 2 * PART_BYTES, self.is_outdated(now));
+            self.passed = part.total;
+            if self.held_up.map_or(false, |sent| part.before < sent) {
+                self.round = Some(self.round_from(now));
+                continue;
+            }
+            let took = self.as_if_it_was(self.piece, now.saturating_duration_since(part.sent), part.bytes);
+            self.ramp = (self.ramp + part.bytes).min(Self::MOST);
+            let (is_alone, is_outdated) = (part.on_line < 2 * part.bytes, self.is_outdated(now));
             let fastest = match self.fastest {
                 Some((fastest, _)) if took > fastest && !(is_alone && is_outdated) => fastest,
                 _ => {
                     self.fastest = Some((took, now));
                     if is_outdated {
-                        self.ramp = Self::BEGIN;
+                        self.ramp = 2 * self.piece;
                     }
                     took
                 }
@@ -511,17 +571,66 @@ impl Way {
 
     fn end_round(&mut self, on_line: usize, fastest: Duration, now: Instant) {
         let Some(round) = self.round.replace(self.round_from(now)) else { return };
+        if round.shortest > fastest + Self::PAUSE && self.held_up.is_none() {
+            self.held_up = Some(self.sent);
+            return;
+        }
+        self.held_up = None;
         let went = self.confirmed().saturating_sub(round.confirmed);
+        let a_second = |bytes: u64| bytes as f64 / now.saturating_duration_since(round.began).as_secs_f64().max(0.000_1);
+        // Pictures take a part of the line, and the pieces are as large as the whole of it allows. If they became smaller because the
+        // pictures leave less, the pictures would take even more.
+        let passed = self.passed.saturating_sub(round.passed).max(went);
+        let speed = a_second(passed);
         if round.shortest > fastest + Self::FULL {
             // So much goes through the line in the time of the fastest part, and a little more.
-            let speed = went as f64 / now.saturating_duration_since(round.began).as_secs_f64().max(0.000_1);
-            let holds = (speed * (fastest + Self::WAITS).as_secs_f64()) as usize;
-            self.room = holds.clamp(Self::LEAST, self.room);
+            let holds = (a_second(went) * (fastest + Self::WAITS).as_secs_f64()) as usize;
+            self.speed = Some(speed);
+            self.cut_pieces(speed, true);
+            let is_crowded = self.confirms_pieces && went * 2 < passed;
+            self.room = match is_crowded {
+                // It is full of pictures. With less on it, the paste would get even less.
+                true => (self.room + self.piece).min((speed * Self::CROWDED) as usize),
+                false => holds.min(self.room),
+            }.max(self.least());
             self.was_full = true;
-        } else if round.shortest <= fastest + Self::WAITS && self.room as u64 <= went.max(on_line as u64) * 8 / 5 {
-            let more = if self.was_full { self.room / 8 } else { self.room };
-            self.room = (self.room + more).min(Self::MOST);
+            return;
         }
+        // It carries at least that.
+        self.speed = self.speed.map(|before| before.max(speed));
+        self.cut_pieces(speed, false);
+        if round.shortest <= fastest + Self::WAITS && self.room as u64 <= went.max(on_line as u64) * 8 / 5 {
+            let more = if self.was_full { self.room / 8 } else { self.room };
+            self.room = (self.room + more).min(Self::MOST).max(self.least());
+        }
+    }
+
+    /// Makes the next pieces as large as a line with this speed carries in `PIECE_TAKES`.
+    fn cut_pieces(&mut self, speed: f64, is_full: bool) {
+        let takes = |bytes: usize| bytes as f64 / speed.max(1.0);
+        let mut piece = self.piece;
+        if !self.confirms_pieces {
+            return;
+        }
+        while is_full && piece > REPORT_MESSAGE && takes(piece) > Self::PIECE_TAKES {
+            piece /= 2;
+        }
+        if piece < PART_BYTES && takes(piece * 2) <= Self::PIECE_TAKES {
+            piece *= 2;
+        }
+        // The fastest one would have taken another time with the new size.
+        let (before, speed) = (std::mem::replace(&mut self.piece, piece), self.speed.replace(speed));
+        self.fastest = self.fastest.map(|(took, seen)| (self.as_if_it_was(piece, took, before), seen));
+        if !is_full {
+            self.speed = speed;
+        }
+    }
+
+    /// How long `size` bytes would have taken, if so many `bytes` took so long.
+    fn as_if_it_was(&self, size: usize, took: Duration, bytes: usize) -> Duration {
+        let Some(speed) = self.speed.filter(|_| self.confirms_pieces) else { return took };
+        let takes = |bytes: usize| Duration::from_secs_f64(bytes as f64 / speed.max(1.0));
+        (took + takes(size)).saturating_sub(takes(bytes))
     }
 
     fn is_outdated(&self, now: Instant) -> bool {
@@ -530,11 +639,17 @@ impl Way {
 
     /// What may be unconfirmed when the next message goes. A piece that is alone shows how long the way is now.
     pub(crate) fn limit(&self, is_piece: bool, now: Instant) -> usize {
-        let filled = self.room.min(self.ramp) - Self::SMALL;
+        // There is always something small on the line.
+        let small = self.piece / 2;
+        let filled = self.room.min(self.ramp).max(self.least()) - small;
         match (is_piece, self.is_outdated(now)) {
-            (true, true) => Self::SMALL,
+            (true, true) => small,
             (true, false) => filled,
-            (false, _) => filled.max(Self::LEAST_OF_SMALL),
+            (false, _) => {
+                let until_confirmed = Self::CONFIRMS_SMALL_AFTER + self.fastest.map_or(0.0, |(took, _)| took.as_secs_f64());
+                let carries = self.speed.filter(|_| self.confirms_pieces).map(|speed| (speed * until_confirmed) as usize);
+                filled.max(carries.map_or(Self::MOST_OF_SMALL, |bytes| bytes.min(Self::MOST_OF_SMALL)))
+            }
         }
     }
 }
@@ -565,6 +680,9 @@ impl Outbox {
     /// Takes a message of the clipboard. A clip replaces one that has not been sent to its end, and a
     /// list of files another list.
     pub(crate) fn queue(&mut self, message: Message, peer: Peer) -> Queued {
+        if peer.takes_contents {
+            self.way.peer_confirms_pieces();
+        }
         if is_file_announcement(&message) {
             // The files are the newer copy.
             self.clip = None;
@@ -615,7 +733,7 @@ impl Outbox {
         if !clips {
             if let Some(Wire::Parts(_)) = self.clip.take() {
                 // An empty clip ends the unfinished one, and no paste waits for it.
-                now.push(Parts::new(Bytes::new(), Whole::Clip).take().0);
+                now.push(Parts::new(Bytes::new(), Whole::Clip).take(0).0);
             }
         }
         if !files {
@@ -633,7 +751,7 @@ impl Outbox {
         }
         let (stream_id, bytes) = (contents.stream_id, contents.requested_data.len());
         let waiting: usize = self.contents.iter().map(|contents| contents.bytes).sum();
-        let is_large = bytes > PART_BYTES && peer.takes_contents;
+        let is_large = bytes > self.way.piece && peer.takes_contents;
         let wire = match contents.write_to_bytes() {
             _ if waiting + bytes > MAX_WAITING_CONTENTS => Wire::Whole(contents_refusal(stream_id)),
             Ok(data) if is_large => Wire::Parts(Parts::new(data.into(), Whole::Contents)),
@@ -655,7 +773,7 @@ impl Outbox {
     fn now_or_later(&mut self, wire: Wire, file_list: bool) -> Option<Message> {
         let (now, later) = match wire {
             Wire::Parts(mut parts) => {
-                let (first, more) = parts.take();
+                let (first, more) = parts.take(self.way.piece);
                 (Some(first), more.then_some(Wire::Parts(parts)))
             }
             Wire::Whole(message)
@@ -691,8 +809,8 @@ impl Outbox {
     /// Whether the next message says something about the line, see `Way`.
     fn next_is_piece(&self) -> bool {
         let is_piece = |wire: &Wire| match wire {
-            Wire::Whole(message) => message.compute_size() >= PART_BYTES as u64,
-            Wire::Parts(parts) => parts.data.len() - parts.sent >= PART_BYTES,
+            Wire::Whole(message) => message.compute_size() >= self.way.piece as u64,
+            Wire::Parts(parts) => parts.data.len() - parts.sent >= self.way.piece,
         };
         match &self.file_list {
             Some(list) => is_piece(list),
@@ -727,7 +845,7 @@ impl Outbox {
             let contents = self.contents.front_mut()?;
             let (message, more) = match &mut contents.wire {
                 Wire::Whole(message) => (std::mem::take(message), false),
-                Wire::Parts(parts) => parts.take(),
+                Wire::Parts(parts) => parts.take(self.way.piece),
             };
             if !more {
                 self.contents.pop_front();
@@ -739,7 +857,7 @@ impl Outbox {
         match place.take()? {
             Wire::Whole(message) => Some(message),
             Wire::Parts(mut parts) => {
-                let (message, more) = parts.take();
+                let (message, more) = parts.take(self.way.piece);
                 if more {
                     *place = Some(Wire::Parts(parts));
                 }
@@ -751,11 +869,13 @@ impl Outbox {
     /// For the trace: how much may be on the line, and how much is.
     pub(crate) fn describe(&self, signals: &Signals) -> String {
         let fastest = self.way.fastest.map_or(0, |(took, _)| took.as_millis());
-        format!("unconfirmed={} room={} ramp={} fastest_ms={fastest}", signals.unconfirmed(), self.way.room, self.way.ramp)
+        let Way { room, ramp, piece, .. } = &self.way;
+        format!("unconfirmed={} room={room} ramp={ramp} piece={piece} fastest_ms={fastest}", signals.unconfirmed())
     }
 
     pub(crate) async fn send(&mut self, message: &Message, peer: &mut Stream) -> ResultType<()> {
-        self.way.sends(usize::try_from(message.compute_size())?, Instant::now());
+        let bytes = message.compute_size();
+        self.way.sends(usize::try_from(bytes)?, peer.sent_bytes() + bytes, Instant::now());
         self.in_writer = Some(peer.send_with_receipt(message).await?);
         Ok(())
     }
@@ -1417,7 +1537,7 @@ mod tests {
             count += 1;
             if let Some(whole) = inbox.receive(part) {
                 if is_clip(&whole) {
-                    assert!(count < 100, "the clip waits for the files");
+                    assert!(count < 7 * MIB / Way::FIRST_PIECE, "the clip waits for the files");
                 }
                 received.push(whole);
             }
@@ -1497,7 +1617,7 @@ mod tests {
         let start = Instant::now();
         let mut parts = Parts::new(many_files(MIB), Whole::Contents);
         let heard: Vec<_> = (0..12).map(|tenth| {
-            inbox.receive_at(parts.take().0, start + Duration::from_millis(tenth * 250));
+            inbox.receive_at(parts.take(PART_BYTES).0, start + Duration::from_millis(tenth * 250));
             inbox.take_news_of_files()
         }).collect();
         assert_eq!(heard.iter().filter(|heard| **heard).count(), 3);
@@ -1512,8 +1632,16 @@ mod tests {
             assert!(!inbox.take_news_of_files());
         }
         // A clip is no file.
-        inbox.receive_at(Parts::new(many_files(MIB), Whole::Clip).take().0, start + Duration::from_secs(10));
+        inbox.receive_at(Parts::new(many_files(MIB), Whole::Clip).take(PART_BYTES).0, start + Duration::from_secs(10));
         assert!(!inbox.take_news_of_files());
+    }
+
+    fn way_to(is_old: bool) -> Way {
+        let mut way = Way::default();
+        if !is_old {
+            way.peer_confirms_pieces();
+        }
+        way
     }
 
     /// The peer reports what it has at once when 64 KiB have come together, and otherwise after a tenth of a second. Small files,
@@ -1521,15 +1649,17 @@ mod tests {
     #[test]
     fn small_files_are_not_slow_after_a_large_one() {
         let mut lines = Vec::new();
-        for (bytes, mbits, round_trip_ms, least_mbits) in [
+        for (is_old, (bytes, mbits, round_trip_ms, least_mbits)) in [true, false].into_iter().flat_map(|is_old| [
             (4_096, 1000.0, 1.0, 100.0),
             (48 * 1024, 1000.0, 1.0, 100.0),
             (4_096, 100.0, 20.0, 25.0),
             (48 * 1024, 10.0, 40.0, 8.0),
-        ] {
+            (4_096, 1.0, 40.0, 0.85),
+            (12 * 1024, 1.0, 80.0, 0.85),
+        ].map(|case| (is_old, case))) {
             let start = Instant::now();
             let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
-            let mut way = Way::default();
+            let mut way = way_to(is_old);
             // What arrives when, and what the peer has confirmed by when.
             let (mut now, mut free, mut sent) = (0.0f64, 0.0f64, 0usize);
             let (mut unreported, mut first_unreported) = (0usize, 0.0f64);
@@ -1547,7 +1677,7 @@ mod tests {
                     }
                     if unreported == 0 { first_unreported = time; }
                     unreported += bytes;
-                    if unreported >= PART_BYTES {
+                    if unreported >= PART_BYTES || !is_old && bytes >= REPORT_MESSAGE {
                         reports.push_back((time + round_trip_ms / 2000.0, unreported));
                         unreported = 0;
                     }
@@ -1560,14 +1690,14 @@ mod tests {
                     confirmed += reports.pop_front().unwrap().1;
                 }
                 let is_large = now < LARGE_UNTIL;
-                let next = if is_large { PART_BYTES + 20 } else { bytes };
+                let next = if is_large { way.piece() + 20 } else { bytes };
                 way.learn(sent - confirmed, at(now));
                 if sent - confirmed > way.limit(is_large, at(now)) {
                     now += 0.000_1;
                     continue;
                 }
-                way.sends(next, at(now));
                 sent += next;
+                way.sends(next, sent as u64, at(now));
                 free = free.max(now) + next as f64 * 8.0 / (mbits * 1e6);
                 arrivals.push_back((free + round_trip_ms / 2000.0, next));
                 // The last twenty seconds count: the shortest time is outdated then.
@@ -1576,7 +1706,7 @@ mod tests {
                 now += 0.000_02;
             }
             let got = small as f64 * 8.0 / 20.0 / 1e6;
-            lines.push((got > least_mbits, format!("{bytes} bytes, {mbits} Mbit/s, {round_trip_ms} ms: {got:.1} Mbit/s, {sending} messages")));
+            lines.push((got > least_mbits, format!("{bytes} bytes, {mbits} Mbit/s, {round_trip_ms} ms: {got:.2} Mbit/s, {sending} messages, old peer: {is_old}")));
         }
         let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
         assert!(lines.iter().all(|(good, _)| *good), "\n{text}");
@@ -1592,16 +1722,16 @@ mod tests {
         const AHEAD: usize = 32;
         const BYTES: usize = 10_600;
         let mut lines = Vec::new();
-        for (mbits, round_trip_ms, most_ms, first_ms) in [(1000.0, 1.0, 20.0, 20.0), (1000.0, 41.0, 20.0, 20.0),
-            (1000.0, 200.0, 20.0, 20.0), (100.0, 20.0, 60.0, 60.0), (100.0, 100.0, 60.0, 60.0), (10.0, 40.0, 150.0, 200.0),
-            (2.0, 40.0, 600.0, 1_000.0)] {
+        for (is_old, (mbits, round_trip_ms, most_ms, first_ms)) in [true, false].into_iter().flat_map(|is_old| [(1000.0, 1.0, 20.0, 20.0),
+            (1000.0, 41.0, 20.0, 20.0), (1000.0, 200.0, 20.0, 20.0), (100.0, 20.0, 60.0, 60.0), (100.0, 100.0, 60.0, 60.0),
+            (10.0, 40.0, 150.0, 200.0), (2.0, 40.0, if is_old { 600.0 } else { 350.0 }, 1_000.0)].map(|case| (is_old, case))) {
             let way_back = round_trip_ms / 2000.0;
             let takes = BYTES as f64 * 8.0 / (mbits * 1e6);
             // How long it takes, and how long a message waits at the longest before it is on the line, later and at first.
             let paste = |is_limited: bool| {
                 let start = Instant::now();
                 let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
-                let mut way = Way::default();
+                let mut way = way_to(is_old);
                 let (mut now, mut free, mut longest, mut first) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
                 let mut arrived: Vec<f64> = Vec::new();
                 // What the peer reports when: at once when 64 KiB have come together, and otherwise after a tenth of a second.
@@ -1620,7 +1750,7 @@ mod tests {
                         now += 0.000_1;
                         continue;
                     }
-                    way.sends(BYTES, at(now));
+                    way.sends(BYTES, (arrived.len() * BYTES) as u64, at(now));
                     unconfirmed += BYTES;
                     free = free.max(now) + takes;
                     let waits = if now > 3.0 { &mut longest } else { &mut first };
@@ -1632,7 +1762,7 @@ mod tests {
                     }
                     if unreported == 0 { first_unreported = arrives; }
                     unreported += BYTES;
-                    if unreported >= PART_BYTES { reports.push_back((arrives + way_back, std::mem::take(&mut unreported))); }
+                    if unreported >= PART_BYTES || !is_old && BYTES >= REPORT_MESSAGE { reports.push_back((arrives + way_back, std::mem::take(&mut unreported))); }
                     now += 0.000_02;
                 }
                 (arrived[FILES - 1], longest * 1000.0, first * 1000.0)
@@ -1641,7 +1771,7 @@ mod tests {
             let (time, waits, first) = paste(true);
             lines.push((time < alone * 1.15 + 0.3 && waits < most_ms && first < first_ms, format!(
                 "{mbits} Mbit/s, {round_trip_ms} ms: {time:.1} s, {alone:.1} without a limit, and a key waits {waits:.0} ms at most, \
-                    {first:.0} in the first seconds")));
+                    {first:.0} in the first seconds, old peer: {is_old}")));
         }
         let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
         assert!(lines.iter().all(|(good, _)| *good), "\n{text}");
@@ -1653,8 +1783,18 @@ mod tests {
     #[test]
     fn only_little_of_a_large_file_is_on_a_slow_line() {
         let mut lines = Vec::new();
-        for (mbits, round_trip_ms, later_ms, fluctuates_ms, mostly_ms, longest_ms, least_use) in [
-            (1.0, 40.0, 40.0, 0.0, 1_100.0, 1_100.0, 0.9),
+        for (is_old, mbits, round_trip_ms, later_ms, fluctuates_ms, mostly_ms, longest_ms, least_use) in [
+            // A peer that confirms only when 64 KiB have come together.
+            (true, 1.0, 40.0, 40.0, 0.0, 1_100.0, 1_100.0, 0.9),
+            (true, 10.0, 40.0, 200.0, 0.0, 170.0, 230.0, 0.9),
+            (true, 1000.0, 1.0, 1.0, 20.0, 50.0, 90.0, 0.9),
+        ].into_iter().chain([
+            (0.5, 40.0, 40.0, 0.0, 300.0, 600.0, 0.9),
+            (1.0, 40.0, 40.0, 0.0, 300.0, 300.0, 0.9),
+            (1.0, 80.0, 80.0, 30.0, 300.0, 350.0, 0.85),
+            (1.0, 40.0, 200.0, 0.0, 300.0, 350.0, 0.85),
+            (2.0, 80.0, 80.0, 30.0, 300.0, 350.0, 0.85),
+            (4.0, 80.0, 80.0, 30.0, 300.0, 350.0, 0.85),
             (10.0, 5.0, 5.0, 0.0, 130.0, 130.0, 0.9),
             (10.0, 5.0, 5.0, 30.0, 170.0, 220.0, 0.85),
             (10.0, 40.0, 200.0, 0.0, 170.0, 230.0, 0.9),
@@ -1665,7 +1805,7 @@ mod tests {
             (1000.0, 80.0, 80.0, 0.0, 50.0, 80.0, 0.75),
             (1000.0, 80.0, 80.0, 30.0, 50.0, 80.0, 0.5),
             (1000.0, 1.0, 1.0, 20.0, 50.0, 90.0, 0.9),
-        ] {
+        ].map(|(mbits, now, later, more, mostly, longest, use_)| (false, mbits, now, later, more, mostly, longest, use_))) {
             const CHANGES: f64 = 20.0;
             const SECONDS: f64 = 60.0;
             // At the beginning, and when the way has changed, it has some seconds to find out.
@@ -1673,11 +1813,11 @@ mod tests {
             let start = Instant::now();
             let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
             let takes = |bytes: usize| bytes as f64 * 8.0 / (mbits * 1e6);
-            let mut way = Way::default();
+            let mut way = way_to(is_old);
             // When the peer's confirmation of each message is here. They come in order.
             let mut under_way: VecDeque<(f64, usize)> = VecDeque::new();
             let (mut now, mut free, mut last, mut used, mut unconfirmed) = (0.0f64, 0.0f64, 0.0f64, 0usize, 0usize);
-            let (mut waits, mut random) = (Vec::new(), 1u32);
+            let (mut waits, mut random, mut first, mut total) = (Vec::new(), 1u32, 0.0f64, 0u64);
             while now < SECONDS {
                 while under_way.front().map_or(false, |(time, _)| *time <= now) {
                     unconfirmed -= under_way.pop_front().unwrap().1;
@@ -1687,8 +1827,9 @@ mod tests {
                     now = under_way[0].0.max(now);
                     continue;
                 }
-                let bytes = PART_BYTES + 20;
-                way.sends(bytes, at(now));
+                let bytes = way.piece() + 20;
+                total += bytes as u64;
+                way.sends(bytes, total, at(now));
                 free = free.max(now) + takes(bytes);
                 random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
                 let way_ms = if now < CHANGES { round_trip_ms } else { later_ms } + fluctuates_ms * f64::from(random >> 16) / 65_536.0;
@@ -1699,6 +1840,7 @@ mod tests {
                     waits.push((free - now) * 1000.0);
                     used += bytes;
                 }
+                if now < 3.0 { first = first.max((free - now) * 1000.0); }
                 // Reading a piece takes a moment, too.
                 now += if mbits < 500.0 { 0.000_1 } else { 0.000_02 };
             }
@@ -1706,7 +1848,7 @@ mod tests {
             let (mostly, longest) = (waits[waits.len() * 95 / 100], waits[waits.len() - 1]);
             let share = takes(used) / (SECONDS - 18.0);
             let text = format!("{mbits} Mbit/s, {round_trip_ms} and then {later_ms} ms, and up to {fluctuates_ms} more: a key waits {mostly:.0} ms, \
-                {longest:.0} at most, and the line is used to {:.0} %", share * 100.0);
+                {longest:.0} at most, {first:.0} in the first seconds, and the line is used to {:.0} %{}", share * 100.0, if is_old { ", with an old peer" } else { "" });
             lines.push((mostly < mostly_ms && longest < longest_ms && share > least_use, text));
         }
         let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");

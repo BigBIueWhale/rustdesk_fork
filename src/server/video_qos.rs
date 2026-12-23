@@ -465,6 +465,17 @@ impl VideoQoS {
         Part { quality: self.latest_quality().ratio(), bytes: bytes as usize, is_still }
     }
 
+    /// How long after a part the next one may go. What moves beside the text needs its share of the line, so the parts get half of what
+    /// that leaves. And it stands still in a part, which counts if the network allows only few pictures.
+    pub(super) fn pause_after_part(&self, is_still: bool) -> Duration {
+        let least = 2 * PART_TAKES;
+        if is_still {
+            return least;
+        }
+        let load = self.pacing_users().map(|user| user.delay.line_load).fold(0.0, f32::max);
+        (6 * self.spf()).max(least).div_f32(((1.0 - load) * 2.0).clamp(0.1, 1.0))
+    }
+
     pub fn user_line_load(&mut self, id: i32, load: f32) {
         if let Some(user) = self.users.get_mut(&id) {
             user.delay.line_load = load.min(100.0);
@@ -2340,6 +2351,25 @@ mod tests {
         println!("VIDEO_QOS_DELAY_RECOVERY=observed excess_ms={excess} pending_excess_ms={pending_excess} recovered_ms={recovered} fps={} owner_preserved={owner_preserved}", qos.fps());
         assert_eq!(recovered, 0);
         assert!(qos.fps() >= 10 && owner_preserved);
+    }
+
+    #[test]
+    fn beside_a_film_the_parts_live_on_what_it_leaves() {
+        let mut qos = healthy_controller();
+        let pauses = |qos: &VideoQoS| [true, false].map(|is_still| qos.pause_after_part(is_still).as_millis());
+        assert_eq!(pauses(&qos), [200, 200]);
+        for (load, pause) in [(0.4, 200), (0.75, 400), (0.9, 1_000), (3.0, 2_000)] {
+            qos.user_line_load(7, load);
+            let [still, moving] = pauses(&qos);
+            assert!(still == 200 && (pause - 2..=pause + 2).contains(&moving), "{load}: {moving}");
+        }
+        // Another viewer does not make the line of the first one free.
+        qos.on_connection_open(8);
+        assert!(pauses(&qos)[1] >= 1_998);
+        qos.on_connection_close(8);
+        qos.user_line_load(7, 0.0);
+        qos.user_custom_fps(7, 10);
+        assert_eq!(pauses(&qos), [200, 600]);
     }
 
     /// A letter that is typed next waits for the part of a resting picture that is on the line.

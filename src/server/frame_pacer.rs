@@ -23,6 +23,8 @@ use std::collections::{BTreeMap, VecDeque};
 
 /// Of one display. After a stall all of them arrive at once, and a viewer lets this many wait for its decoder.
 const MOST_FRAMES: usize = 8;
+/// The same beside a paste, if nothing is known about how fast the line is.
+const MOST_BESIDE_OTHER_DATA: usize = 3;
 /// Of all displays, unless it is a single frame. 100 Mbit/s over 250 ms hold 3 MiB, and large frames overlap.
 const MOST_BYTES: usize = 8 * 1024 * 1024;
 /// Of all displays, that the system has not taken yet. They wait among keys, probes and sound, and sound is dropped when 64
@@ -137,6 +139,8 @@ pub(super) struct FramePacer {
     /// Whether the viewer tells what its decoders take.
     tells_taken: bool,
     way: Way,
+    /// The way was measured beside a paste, and how fast the line is nobody knows.
+    beside_other_data: bool,
     round_trip: Duration,
     /// What the fastest frame has taken since the way was measured.
     fastest: Duration,
@@ -171,6 +175,7 @@ impl Default for FramePacer {
             decoders: BTreeMap::new(),
             tells_taken: false,
             way: Way::Unknown,
+            beside_other_data: false,
             round_trip: Duration::ZERO,
             fastest: Duration::MAX,
             question: None,
@@ -396,11 +401,13 @@ impl FramePacer {
                 self.round_trip = now.saturating_duration_since(asked);
                 self.fastest = Duration::MAX;
                 self.way = Way::Known;
+                self.beside_other_data = true;
             }
             return true;
         }
         let before = self.measured.map(|_| self.round_trip + LATE);
         self.measured = Some(now);
+        self.beside_other_data = false;
         self.round_trip = now.saturating_duration_since(asked);
         if before.map_or(true, |before| self.round_trip > before) {
             self.new_since = Some(now);
@@ -457,7 +464,8 @@ impl FramePacer {
         let interval = interval.as_secs_f64().max(0.001);
         let way = self.round_trip.as_secs_f64();
         let took = if self.frames > 0.0 { (self.took / self.frames).clamp(way, way + interval) } else { way };
-        ((took / interval + 0.5).ceil() as usize).clamp(1, MOST_FRAMES)
+        let most = if self.beside_other_data { MOST_BESIDE_OTHER_DATA } else { MOST_FRAMES };
+        ((took / interval + 0.5).ceil() as usize).clamp(1, most)
     }
 
     /// How long the line needs for so many bytes.

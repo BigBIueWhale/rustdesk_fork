@@ -619,7 +619,7 @@ fn a_clip_beside_the_pictures_is_not_measured_as_the_way() {
     pastes.sends_other_data();
     assert!(pastes.answer(question, at + ms(130)) && pastes.receipt(0, 1, at + ms(130)));
     assert!(pastes.way == Way::Known && pastes.round_trip == ms(130));
-    assert_eq!(pastes.held_by_the_way(A_FRAME), 5, "and not one");
+    assert_eq!(pastes.held_by_the_way(A_FRAME), 3, "and not one, nor five on a line that may be slow");
     // A receipt shows that the way is shorter.
     pastes.send(0, 2, 1000, at + ms(200));
     pastes.written();

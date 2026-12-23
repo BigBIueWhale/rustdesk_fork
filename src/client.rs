@@ -2509,6 +2509,15 @@ impl LoginConfigHandler {
         msg_out
     }
 
+    /// Asks for a key frame, which costs the other viewers less than `refresh_display`.
+    pub fn needs_key_frame(display: usize) -> Message {
+        let mut misc = Misc::new();
+        misc.set_needs_key_frame(display as _);
+        let mut msg_out = Message::new();
+        msg_out.set_misc(misc);
+        msg_out
+    }
+
     /// Create a [`Message`] for saving custom image quality.
     ///
     /// # Arguments
@@ -3675,6 +3684,13 @@ impl PictureState {
         !self.is_fresh.swap(true, Ordering::Relaxed)
     }
 
+    /// Another picture of this kind would not help.
+    fn lacks_codec(&self) {
+        const TEXT: &str = "The remote computer is not sending video in a format that this device can decode.";
+        self.begins_anew();
+        *self.reason.lock().unwrap() = Some(TEXT.to_owned());
+    }
+
     /// Nobody watches the display any more.
     fn is_released(&self) {
         self.begins_anew();
@@ -3720,7 +3736,7 @@ where
                 match data {
                     VideoMailboxItem::RefreshRequired => {
                         decoder_generation = None;
-                        if let Err(err) = session.refresh_video(display as _) {
+                        if let Err(err) = session.request_key_frame(display) {
                             log::error!(
                                 "failed to admit decoder recovery for display {display}: {err}"
                             );
@@ -3733,7 +3749,7 @@ where
                             decoder_generation = Some(queued.generation);
                         } else if decoder_generation != Some(queued.generation) {
                             if video_receiver.invalidate_generation(queued.generation) {
-                                if let Err(err) = session.refresh_video(display as _) {
+                                if let Err(err) = session.request_key_frame(display) {
                                     log::error!(
                                         "failed to admit decoder generation recovery for display {display}: {err}"
                                     );
@@ -3760,6 +3776,7 @@ where
                             log::warn!(
                                 "dropping peer {format:?} video frame; local decoder is marked unsupported"
                             );
+                            picture.lacks_codec();
                             continue;
                         }
                         if video_handler.is_none() {
@@ -3864,7 +3881,7 @@ where
                                     if picture.explain(display, &e, handler) {
                                         video_receiver.invalidate_generation(generation);
                                     } else if video_receiver.invalidate_generation(generation) {
-                                        if let Err(err) = session.refresh_video(display as _) {
+                                        if let Err(err) = session.request_key_frame(display) {
                                             log::error!(
                                                 "failed to admit decoder-error recovery for display {display}: {err}"
                                             );

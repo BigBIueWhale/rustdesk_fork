@@ -683,7 +683,17 @@ impl<T: InvokeUiSession> Session<T> {
         })
     }
 
+    /// The wish of the user: the host begins its capture anew.
     pub fn refresh_video(&self, display: i32) -> ResultType<()> {
+        self.request_picture(display, ViewerVideoRefreshRequest::Display)
+    }
+
+    /// The decoder of `display` cannot go on without one.
+    pub(crate) fn request_key_frame(&self, display: usize) -> ResultType<()> {
+        self.request_picture(display as _, ViewerVideoRefreshRequest::KeyFrame)
+    }
+
+    fn request_picture(&self, display: i32, request: fn(usize) -> ViewerVideoRefreshRequest) -> ResultType<()> {
         let lc = self.lc.read().unwrap();
         if !matches!(lc.conn_type, ConnType::DEFAULT_CONN | ConnType::VIEW_CAMERA) {
             bail!("viewer video refresh requires a remote-desktop or camera session");
@@ -711,14 +721,14 @@ impl<T: InvokeUiSession> Session<T> {
                 return Ok(());
             }
             if crate::common::is_support_multi_ui_session_num(lc.version) {
-                ViewerVideoRefreshRequest::Display(display)
+                request(display)
             } else {
                 ViewerVideoRefreshRequest::All
             }
         };
         #[cfg(not(feature = "flutter"))]
         let request = {
-            let _ = display;
+            let _ = (display, request);
             ViewerVideoRefreshRequest::All
         };
         self.request_video_refresh(request)

@@ -625,7 +625,7 @@ async fn a_display_without_memory_is_asked_for_again_when_there_is_enough() {
         remote.show_what_fits_again(begun + Duration::from_secs(seconds));
         // Without the feature `flutter`, a request is always one for all displays.
         let display = if cfg!(feature = "flutter") {
-            ViewerVideoRefreshRequest::Display(0)
+            ViewerVideoRefreshRequest::KeyFrame(0)
         } else {
             ViewerVideoRefreshRequest::All
         };
@@ -657,6 +657,36 @@ async fn a_display_without_memory_is_asked_for_again_when_there_is_enough() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("the decoder thread did not let go of the display");
+}
+
+/// The host begins its capture anew for the user, and for a decoder only if it is too old to know better.
+#[tokio::test(flavor = "current_thread")]
+async fn a_decoder_asks_for_a_key_frame_and_the_user_for_a_new_capture() {
+    let (mut viewer, mut host) = keyed_pair().await;
+    let mut remote = remote(ConnType::DEFAULT_CONN);
+    let (requests, requested) = viewer_video_refresh_channel();
+    for (request, receipts, is_anew) in [
+        (ViewerVideoRefreshRequest::KeyFrame(1), Some(VideoReceipts::Exact), false),
+        (ViewerVideoRefreshRequest::KeyFrame(1), Some(VideoReceipts::Plain), true),
+        (ViewerVideoRefreshRequest::Display(1), Some(VideoReceipts::Exact), true),
+    ] {
+        requests.request(request).unwrap();
+        remote.video_receipts = receipts;
+        assert!(remote.handle_video_refresh(requested.try_recv().unwrap(), &mut viewer).await);
+        let sent = Message::parse_from_bytes(&host.next().await.unwrap().unwrap()).unwrap();
+        let expected = if is_anew { misc::Union::RefreshVideoDisplay(1) } else { misc::Union::NeedsKeyFrame(1) };
+        assert_eq!(sent.misc().union, Some(expected));
+    }
+    // Both at once are one new capture.
+    use ViewerVideoRefreshRequest::{All, Display, KeyFrame};
+    for (asked, sent) in [
+        (vec![KeyFrame(1), Display(1), KeyFrame(1)], vec![Display(1)]),
+        (vec![KeyFrame(1), KeyFrame(0), KeyFrame(1), Display(2)], vec![Display(2), KeyFrame(1), KeyFrame(0)]),
+        (vec![KeyFrame(1), Display(2), All, KeyFrame(0)], vec![All]),
+    ] {
+        for request in asked { requests.request(request).unwrap(); }
+        assert_eq!(std::iter::from_fn(|| requested.try_recv()).collect::<Vec<_>>(), sent);
+    }
 }
 
 /// An old picture that stands still looks alive.
@@ -699,7 +729,7 @@ async fn a_display_without_a_new_picture_says_so_until_it_has_one() {
     for second in 11..200 {
         remote.tell_missing_pictures(after(second));
         while let Some(request) = requested.try_recv() {
-            assert_eq!(request, ViewerVideoRefreshRequest::Display(1));
+            assert_eq!(request, ViewerVideoRefreshRequest::KeyFrame(1));
             asked.push(second);
         }
     }

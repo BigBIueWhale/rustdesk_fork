@@ -76,8 +76,8 @@ impl Viewer {
     fn refreshed(&self) -> Vec<usize> {
         std::iter::from_fn(|| self.refreshes.try_recv())
             .map(|request| match request {
-                ViewerVideoRefreshRequest::Display(display) => display,
-                ViewerVideoRefreshRequest::All => panic!("only the display with a backlog needs a new picture"),
+                ViewerVideoRefreshRequest::KeyFrame(display) => display,
+                other => panic!("only the display with a backlog needs a new picture, and not {other:?}"),
             })
             .collect()
     }
@@ -178,5 +178,16 @@ async fn a_decoder_that_hangs_is_replaced_a_few_times() {
         viewer.remote.replace_hung_decoders(now + Duration::from_secs(1000));
     }
     assert!(viewer.remote.video_threads.contains_key(&0));
-    assert!(viewer.remote.no_picture_because[&Some(0)].0.contains("hangs again and again"));
+    let reason = viewer.remote.video_threads[&0].picture.reason.lock().unwrap().clone().unwrap();
+    assert!(reason.contains("hangs again and again"));
+    // A new picture would not help, so the other viewers of that computer are left in peace.
+    viewer.remote.want_displays(&[0]);
+    viewer.remote.has_shown_pictures = true;
+    viewer.remote.is_connected = true;
+    viewer.refreshed();
+    for seconds in 1000..1200 {
+        viewer.remote.tell_missing_pictures(now + Duration::from_secs(seconds));
+    }
+    assert!(viewer.refreshed().is_empty());
+    assert!(viewer.remote.handler.ui_handler.picture_notes.lock().unwrap()[&0].contains("hangs again and again"));
 }

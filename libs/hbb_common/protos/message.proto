@@ -1011,6 +1011,10 @@ message Misc {
     MessageQuery message_query = 37;
     int32 follow_current_display = 38;
     NetworkCards network_cards = 39;
+    // The viewer has no picture of this display, or has lost one, and cannot go on without a key frame. Others may watch the
+    // same capture, so it begins anew only if it does not work. `refresh_video_display` is the wish of the user and always
+    // begins it anew. Only to a host with video_frame_receipt_version.
+    int32 needs_key_frame = 40;
   }
 }
 

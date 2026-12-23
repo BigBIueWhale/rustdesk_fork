@@ -1,6 +1,7 @@
 use super::session_type_tests::connection;
 use super::*;
-use crate::server::{GenericService, ServerPtr, Service};
+use crate::server::{capture_health, GenericService, ServerPtr, Service};
+use std::sync::atomic::AtomicBool;
 use video_service::{OPTION_KEY_FRAME, OPTION_REFRESH, SHARED_VIDEO_TEST};
 
 /// More displays than any computer that runs this test has. So the last ones have vanished, and in
@@ -99,6 +100,127 @@ async fn a_request_for_a_vanished_display_takes_effect_and_an_unknown_one_ends_t
             assert!(!stays_after(&mut conn, request(display)).await, "{display}");
         }
     }
+}
+
+/// A capture of `name` that works or fails, as `fails` says, until this is dropped.
+struct Capture {
+    fails: Arc<AtomicBool>,
+    ends: Arc<AtomicBool>,
+    name: String,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Capture {
+    fn new(name: String) -> Self {
+        let (fails, ends) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let thread = std::thread::spawn({
+            let (fails, ends, name) = (fails.clone(), ends.clone(), name.clone());
+            move || {
+                capture_health::watch(&name, || {
+                    while !ends.load(Ordering::SeqCst) {
+                        if fails.load(Ordering::SeqCst) {
+                            capture_health::cannot(&name, "RustDesk gets no picture".to_owned());
+                        } else {
+                            capture_health::works(&name);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Ok(())
+                }).unwrap()
+            }
+        });
+        Self { fails, ends, name, thread: Some(thread) }
+    }
+
+    fn fails(&self, fails: bool) {
+        self.fails.store(fails, Ordering::SeqCst);
+        while capture_health::missing(&self.name).is_some() != fails {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.ends.store(true, Ordering::SeqCst);
+        self.thread.take().map(std::thread::JoinHandle::join);
+    }
+}
+
+/// Before, each question of a decoder began the capture anew for everybody who watched.
+#[tokio::test]
+async fn a_viewer_that_lacks_a_picture_costs_the_others_no_new_capture_while_it_works() {
+    use super::session_type_tests::next_message;
+    let _turn = SHARED_VIDEO_TEST.lock().unwrap();
+    let id = 5_400_005;
+    let (server, first, second) = server(ANNOUNCED - 2);
+    let (mut conn, _mailboxes, mut peer) = connection(id).await;
+    let mut remote = raii::AuthedConnID::published_for_test(id, AuthConnType::Remote);
+    remote.open_video_peer(None);
+    conn.server = Arc::downgrade(&server);
+    conn.authorized = true;
+    conn.enter_registry(remote);
+    conn.note_announced_displays(ANNOUNCED as usize);
+    let display = ANNOUNCED - 1;
+    assert!(stays_after(&mut conn, capture(display)).await);
+    while next_message(&mut peer).await.is_some() {}
+    let needs = |display| {
+        let mut misc = Misc::new();
+        misc.set_needs_key_frame(display);
+        misc
+    };
+    // Whether a key frame and whether a new capture is wanted since the last time.
+    let wanted = || [OPTION_KEY_FRAME, OPTION_REFRESH].map(|option| {
+        let is_wanted = second.is_option_true(option);
+        second.set_option_bool(option, false);
+        is_wanted
+    });
+    let works = Capture::new(second.name());
+    works.fails(false);
+    wanted();
+    assert!(stays_after(&mut conn, needs(display)).await);
+    assert_eq!(wanted(), [true, false]);
+    // The wish of the user has its whole effect.
+    assert!(stays_after(&mut conn, refresh(display)).await);
+    assert_eq!(wanted(), [false, true]);
+    // Nobody watches this one.
+    assert!(stays_after(&mut conn, needs(display - 1)).await);
+    assert!(!first.is_option_true(OPTION_KEY_FRAME) && !first.is_option_true(OPTION_REFRESH));
+
+    // It fails. The viewer is told once, and its question begins the capture anew.
+    works.fails(true);
+    for told in [true, false] {
+        assert!(conn.tell_missing_displays().await);
+        let message = next_message(&mut peer).await;
+        assert_eq!(message.map(|message| (message.message_box().display, message.message_box().text.clone())),
+            told.then(|| (display as u32 + 1, "RustDesk gets no picture".to_owned())));
+    }
+    assert_eq!(wanted(), [false, false]);
+    time::sleep(Duration::from_millis(600)).await;
+    assert!(stays_after(&mut conn, needs(display)).await);
+    assert_eq!(wanted(), [false, true]);
+    // Who asks has perhaps not heard why.
+    assert!(conn.tell_missing_displays().await);
+    assert!(next_message(&mut peer).await.is_some());
+
+    // It works again. The line of this viewer stands still, so no picture gets through, and the others are spared.
+    works.fails(false);
+    let mut pictures = 0;
+    for _ in 0..5 {
+        assert!(conn.tell_missing_displays().await);
+        let [key_frame, anew] = wanted();
+        assert!(!anew);
+        pictures += usize::from(key_frame);
+    }
+    assert_eq!(pictures, 1);
+
+    // It can decode nothing that the host sends, so no picture helps.
+    let none = OptionMessage { supported_decoding: Some(SupportedDecoding::default()).into(), ..Default::default() };
+    conn.video_peer_mut().unwrap().apply_options(&none, Instant::now());
+    assert!(!conn.video_peer().unwrap().is_served());
+    assert!(stays_after(&mut conn, needs(display)).await);
+    assert_eq!(wanted(), [false, false]);
+    assert!(!stays_after(&mut conn, needs(ANNOUNCED)).await);
 }
 
 /// The main monitor was the second one, and then it was unplugged. The host went on naming the second one, and no viewer

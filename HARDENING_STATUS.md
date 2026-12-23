@@ -340,8 +340,11 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   old picture that stands still would look alive, and a viewer cannot tell a capture that has failed from a screen that rests. So
   the capture of the host notes each answer, also "nothing has changed", and the session, which does not wait for it, tells the
   viewer about one that has only failed or not answered for three seconds. The viewer asks for a picture again after 5, 10, 20, 40
-  and then every 60 seconds. (tested, not yet used) Not covered: a host of version hardened.6 or older says this for few
-  reasons or none. And an encoder that takes pictures and gives none, without an error, counts as one that works.
+  and then every 60 seconds, but not if the fault is its own: no memory, no codec, a decoder that hangs. The host answers the
+  question of a decoder with a key frame, and begins its capture anew only if that does not work, because others may watch it too.
+  "Refresh" in the menu still begins it anew. (tested, not yet used; a phone that ends its capture when it is locked: compiled
+  only) Not covered: a host of version hardened.6 or older says this for few reasons or none, and begins its capture anew for each
+  question. And an encoder that takes pictures and gives none, without an error, counts as one that works.
 - What is copied, a large clip or the content of pasted files, goes in pieces of 64 KiB, and only as much of it is on the line as
   waits there for some 40 ms. Pictures and input go between the pieces. (simulated: at 10 Mbit/s a key waits 0.12 s at most, and
   the copy uses nine tenths of the line; used: a picture of 8 MB copied beside a video at 10 Mbit/s left 23 pictures a second, and

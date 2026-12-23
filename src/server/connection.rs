@@ -4798,6 +4798,13 @@ struct ControlledAudioThread {
     decoder: OwnedMediaThread,
 }
 
+/// What a viewer was told about a display without a picture.
+struct ToldMissing {
+    text: String,
+    /// When a picture may be asked for once more, after the capture has begun to work again.
+    next_picture: Option<Instant>,
+}
+
 pub struct Connection {
     inner: ConnInner,
     display_idx: usize,
@@ -4835,7 +4842,7 @@ pub struct Connection {
     clipboard_writes: ClipboardWriteOwner,
     clips_out: wire::Outbox,
     /// What the viewer was told about displays without a picture, until one goes out.
-    told_missing: HashMap<usize, String>,
+    told_missing: HashMap<usize, ToldMissing>,
     clips_in: wire::Inbox,
     /// What a paste of the viewer waits for.
     clip_gate: Gate,
@@ -9454,6 +9461,7 @@ impl Connection {
                             | Some(misc::Union::CaptureDisplays(_))
                             | Some(misc::Union::RefreshVideo(_))
                             | Some(misc::Union::RefreshVideoDisplay(_))
+                            | Some(misc::Union::NeedsKeyFrame(_))
                             | Some(misc::Union::AutoAdjustFps(_))
                             | Some(misc::Union::ClientRecordStatus(_))
                             // MessageQuery answers with make_display_changed_msg — display
@@ -10598,6 +10606,15 @@ impl Connection {
                         }
                         self.update_auto_disconnect_timer();
                     }
+                    // The viewer asks by itself, so this is no sign of its user (`update_auto_disconnect_timer`).
+                    Some(misc::Union::NeedsKeyFrame(display)) => {
+                        let Some(display) = self.validate_peer_display_index(display, "key frame display") else {
+                            return false;
+                        };
+                        if !self.give_key_frame(display) {
+                            return false;
+                        }
+                    }
                     Some(misc::Union::RestartRemoteDevice(_)) => {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         if self.restart {
@@ -11061,10 +11078,11 @@ impl Connection {
         let watched = video_service::watched_displays(&server.read().unwrap(), self.video_source(), self.inner.id());
         self.told_missing.retain(|display, _| watched.contains_key(display));
         for (display, text) in &watched {
-            let Some(text) = text.as_ref().filter(|text| self.told_missing.get(display) != Some(*text)) else {
+            let Some(text) = text else { continue };
+            if self.told_missing.get(display).map_or(false, |told| told.text == *text) {
                 continue;
-            };
-            self.told_missing.insert(*display, text.clone());
+            }
+            self.told_missing.insert(*display, ToldMissing { text: text.clone(), next_picture: None });
             let mut message = Message::new();
             message.set_message_box(MessageBox {
                 msgtype: "custom-nook-nocancel-hasclose".to_owned(),
@@ -11075,9 +11093,36 @@ impl Connection {
             });
             self.send(message).await;
         }
-        // It works again, and nothing has changed on the screen meanwhile. Only a picture takes the cover off.
-        let works: Vec<_> = self.told_missing.keys().filter(|display| matches!(watched.get(display), Some(None))).copied().collect();
+        // It works again, and nothing has changed on the screen meanwhile. Only a picture takes the cover off. None gets through
+        // while the line of this viewer stands still, and each one that is made goes to the others as well.
+        const PAUSE: Duration = Duration::from_secs(10);
+        let now = Instant::now();
+        let mut works = Vec::new();
+        for (display, told) in &mut self.told_missing {
+            if matches!(watched.get(display), Some(None)) && told.next_picture.map_or(true, |next| next <= now) {
+                told.next_picture = Some(now + PAUSE);
+                works.push(*display);
+            }
+        }
         works.into_iter().all(|display| self.ask_for_key_frame(display))
+    }
+
+    /// The viewer cannot go on without a key frame of `display`.
+    fn give_key_frame(&mut self, display: usize) -> bool {
+        // Whoever asks does not know why there is none.
+        self.told_missing.remove(&display);
+        if !self.video_peer().map_or(false, VideoPeer::is_served) {
+            // It could not decode that one either, and knows why (`explain_missing_picture`).
+            return true;
+        }
+        let Some(server) = self.video_server() else {
+            return false;
+        };
+        let watched = video_service::watched_displays(&server.read().unwrap(), self.video_source(), self.inner.id());
+        match watched.get(&display) {
+            Some(None) => self.ask_for_key_frame(display),
+            _ => self.request_video_refresh(Some(display)),
+        }
     }
 
     fn video_server(&self) -> Option<Arc<RwLock<Server>>> {

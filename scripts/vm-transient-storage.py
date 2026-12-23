@@ -531,6 +531,24 @@ def running(tickets):
                   key=lambda ticket: (ticket['started'], ticket['name']))
 
 
+GUEST_PROGRAM = 'qemu-system-'
+
+
+def guests(ticket):
+    """The run's QEMU processes. The ticket names one; a launcher with several machines is the parent of all."""
+    if ticket['qemu'] is None:
+        return
+    named, start = ticket['qemu']
+    if process_start(named) == start:
+        yield named
+    else:
+        named = None
+    for children in Path(f"/proc/{ticket.get('launcher')}/task").glob('*/children'):
+        for child in map(int, children.read_text().split()):
+            if child != named and Path(os.readlink(f'/proc/{child}/exe')).name.startswith(GUEST_PROGRAM):
+                yield child
+
+
 def resident(ticket):
     """Memory that the run's QEMU has taken, and that MemAvailable therefore lacks already.
 
@@ -538,17 +556,16 @@ def resident(ticket):
     a page that the guest touches leaves it and enters this sum. Only QEMU is counted: an
     exporter maps the same guest pages, and counting them twice would hide a reservation.
     """
-    if ticket['qemu'] is None:
-        return 0
-    pid, start = ticket['qemu']
+    total = 0
     try:
-        status = dict(line.split(':', 1) for line in
-                      Path(f'/proc/{pid}/status').read_text().splitlines())
-        if process_start(pid) != start:
-            return 0
-        return sum(int(status[name].split()[0]) * 1024 for name in ('RssAnon', 'RssShmem'))
+        for pid in guests(ticket):
+            status = dict(line.split(':', 1) for line in
+                          Path(f'/proc/{pid}/status').read_text().splitlines())
+            total += sum(int(status[name].split()[0]) * 1024 for name in ('RssAnon', 'RssShmem'))
     except (FileNotFoundError, ProcessLookupError, KeyError):
-        return 0
+        # One has just ended. What the others have taken is counted at the next look.
+        pass
+    return total
 
 
 def unclaimed(ticket, used):

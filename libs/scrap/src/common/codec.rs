@@ -101,6 +101,12 @@ pub trait EncoderApi {
         false
     }
 
+    /// To be asked when the screen has not changed for a moment. If the last picture is coarser than the quality setting allows, the
+    /// next one to encode, which has to be the same, becomes sharper.
+    fn sharpen(&mut self) -> bool {
+        false
+    }
+
     fn yuvfmt(&self) -> EncodeYuvFormat;
 
     fn set_quality(&mut self, ratio: f32) -> ResultType<()>;

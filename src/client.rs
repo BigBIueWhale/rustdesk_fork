@@ -4683,8 +4683,9 @@ impl DisplaySelectionCommand {
         Self::displays_message(CaptureDisplays { set: capture_set.to_vec(), ..Default::default() })
     }
 
-    /// The host sends no pictures of these displays any more. An empty set would not say that.
-    fn no_capture_message(displays: &[i32]) -> Message {
+    /// The host sends no pictures of these displays any more. An empty set would not say that. A host up to 1.4.7-hardened.6 leaves
+    /// out all others instead, so it goes on sending these.
+    pub(crate) fn no_capture_message(displays: &[i32]) -> Message {
         Self::displays_message(CaptureDisplays { sub: displays.to_vec(), ..Default::default() })
     }
 

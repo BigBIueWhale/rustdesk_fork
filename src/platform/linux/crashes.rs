@@ -130,6 +130,15 @@ pub(crate) fn is_without_desktop() -> bool {
     std::env::var_os(WITHOUT_DESKTOP).is_some() && crate::common::is_service_owned_server_process()
 }
 
+/// What such a child tells a viewer that wants the picture.
+pub(crate) fn why_no_desktop() -> Option<&'static str> {
+    is_without_desktop().then_some(
+        "The desktop of the remote computer has ended RustDesk again and again, so it goes on without the picture. \
+         The terminal and the files work. Ten minutes after the last connection it tries the desktop again, or at once \
+         with: sudo systemctl restart rustdesk",
+    )
+}
+
 /// In such a child: ends it when nobody has been logged in for a while, so that the next one tries the desktop.
 pub(crate) async fn end_when_idle() {
     const LOOK_EVERY: Duration = Duration::from_secs(15);

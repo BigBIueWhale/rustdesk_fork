@@ -2036,9 +2036,14 @@ fn part_that_is_due(
     if Instant::now() < *next || !frame_controller.part_has_arrived() {
         return None;
     }
-    let part = VIDEO_QOS.lock().unwrap().part(is_still);
+    let (part, interval) = {
+        let video_qos = VIDEO_QOS.lock().unwrap();
+        (video_qos.part(is_still), video_qos.spf())
+    };
     encoder.is_unfinished(&part, ms).then(|| {
-        *next = Instant::now() + 2 * video_qos::PART_TAKES;
+        // A film stands still in a part. On a bad network there are only few pictures.
+        let pause = if is_still { Duration::ZERO } else { 6 * interval };
+        *next = Instant::now() + pause.max(2 * video_qos::PART_TAKES);
         part
     })
 }

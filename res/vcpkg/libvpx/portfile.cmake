@@ -31,6 +31,8 @@ vcpkg_extract_source_archive(SOURCE_PATH
         0010-vp8-decoder-status.patch
         0011-vp9-no-scaled-references.patch
         0012-zeroed-pages-from-the-system.patch
+        0013-small-tokens.patch
+        0014-zeroed-pages-again.patch
 )
 
 if(CMAKE_HOST_WIN32)

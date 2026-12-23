@@ -752,7 +752,7 @@ with errors that are shown and can be repeated, all languages, right to left as 
 
 - On Windows, a session window that is still closing gets an error when it calls the main window after the engine of that one has ended. (used:
   36 closed terminals without a crash; before, about every fifth one crashed after its end)
-- In the terminal, Ctrl+A reaches the program there, Ctrl+Shift+A marks everything, and Ctrl+Shift+V pastes like Ctrl+V. (tested)
+- In the terminal, Ctrl+A reaches the program there, Ctrl+Shift+A marks everything, and Ctrl+Shift+V pastes like Ctrl+V. (used on Windows 11)
 - "Insert lock" and "Ctrl + Alt + Del" work as often as somebody chooses them, also from older viewers. (used from Linux to Windows 11, Ctrl +
   Alt + Del twice and then the lock; before, each of them worked once in a connection)
 - A link, or another start from the command line while the program runs, is asked about in the main window, also on Windows. That one comes

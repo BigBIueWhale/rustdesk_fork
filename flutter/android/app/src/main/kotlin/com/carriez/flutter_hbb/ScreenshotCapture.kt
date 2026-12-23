@@ -24,6 +24,8 @@ import kotlin.math.max
  */
 internal class ScreenshotCapture(
     private val handler: Handler,
+    private val isScreenOn: () -> Boolean,
+    private val refusedChanged: () -> Unit,
     private val show: (Bitmap) -> Unit,
 ) {
     companion object {
@@ -39,7 +41,17 @@ internal class ScreenshotCapture(
     private var stopped = false
     private val next = Runnable { take() }
 
+    /** Only the handler's thread uses it. */
+    private val answers = ScreenshotAnswers()
+
+    /** Android gives no pictures, or no answers. */
+    @Volatile
+    var isRefused = false
+        private set
+
+    /** Begins, or goes on at once when the screen is on again. */
     fun start() {
+        handler.removeCallbacks(next)
         handler.post(next)
     }
 
@@ -54,13 +66,21 @@ internal class ScreenshotCapture(
         }
         // In case that no answer comes, or that Input Control is off for the moment.
         handler.postDelayed(next, ANSWER_MILLIS)
+        if (!isScreenOn()) {
+            // Three pictures of nothing in each second would only use the battery.
+            return
+        }
+        answers.asks()
+        tellRefused()
         val service = InputService.ctx ?: return
         val began = SystemClock.uptimeMillis()
         val callback = object : TakeScreenshotCallback {
             override fun onSuccess(screenshot: ScreenshotResult) {
+                var isPicture = false
                 try {
                     val picture = toBitmap(screenshot)
                     if (picture != null) {
+                        isPicture = true
                         if (!stopped) {
                             show(picture)
                         }
@@ -70,11 +90,13 @@ internal class ScreenshotCapture(
                 } catch (e: RuntimeException) {
                     Log.w(TAG, "Could not use a screenshot", e)
                 }
+                answers.gets(isPicture)
                 continueAfter(began)
             }
 
             override fun onFailure(errorCode: Int) {
                 Log.d(TAG, "Android refused a screenshot: $errorCode")
+                answers.gets(isPicture = false)
                 continueAfter(began)
             }
         }
@@ -85,7 +107,15 @@ internal class ScreenshotCapture(
         }
     }
 
+    private fun tellRefused() {
+        if (isRefused != answers.isRefused) {
+            isRefused = answers.isRefused
+            refusedChanged()
+        }
+    }
+
     private fun continueAfter(began: Long) {
+        tellRefused()
         handler.removeCallbacks(next)
         if (!stopped) {
             handler.postDelayed(next, max(0L, began + INTERVAL_MILLIS - SystemClock.uptimeMillis()))

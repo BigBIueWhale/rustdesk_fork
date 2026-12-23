@@ -1240,7 +1240,7 @@ fn run(
 ) -> ResultType<()> {
     #[cfg(target_os = "android")]
     let screen_capture = if vs.source.is_monitor() {
-        let capture = wait_for_screen_capture(&vs.sp, vs.android_generation)?;
+        let capture = wait_for_screen_capture(&vs.sp, vs.android_generation);
         if capture.is_none() {
             return Ok(());
         }
@@ -1403,6 +1403,10 @@ fn run(
                     #[cfg(target_os = "android")]
                     vs.android_generation,
                 )?;
+                #[cfg(target_os = "android")]
+                if let Err(err) = scrap::android::call_main_service_renew_picture_for_generation(vs.android_generation) {
+                    log::error!("The phone does not renew its picture: {err}");
+                }
             }
             log::info!("switch to refresh");
             return Ok(());
@@ -1646,6 +1650,8 @@ fn run(
 
         // Also if nothing has changed. A picture that cannot be encoded is none.
         let works = !is_silent && encode_fail_counter == 0;
+        #[cfg(target_os = "android")]
+        let works = works && !(vs.source.is_monitor() && phone_has_trouble(&_raii.name, vs.android_generation));
         if works {
             capture_health::works(&_raii.name);
         }
@@ -1863,24 +1869,44 @@ fn keep_recorder(
     }
 }
 
-/// Returns the capture that is running, or `None` if the service ends before there is one.
+/// Returns the capture that is running, or `None` if the service ends before there is one. That can take hours, until somebody
+/// allows it on the phone.
 #[cfg(target_os = "android")]
-fn wait_for_screen_capture(
-    sp: &GenericService,
-    android_generation: u64,
-) -> ResultType<Option<u64>> {
-    // startCapture() in Android enables the frames last.
-    for _ in 0..60 {
-        if !sp.ok() {
-            return Ok(None);
-        }
+fn wait_for_screen_capture(sp: &GenericService, android_generation: u64) -> Option<u64> {
+    const SOON: Duration = Duration::from_secs(3);
+    let begun = Instant::now();
+    while sp.ok() {
+        // startCapture() in Android enables the frames last.
         let capture = scrap::android::video_capture_for_generation(android_generation);
         if capture.is_some() {
-            return Ok(capture);
+            return capture;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        let is_soon = begun.elapsed() < SOON;
+        if !is_soon {
+            phone_has_trouble(&sp.name(), android_generation);
+        }
+        std::thread::sleep(Duration::from_millis(if is_soon { 50 } else { 250 }));
     }
-    bail!("Android does not capture the screen");
+    None
+}
+
+/// Whether the phone knows why it gives no picture. The viewers are told, and translate these sentences.
+#[cfg(target_os = "android")]
+fn phone_has_trouble(service: &str, android_generation: u64) -> bool {
+    use scrap::android::CaptureTrouble;
+    let text = match scrap::android::capture_trouble_for_generation(android_generation) {
+        None => return false,
+        Some(CaptureTrouble::ScreenOff) => "The screen of the phone is off. A click on the picture turns it on.",
+        Some(CaptureTrouble::NotAllowed) => {
+            // The viewer knows this one (`kPhoneShowsNothing`), because such a phone takes no input.
+            "The phone does not show its screen. Somebody has to allow the screen capture there, or turn on Input Control."
+        }
+        Some(CaptureTrouble::Refused) => capture_health::FAILS,
+    };
+    if capture_health::cannot(service, text.to_owned()) {
+        log::warn!("{service}: {text}");
+    }
+    true
 }
 
 #[cfg(target_os = "android")]

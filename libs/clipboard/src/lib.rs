@@ -32,6 +32,8 @@ mod copied_files;
 mod dropped_files;
 #[cfg(any(windows, test))]
 mod pasted_range;
+#[cfg(any(windows, test))]
+mod pastes;
 #[cfg(any(windows, all(target_os = "linux", feature = "unix-file-copy-paste"), test))]
 mod read_ahead;
 pub mod platform;
@@ -222,8 +224,11 @@ mod base64_bytes {
 // Vec/String even when their current lengths are smaller.
 const CLIPBOARD_FILE_EGRESS_WAKE_CAPACITY: usize = 1;
 const CLIPBOARD_FILE_EGRESS_MAX_MESSAGES: usize = 256;
+#[cfg(not(feature = "unix-file-copy-paste"))]
 const CLIPBOARD_FILE_EGRESS_MAX_MESSAGE_HEAP_BYTES: usize = MAX_NATIVE_FILE_LIST_BYTES;
-const CLIPBOARD_FILE_EGRESS_MAX_QUEUED_BYTES: usize = MAX_NATIVE_FILE_LIST_BYTES * 2
+#[cfg(feature = "unix-file-copy-paste")]
+const CLIPBOARD_FILE_EGRESS_MAX_MESSAGE_HEAP_BYTES: usize = MAX_UNIX_FILE_LIST_BYTES;
+const CLIPBOARD_FILE_EGRESS_MAX_QUEUED_BYTES: usize = CLIPBOARD_FILE_EGRESS_MAX_MESSAGE_HEAP_BYTES * 2
     + std::mem::size_of::<QueuedClipboardFile>() * CLIPBOARD_FILE_EGRESS_MAX_MESSAGES;
 
 #[derive(Clone, Copy)]
@@ -623,6 +628,8 @@ pub struct ClipboardFileRouteLease {
 
 impl Drop for ClipboardFileRouteLease {
     fn drop(&mut self) {
+        #[cfg(target_os = "windows")]
+        pastes::connection_ends(self.conn_id);
         let mut routes = CLIPBOARD_FILE_ROUTES.write().unwrap();
         if let Some(index) = routes.iter().position(|route| {
             route.conn_id == self.conn_id && route.route_generation == self.route_generation
@@ -838,6 +845,33 @@ pub fn record_direct_request(conn_id: i32, message: &ClipboardFile) -> Result<()
 #[cfg(feature = "unix-file-copy-paste")]
 pub fn serve_announced_files(conn_id: i32) -> Option<platform::unix::serv_files::SharedFileList> {
     route_exchange(conn_id)?.lock().unwrap().serve()
+}
+
+/// Whether the copied folders have to be looked into again before `conn_id` gets its list. That can take long.
+#[cfg(feature = "unix-file-copy-paste")]
+pub fn announced_files_are_old(conn_id: i32) -> bool {
+    let files = route_exchange(conn_id).and_then(|exchange| exchange.lock().unwrap().announced_files());
+    files.map_or(false, |files| files.lock().is_old(conn_id, std::time::Instant::now()))
+}
+
+/// Looks into them, and is then like `serve_announced_files`. If they are gone, the former list stays, and the paste says so.
+#[cfg(feature = "unix-file-copy-paste")]
+pub fn renew_announced_files(conn_id: i32) -> Option<platform::unix::serv_files::SharedFileList> {
+    /// Another question meanwhile waits for the same list.
+    static RENEWAL: Mutex<()> = Mutex::new(());
+    let _one_after_the_other = RENEWAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let exchange = route_exchange(conn_id)?;
+    let files = exchange.lock().unwrap().announced_files()?;
+    if files.lock().is_old(conn_id, std::time::Instant::now()) {
+        let copied = files.lock().copied().to_vec();
+        match platform::unix::serv_files::list_local_files(&copied) {
+            Ok(renewed) => exchange.lock().unwrap().renew(&files, renewed),
+            Err(error) => hbb_common::log::warn!("the copied files cannot be listed again: {error}"),
+        }
+    }
+    drop(files);
+    let served = exchange.lock().unwrap().serve();
+    served
 }
 
 /// The list `conn_id` was last sent, which holds the only files its peer may read.
@@ -1323,6 +1357,39 @@ mod tests {
             retire_file_exchange(told);
             assert!(served_files(told).is_none());
             assert!(Arc::ptr_eq(&fetch().unwrap(), &second));
+        }
+
+        #[test]
+        fn the_same_copy_has_the_same_list_for_a_while_and_then_what_is_in_the_folder() {
+            let _turn = super::VIEWER_ROUTES.lock().unwrap();
+            let folder = std::env::temp_dir().join(format!("paste-again-{}", std::process::id()));
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("a"), "a").unwrap();
+            let files = crate::platform::unix::serv_files::list_local_files(&[folder.to_str().unwrap().to_owned()]).unwrap();
+            let (viewer, _receiver, _lease) = register_cliprdr_viewer("exchange-again");
+            announce_files_to_viewers(files.clone(), formats());
+            let ask = || {
+                admit_peer_message(viewer, &FETCH).unwrap();
+                let files = renew_announced_files(viewer).unwrap();
+                let names = files.lock().file_list_pdu(viewer, false).len() / 592;
+                (files, names)
+            };
+            assert_eq!(ask().1, 2);
+            std::fs::write(folder.join("b"), "b").unwrap();
+            assert!(!announced_files_are_old(viewer));
+            assert!(Arc::ptr_eq(&ask().0, &files), "a paste may still go on");
+
+            files.lock().make_older();
+            assert!(announced_files_are_old(viewer));
+            let (renewed, names) = ask();
+            assert_eq!(names, 3, "the new file is missing");
+            assert!(!announced_files_are_old(viewer) && Arc::ptr_eq(&ask().0, &renewed));
+            assert!(Arc::ptr_eq(&served_files(viewer).unwrap(), &renewed));
+
+            // The folder is gone: the paste says so for each file.
+            std::fs::remove_dir_all(&folder).unwrap();
+            renewed.lock().make_older();
+            assert!(Arc::ptr_eq(&ask().0, &renewed));
         }
 
         #[test]

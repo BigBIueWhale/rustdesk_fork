@@ -147,6 +147,38 @@ impl Drop for Capture {
     }
 }
 
+/// Before, the host understood it the wrong way round: it left out all displays but these.
+#[tokio::test]
+async fn a_viewer_in_the_background_gets_no_pictures_and_what_it_leaves_goes_on_for_others() {
+    let _turn = SHARED_VIDEO_TEST.lock().unwrap();
+    let id = 5_400_006;
+    let (server, first, second) = server(ANNOUNCED - 2);
+    let (mut conn, _mailboxes, _peer) = connection(id).await;
+    let mut remote = raii::AuthedConnID::published_for_test(id, AuthConnType::Remote);
+    remote.open_video_peer(None);
+    conn.server = Arc::downgrade(&server);
+    conn.authorized = true;
+    conn.enter_registry(remote);
+    conn.note_announced_displays(ANNOUNCED as usize);
+    let another = 5_400_007;
+    first.on_subscribe(ConnInner::new(another, None, None));
+    let (one, other) = (ANNOUNCED - 2, ANNOUNCED - 1);
+    let rests = |displays: &[i32]| crate::client::DisplaySelectionCommand::no_capture_message(displays).take_misc();
+    for (leaves, stays) in [(vec![one], [false, true]), (vec![other], [true, false]), (vec![one, other], [false, false])] {
+        let both = CaptureDisplays { set: vec![one, other], ..Default::default() };
+        let mut misc = Misc::new();
+        misc.set_capture_displays(both);
+        assert!(stays_after(&mut conn, misc).await);
+        assert!(first.is_subed(id) && second.is_subed(id));
+        // The second time it has left them already.
+        for _ in 0..2 {
+            assert!(stays_after(&mut conn, rests(&leaves)).await);
+            assert_eq!([first.is_subed(id), second.is_subed(id)], stays, "{leaves:?}");
+        }
+        assert!(first.is_subed(another));
+    }
+}
+
 /// Before, each question of a decoder began the capture anew for everybody who watched.
 #[tokio::test]
 async fn a_viewer_that_lacks_a_picture_costs_the_others_no_new_capture_while_it_works() {

@@ -509,6 +509,14 @@ fn controlled_file_response_context(message: &Message) -> Option<ControlledFileW
         Some(file_response::Union::EmptyDirs(_)) => {
             ControlledFileWriteContext::response(None, -1, "empty-directory response")
         }
+        Some(file_response::Union::Ahead(value)) => {
+            let first = value.files.first().map_or(-1, |file| file.file_num);
+            ControlledFileWriteContext::response(Some(value.id), first, "file announcement")
+        }
+        Some(file_response::Union::Bundle(value)) => {
+            let first = value.files.first().copied().unwrap_or(-1);
+            ControlledFileWriteContext::response(Some(value.id), first, "file bundle response")
+        }
         Some(_) => ControlledFileWriteContext::response(None, -1, "unknown file response"),
         None => ControlledFileWriteContext::response(None, -1, "empty file response"),
     })
@@ -12879,7 +12887,7 @@ impl Connection {
                     else { Err("connection manager read job metadata mismatch".to_owned()) }
                 });
                 match admitted {
-                    Ok(list) => self.send_manager_read(fs::new_list(list), generation).await,
+                    Ok(list) => self.send_manager_read(fs::new_list(list), id, generation).await,
                     Err(error) => {
                         self.refuse_manager_read(id, 0, Self::valid_cm_file_error(error)).await;
                     }
@@ -12904,7 +12912,7 @@ impl Connection {
                 block.file_num = file_num;
                 block.data = data;
                 block.compressed = compressed;
-                self.send_manager_read(fs::new_block(block), generation).await;
+                self.send_manager_read(fs::new_block(block), id, generation).await;
             }
             ipc::CmFileResponseKind::ReadAhead { id, generation, files } => {
                 if self.cm_read_jobs.get(&id).map_or(true, |job| job.generation != generation) { return; }
@@ -12912,7 +12920,7 @@ impl Connection {
                 response.set_ahead(FileTransferAhead { id, files: ipc::files_ahead(files), ..Default::default() });
                 let mut message = Message::new();
                 message.set_file_response(response);
-                self.send_manager_read(message, generation).await;
+                self.send_manager_read(message, id, generation).await;
             }
             ipc::CmFileResponseKind::ReadBundle { id, generation, files, sizes, data, compressed } => {
                 let (Some(first), Some(last)) = (files.first().copied(), files.last().copied()) else {
@@ -12929,7 +12937,7 @@ impl Connection {
                 response.set_bundle(FileTransferBundle { id, files, sizes, data, compressed, ..Default::default() });
                 let mut message = Message::new();
                 message.set_file_response(response);
-                self.send_manager_read(message, generation).await;
+                self.send_manager_read(message, id, generation).await;
             }
             ipc::CmFileResponseKind::ReadDone {
                 id,
@@ -12957,7 +12965,7 @@ impl Connection {
                     };
                     if known {
                         let message = fs::new_file_error(id, Self::valid_cm_file_error(error), file_num);
-                        self.send_manager_read(message, generation).await;
+                        self.send_manager_read(message, id, generation).await;
                     } else {
                         self.refuse_read_out_of_turn(id, generation, file_num).await;
                     }
@@ -12997,7 +13005,7 @@ impl Connection {
                 response.set_digest(digest);
                 let mut message = Message::new();
                 message.set_file_response(response);
-                self.send_manager_read(message, generation).await;
+                self.send_manager_read(message, id, generation).await;
             }
             ipc::CmFileResponseKind::WriteFailed {
                 id,
@@ -13499,8 +13507,11 @@ impl Connection {
     }
 
     /// Sends a step of a file that the connection manager reads.
-    async fn send_manager_read(&mut self, msg: Message, generation: u64) {
+    /// Passes a message of a read job on. The manager hears when the line has taken it, and stops after some messages of which
+    /// it hears nothing.
+    async fn send_manager_read(&mut self, msg: Message, id: i32, generation: u64) {
         let Some(mut context) = controlled_file_response_context(&msg) else { return };
+        context.job_id = Some(id);
         context.kind = ControlledFileWriteKind::ManagerRead { generation };
         if let Err(error) = enqueue_controlled_file_message(
             &mut self.file_writes,

@@ -435,6 +435,42 @@ async fn the_manager_hears_what_the_line_has_taken() {
     }
 }
 
+/// After four messages of which it hears nothing, the manager waits, and the download stands still.
+#[tokio::test]
+async fn the_manager_hears_of_each_kind_of_message() {
+    use ipc::CmFileResponseKind::*;
+    let piece = ipc::CmFileListPiece { first: 40, size_before: 0, more: false, empty_dirs: Vec::new(), changed_names: None,
+        windows_names: None };
+    let responses = [
+        ReadAhead { id: 17, generation: 4, files: (0..32).map(|file_num| (file_num, 1, 1)).collect() },
+        ReadBundle { id: 17, generation: 4, files: vec![0, 1], sizes: vec![1, 1], data: vec![7; 2].into(), compressed: false },
+        ReadBlock { id: 17, generation: 4, file_num: 2, data: vec![7; 5].into(), compressed: false },
+        ReadError { id: 17, generation: 4, file_num: 3, error: "no".to_owned(), continues: true },
+        ReadError { id: 17, generation: 4, file_num: -1, error: "no".to_owned(), continues: true },
+        ReadList { id: 17, generation: 4, result: Ok(ipc::CmFileDirectory { id: 17, path: String::new(), entries: Vec::new(),
+            piece: Some(piece) }) },
+        ReadDigest { id: 17, generation: 4, file_num: 4, last_modified: 1, file_size: 1, is_resume: false },
+    ];
+    let _turn = CREDENTIAL_TEST.lock().unwrap();
+    let (mut conn, mailboxes, mut peer) = file_session(5_000_064).await;
+    let mut commands = let_manager_read(&mut conn);
+    if let Some(job) = conn.cm_read_jobs.get_mut(&17) {
+        job.file_count = Some(40);
+        job.list_goes_on = true;
+        job.ahead = true;
+    }
+    let (manager, token) = (mailboxes.tx_from_cm_holder.clone(), conn.cm_auth_token.clone());
+    let session = serve_files(conn, mailboxes);
+    for response in responses {
+        let kind = format!("{response:?}");
+        manager.send(ipc::Data::CmFileResponse(ipc::CmFileResponse {
+            conn_id: 5_000_064, cm_auth_token: token.clone(), response: Box::new(response) })).unwrap();
+        assert!(next_file_response(&mut peer).await.is_some(), "{}", kind);
+        assert!(is_reported(&mut commands, Duration::from_secs(5)).await, "{}", kind);
+    }
+    session.abort();
+}
+
 /// What a refused job has on the way would keep the places of the others, and they would stand still.
 #[tokio::test]
 async fn the_manager_hears_that_a_job_is_refused() {

@@ -854,6 +854,12 @@ pub fn list_services() -> Vec<ServiceMetadata> {
         .collect()
 }
 
+/// Also one that goes on without its viewer. Whose shell has ended is not in the list any more.
+#[cfg(target_os = "linux")]
+pub(crate) fn has_open_terminal() -> bool {
+    list_services().iter().any(|service| service.terminal_count > 0)
+}
+
 /// Clean up inactive services
 pub fn cleanup_inactive_services() {
     let services = TERMINAL_SERVICES.lock().unwrap();
@@ -5447,6 +5453,8 @@ mod tests {
             state.sessions.insert(92, surviving.clone());
             state.commit_attachment(true);
         }
+        #[cfg(target_os = "linux")]
+        assert!(super::has_open_terminal());
         let proxy = TerminalServiceProxy {
             service: reservation.service.clone(),
             attachment_generation: reservation.attachment_generation,

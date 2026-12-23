@@ -153,10 +153,11 @@ worked, nothing leads back any more, so nobody can bring an older version with i
   `sudo apt install --reinstall` and the full path of the file; without that word `apt` thinks that it is installed.
   Do not run `apt autoremove` before that: `apt` counts the libraries of the old version as no longer needed.
 
-**If the desktop ends RustDesk again and again,** or the service crashes, three times in a row, it goes on without the desktop: the terminal and the files
-work, the picture does not, and the viewer says so. It serves the account whose session is on the screen, with the same password as before. After an
-update from `hardened.6` or older, that is the password of this account until you set a different one. Ten minutes after the last connection it tries
-the desktop again, or at once with `sudo systemctl restart rustdesk`.
+**If the desktop ends RustDesk again and again,** or the service crashes, three times in a row, or if the server hangs twice, it goes on without the
+desktop: the terminal and the files work, the picture does not, and the viewer says so. It serves the account whose session is on the screen, with the
+same password as before. After an update from `hardened.6` or older, that is the password of this account until you set a different one. When nobody has
+been connected for ten minutes and no terminal is open, it tries the desktop again. After each failure it waits twice as long, up to a day. To try it at
+once: `sudo systemctl restart rustdesk`. That ends the terminals.
 
 There are no automatic updates. An older version does not install over a newer one; [VERSIONING.md](VERSIONING.md#going-back) says how to
 go back.

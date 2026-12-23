@@ -8007,7 +8007,7 @@ impl Connection {
             self.authorized = false;
             let reason = "Remote input service is unavailable";
             #[cfg(target_os = "linux")]
-            let reason = crate::platform::linux::crashes::why_no_desktop().unwrap_or(reason);
+            let reason = crate::platform::linux::crashes::why_no_desktop().unwrap_or(reason.to_owned());
             self.send_login_error(reason).await;
             return None;
         }

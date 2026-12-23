@@ -873,6 +873,7 @@ fn try_start_server_(
     desktop: &Desktop,
     principal: ServiceChildPrincipal,
     visitors: Visitors,
+    pause_without_desktop: Option<Duration>,
 ) -> ResultType<Arc<ServiceChild>> {
     let parent_pid = hbb_common::libc::pid_t::try_from(std::process::id())
         .map_err(|_| anyhow!("Service supervisor pid does not fit pid_t"))?;
@@ -924,8 +925,8 @@ fn try_start_server_(
         .env("TERM", service_child_terminal_type());
     service_child_account::pass(&mut command, parent_pid, credentials.as_ref(), &of_the_user);
     configure_service_child_pre_exec(&mut command, parent_pid)?;
-    if desktop.is_left_alone {
-        crashes::tell_child(&mut command);
+    if let Some(pause) = pause_without_desktop {
+        crashes::tell_child(&mut command, pause);
     }
     let own_ends = wishes::begin()?;
     own_ends.pass(&mut command);
@@ -989,6 +990,7 @@ fn start_server(
     principal: ServiceChildPrincipal,
     server: &mut Option<Arc<ServiceChild>>,
     public_port: &PublicPort,
+    pause_without_desktop: Option<Duration>,
 ) {
     let account = match principal {
         ServiceChildPrincipal::RootService => 0,
@@ -997,7 +999,7 @@ fn start_server(
     if !service_child::may_start(account) {
         return;
     }
-    match try_start_server_(desktop, principal, Visitors::Of(public_port)) {
+    match try_start_server_(desktop, principal, Visitors::Of(public_port), pause_without_desktop) {
         Ok(child) => *server = Some(child),
         Err(err) => {
             log::error!("Failed to start server: {}", err);
@@ -1260,7 +1262,7 @@ pub fn start_os_service() -> ResultType<()> {
             Ok(())
         };
         let start = |password: &SensitivePassword| {
-            try_start_server_(&nobody, ServiceChildPrincipal::RootService, Visitors::Trial(password))
+            try_start_server_(&nobody, ServiceChildPrincipal::RootService, Visitors::Trial(password), None)
         };
         if let Err(err) = trial::serves(trial::LIMIT, &running, is_ready, start, trial::lets_owner_in) {
             trial::go_back(&err);
@@ -1337,12 +1339,12 @@ pub fn start_os_service() -> ResultType<()> {
                 }
                 service_child::stuck_children(0);
             }
-            service_crashes.look_after();
+            service_crashes.look_after(Instant::now());
             let child = user_server.as_deref().or(server.as_deref());
-            if service_crashes.leave_no_desktop() && child.is_some_and(|child| !matches!(child.try_wait(), Ok(None))) {
-                service_crashes.try_desktop_again();
+            if service_crashes.pause().is_some() && child.is_some_and(|child| !matches!(child.try_wait(), Ok(None))) {
+                service_crashes.try_desktop_again(Instant::now());
             }
-            if service_crashes.leave_no_desktop() {
+            if service_crashes.pause().is_some() {
                 desktop.refresh_account();
             } else {
                 desktop.refresh();
@@ -1357,7 +1359,7 @@ pub fn start_os_service() -> ResultType<()> {
             }
             let child = user_server.as_deref().or(server.as_deref());
             if public_port.look_after(child, &mut notification) {
-                crashes.ended(Instant::now(), true);
+                crashes.ended(Instant::now(), crashes::End::Hung { has_answered: public_port.has_answered() });
                 stop_server(&mut user_server)?;
                 stop_server(&mut server)?;
             }
@@ -1394,7 +1396,7 @@ pub fn start_os_service() -> ResultType<()> {
                         served,
                         &mut server,
                     )? {
-                        start_server(served, principal, &mut server, &public_port);
+                        start_server(served, principal, &mut server, &public_port, service_crashes.pause());
                     }
                 }
                 Some(principal @ ServiceChildPrincipal::ActiveDesktopUser) => {
@@ -1402,14 +1404,18 @@ pub fn start_os_service() -> ResultType<()> {
                     stop_server(&mut server)?;
 
                     if crashes_of != served.sid {
+                        // After a crash of the service, this is the first one that it sees.
+                        if !crashes_of.is_empty() {
+                            service_crashes.session_changed();
+                        }
                         crashes_of = served.sid.clone();
                         crashes = Default::default();
                     }
                     if let Some(Ok(Some(_))) = user_server.as_ref().map(|child| child.try_wait()) {
-                        crashes.ended(Instant::now(), false);
+                        crashes.ended(Instant::now(), crashes::End::ByItself);
                     }
                     let without_screen = served.without_screen();
-                    let served = if crashes.leave_no_desktop() { &without_screen } else { served };
+                    let served = if crashes.pause().is_some() { &without_screen } else { served };
                     let desktop_identity_changed =
                         update_service_child_desktop_identity(&mut user_server_desktop, served);
 
@@ -1420,7 +1426,8 @@ pub fn start_os_service() -> ResultType<()> {
                         served,
                         &mut user_server,
                     )? {
-                        start_server(served, principal, &mut user_server, &public_port);
+                        let pause = service_crashes.pause().or(crashes.pause());
+                        start_server(served, principal, &mut user_server, &public_port, pause);
                         crashes.started(Instant::now());
                     }
                 }

@@ -608,10 +608,13 @@ def way_back(sources, released):
     def version_in(folder):
         return (folder / 'supervisor.py').read_text().split('\n', 1)[0][2:]
 
-    def call(*words):
+    def begin_call(*words):
         (fixture / 'said').unlink(missing_ok=True)
         (fixture / 'call.new').write_text('|'.join(words))
         (fixture / 'call.new').rename(fixture / 'call')
+
+    def call(*words):
+        begin_call(*words)
         eventually(lambda: (fixture / 'said').exists(), f'{words} got no answer')
         return (fixture / 'said').read_text()
 
@@ -631,7 +634,15 @@ def way_back(sources, released):
         done.append('back')
 
         install('4.2')
-        require(not (program / 'failed-update').exists() and call('passed') == '0', 'the trial did not end')
+        began = Path('/run/rustdesk/trial-began')
+        require(not (program / 'failed-update').exists() and began.exists(), 'there is no trial')
+        with open('/run/rustdesk/way-back.lock', 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            begin_call('passed')
+            eventually(lambda: not began.exists(), 'the trial would go on if the lock is never free')
+            require(former.exists() and not (fixture / 'said').exists(), 'the way back did not wait for the lock')
+        eventually(lambda: (fixture / 'said').exists(), 'the trial did not end')
+        require((fixture / 'said').read_text() == '0', 'the end of the trial failed')
         require(not former.exists() and not state.exists(), 'something of the former version stayed')
         for _ in range(3):
             before = ask('systemctl', 'show', '--property=MainPID', '--value', UNIT)

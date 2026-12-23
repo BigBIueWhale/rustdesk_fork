@@ -1473,10 +1473,10 @@ fn core_load_regular_data_and_read_failures_keep_status() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let expected = Config {
             id: "legacy-id".into(), enc_id: "stored-id".into(),
-            password: "storage".into(), password_prs: "prs".into(),
+            password: "storage".into(), password_prs: "prs".into(), ended_former_passwords: "end".into(),
             salt: "sält".into(), public_ports: vec![443, 21118], public_port_reached: vec![Family::Ipv6], key_pair: (vec![1, 2], vec![3, 4]),
         };
-        let literal = "id = \"legacy\\u002did\"\r\nenc_id = 'stored-id'\r\npassword = 'storage'\r\npassword_prs = 'prs'\r\nsalt = 'sält'\r\npublic_ports = [443, 21118]\r\npublic_port_reached = ['IPv6']\r\nkey_pair = [[1, 2], [3, 4]]\r\nfuture = 'ignored'\r\n";
+        let literal = "id = \"legacy\\u002did\"\r\nenc_id = 'stored-id'\r\npassword = 'storage'\r\npassword_prs = 'prs'\r\nended_former_passwords = 'end'\r\nsalt = 'sält'\r\npublic_ports = [443, 21118]\r\npublic_port_reached = ['IPv6']\r\nkey_pair = [[1, 2], [3, 4]]\r\nfuture = 'ignored'\r\n";
         for source in [toml::to_string_pretty(&expected).unwrap().into_bytes(), literal.as_bytes().to_vec()] {
             fs::write(&path, &source).unwrap();
             let before = fs::metadata(&path).unwrap();
@@ -1541,6 +1541,7 @@ fn config_initial_load_keeps_credentials_out_of_trace_logs() {
             enc_id: "fixture-load-encoded-identity".into(),
             password: "fixture-load-password".into(),
             password_prs: "fixture-load-prs".into(),
+            ended_former_passwords: String::new(),
             salt: "fixture-load-salt".into(),
             public_ports: vec![],
             public_port_reached: vec![],

@@ -31,7 +31,7 @@ use std::{
 };
 
 use fuser::{ReplyDirectory, FUSE_ROOT_ID};
-use hbb_common::log;
+use hbb_common::{give_back::GiveBack, log};
 use parking_lot::{Condvar, Mutex};
 
 use crate::{
@@ -359,6 +359,7 @@ impl fuser::Filesystem for FuseClient {
 pub(crate) struct FuseServer {
     generation: AtomicU64,
     files: Vec<FuseNode>,
+    _give_back: GiveBack,
     // file handle counter
     file_handle_counter: AtomicU64,
     // timeout
@@ -375,6 +376,7 @@ impl FuseServer {
             Self {
                 generation: AtomicU64::new(0),
                 files: Vec::new(),
+                _give_back: GiveBack::default(),
                 file_handle_counter: AtomicU64::new(0),
                 timeout,
                 response_router: response_router.clone(),
@@ -392,7 +394,10 @@ impl FuseServer {
     pub fn load_file_list(&mut self, files: Vec<FileDescription>) -> Result<(), CliprdrError> {
         self.response_router.ahead.begin(&files);
         let tree = FuseNode::build_tree(files)?;
+        let give_back = GiveBack::after(tree.len());
         self.files = tree;
+        // After the former list, not before it.
+        self._give_back = give_back;
         self.generation.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }

@@ -108,6 +108,7 @@ impl VideoDelivery {
         }
         self.writing.push_back(stream.send_with_receipt(frame.message.as_ref()).await?);
         self.sent_bytes = stream.sent_bytes();
+        self.pacer.lets_go(picture.display, Instant::now());
         self.captures.retain(|waiting| waiting.display != picture.display);
         self.captures.push(picture);
         self.source = Some(picture.source);

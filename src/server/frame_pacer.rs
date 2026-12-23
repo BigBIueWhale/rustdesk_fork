@@ -44,6 +44,8 @@ const LATE_FOR: Duration = Duration::from_millis(500);
 /// A frame that takes longer than this, and four times as long as its size explains, was held up by a pause of the network. The
 /// next one tells how fast the line is now.
 const PAUSE: Duration = Duration::from_secs(1);
+/// What frames have told about the speed of the line.
+const KNOWN_FOR: Duration = Duration::from_secs(5);
 /// An answer that comes so fast while a clip or a file is on the line tells more than nothing.
 const SOON: Duration = Duration::from_millis(1_000);
 const MEASURE_EVERY: Duration = Duration::from_secs(1);
@@ -191,6 +193,8 @@ pub(super) struct FramePacer {
     took: f64,
     /// What of that the line was busy with the frame itself.
     busy: f64,
+    /// The same, with every ordinary delay. For a line that is not full.
+    beyond: f64,
 }
 
 impl Default for FramePacer {
@@ -225,6 +229,7 @@ impl Default for FramePacer {
             bytes: 0.0,
             took: 0.0,
             busy: 0.0,
+            beyond: 0.0,
         }
     }
 }
@@ -321,11 +326,13 @@ impl FramePacer {
         self.took_beside.map(|took| self.most_beside as f32 / took.max(0.001) as f32)
     }
 
-    /// How long the line is busy with so many bytes. `None` if nobody knows it now: no frames have arrived, or something else is on
-    /// the line as well.
+    /// How long the line is busy with so many bytes, rather too long than too short, for whoever wants to send more. `None` if nobody
+    /// knows it now: no frames have arrived in the last seconds, or something else is on the line as well.
     #[allow(dead_code)]
-    pub(super) fn time_for(&self, bytes: usize) -> Option<Duration> {
-        (self.bytes > 0.0 && !self.is_beside_other_data()).then(|| self.busy_with(bytes))
+    pub(super) fn time_for(&self, bytes: usize, now: Instant) -> Option<Duration> {
+        let is_fresh = self.recent.back().map_or(false, |(arrived, ..)| now < *arrived + KNOWN_FOR);
+        let is_known = is_fresh && self.bytes > 0.0 && !self.is_beside_other_data();
+        is_known.then(|| Duration::from_secs_f64(self.beyond * bytes as f64 / self.bytes))
     }
 
     /// When something else was on the line for the last time.
@@ -495,6 +502,7 @@ impl FramePacer {
         self.bytes = self.bytes * KEPT + frame.bytes as f64;
         self.took = self.took * KEPT + took.as_secs_f64();
         self.busy = self.busy * KEPT + busy.as_secs_f64();
+        self.beyond = self.beyond * KEPT + beyond.as_secs_f64();
         self.recent.push_back((received, frame.display, busy));
         while self.recent.front().map_or(false, |(arrived, ..)| *arrived + Duration::from_secs(1) < received) {
             self.recent.pop_front();
@@ -627,7 +635,7 @@ impl FramePacer {
     }
 
     fn forget_the_line(&mut self) {
-        (self.frames, self.bytes, self.took, self.busy) = (0.0, 0.0, 0.0, 0.0);
+        (self.frames, self.bytes, self.took, self.busy, self.beyond) = (0.0, 0.0, 0.0, 0.0, 0.0);
         self.recent.clear();
     }
 

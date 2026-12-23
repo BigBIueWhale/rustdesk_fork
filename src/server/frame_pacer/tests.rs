@@ -991,6 +991,26 @@ impl Exchange {
     }
 }
 
+/// A line that is busy for less than an ordinary delay with each frame seems to be free, and that is right for the pace. Whoever wants
+/// to send more has to know how much of it is left.
+#[test]
+fn the_time_for_so_many_bytes_is_known_on_a_line_that_is_not_full() {
+    let ms = Duration::from_millis;
+    let mut exchange = Exchange::new();
+    assert_eq!(exchange.pacer.time_for(20_000, exchange.now), None, "nothing has arrived yet");
+    // 24 of 33 milliseconds.
+    exchange.frames(40, 20_000, ms(24));
+    assert_eq!(exchange.pacer.busy_with(20_000), Duration::ZERO);
+    for (bytes, expected) in [(20_000, 24), (60_000, 72)] {
+        let time = exchange.pacer.time_for(bytes, exchange.now).unwrap();
+        assert!(time >= ms(expected - 1) && time <= ms(expected * 5 / 4), "{bytes} bytes: {time:?}");
+    }
+    assert!(exchange.pacer.time_for(20_000, exchange.now + ms(4_000)).is_some());
+    assert_eq!(exchange.pacer.time_for(20_000, exchange.now + ms(6_000)), None, "that was long ago");
+    exchange.pacer.sends_other_data(65_536, exchange.now);
+    assert_eq!(exchange.pacer.time_for(20_000, exchange.now), None, "a paste takes a part of it");
+}
+
 #[test]
 fn a_still_screen_does_not_load_the_line() {
     let mut exchange = Exchange::new();
@@ -1099,10 +1119,12 @@ mod two_viewers {
     const VIDEO_FROM: f64 = 10.0;
     const SECONDS: f64 = 40.0;
     const WANTED: usize = 30;
+    /// Of a large display. All that go beside a paste at 4 Mbit/s in one second have not more.
+    const KEY_FRAME: usize = 150_000;
 
     #[derive(Clone, Copy)]
     enum Slot {
-        Frame { captured: f64, generation: u64 },
+        Frame { captured: f64, generation: u64, is_key: bool },
         /// The next frame that may go has to be a key frame.
         Lost,
     }
@@ -1316,7 +1338,7 @@ mod two_viewers {
                         viewer.lets_capture_go_on = false;
                         let overtakes = matches!(viewer.slot, Some(Slot::Frame { .. }));
                         viewer.needs_key_frame = !is_key && (viewer.needs_key_frame || overtakes);
-                        viewer.slot = Some(if viewer.needs_key_frame { Slot::Lost } else { Slot::Frame { captured, generation } });
+                        viewer.slot = Some(if viewer.needs_key_frame { Slot::Lost } else { Slot::Frame { captured, generation, is_key } });
                     }
                 }
                 Event::Arrives { viewer: index, display, captured, generation } => {
@@ -1458,8 +1480,12 @@ mod two_viewers {
                 }
                 match opening {
                     Opening::Now => match viewer.slot.take() {
-                        Some(Slot::Frame { captured, generation }) => {
-                            let bytes = if viewer.line.is_some() { 12_000 } else { 20_000 };
+                        Some(Slot::Frame { captured, generation, is_key }) => {
+                            let bytes = match is_key {
+                                true => KEY_FRAME,
+                                false if viewer.line.is_some() => 12_000,
+                                false => 20_000,
+                            };
                             let question = viewer.pacer.send(display, generation, bytes, at(now));
                             viewer.pacer.written();
                             let leaves = viewer.line.as_mut().map_or(now, |line| line.carries(bytes, now));
@@ -1505,8 +1531,9 @@ mod two_viewers {
     #[test]
     fn a_paste_of_one_viewer_costs_the_other_no_key_frame_each_second() {
         let mut lines = Vec::new();
-        // At least so many pictures a second for both.
-        for (mbits, least) in [(2.0, 5.0), (4.0, 10.0), (10.0, 25.0), (50.0, 27.0)] {
+        // At least so many pictures a second for both, at most so many key frames in the 25 seconds, and so much of the line for the
+        // paste. On a line of 2 Mbit/s a key frame takes two seconds beside it, and in that time the next picture is overtaken.
+        for (mbits, least, most_key_frames, least_of_paste) in [(2.0, 5.0, 9, 0.5), (4.0, 10.0, 6, 0.6), (10.0, 25.0, 6, 0.6), (50.0, 27.0, 6, 0.6)] {
             let mut viewers = [Viewer::decoding(1, 5.0, 5.0), Viewer::decoding(2, 5.0, 5.0).pasting(mbits)];
             let key_frames = simulate(&mut viewers);
             let settled = VIDEO_FROM + 5.0;
@@ -1515,7 +1542,7 @@ mod two_viewers {
             let pasted = viewers[1].line.as_ref().unwrap().pasted as f64 * 8e-6 / (SECONDS - VIDEO_FROM);
             let line = format!("{mbits} Mbit/s: the one that pastes {:.0} ms old, {:.1}/s, the other {:.0} ms old, {:.1}/s; {late} key frames in {} s; the paste gets {pasted:.1} Mbit/s",
                 pasting.0, pasting.1, other.0, other.1, SECONDS - settled);
-            lines.push((late <= 6 && pasting.1 >= least && other.1 >= least && other.0 < 400.0 && pasted > mbits * 0.6, line));
+            lines.push((late <= most_key_frames && pasting.1 >= least && other.1 >= least && other.0 < 400.0 && pasted > mbits * least_of_paste, line));
         }
         let text = lines.iter().map(|(_, line)| line.as_str()).collect::<Vec<_>>().join("\n");
         println!("{text}");
@@ -1533,7 +1560,8 @@ mod two_viewers {
         };
         let mut lines = Vec::new();
         // On a line of 4 Mbit/s 10 to 12 a second can go. After the outage it takes 0.3 seconds until there is another connection, up
-        // to one until a key frame may be made, and one to count them. Before, both viewers got 1 to 3 a second, for half a minute.
+        // to one until a key frame may be made, one and a half until that has arrived beside the paste, and one to count them. If one
+        // step was more than a quarter, the key frame brought both viewers down to 3 a second, and it took nine seconds.
         for (mbits, outage, least, fewest) in
             [(4.0, None, 10, 7), (4.0, Some((14.0, 19.0)), 10, 7), (4.0, Some((22.0, 27.0)), 10, 7), (20.0, Some((22.0, 27.0)), 20, 20)]
         {
@@ -1546,7 +1574,7 @@ mod two_viewers {
             let end = outage.map_or(VIDEO_FROM + 8.0, |(_, until)| until).max(18.0);
             let back = viewers.iter().map(|viewer| viewer.has_rate_after(end, least)).fold(0.0, f64::max);
             let late = key_frames.iter().filter(|time| **time > end + 3.0).count();
-            lines.push((lowest >= fewest && back < 3.5 && late <= 5, format!(
+            lines.push((lowest >= fewest && back < 5.0 && late <= 5, format!(
                 "{mbits} Mbit/s, outage {outage:?}: never fewer than {lowest} allowed, both have {least} in a second after {back:.1} s, {late} key frames in the {:.0} s after that", SECONDS - end - 3.0)));
         }
         let text = lines.iter().map(|(_, line)| line.as_str()).collect::<Vec<_>>().join("\n");

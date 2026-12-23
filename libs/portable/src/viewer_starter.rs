@@ -65,11 +65,12 @@ fn run() -> Result<i32, String> {
 fn end_after_the_program() {
     use windows::Win32::System::{
         Diagnostics::Debug::{SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX},
-        Threading::{SetProcessShutdownParameters, SHUTDOWN_NORETRY},
+        Threading::SetProcessShutdownParameters,
     };
 
     /// Other programs have 0x280, and the higher number goes first.
     const LATER: u32 = 0x180;
+    const SHUTDOWN_NORETRY: u32 = 1;
     unsafe {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
         SetProcessShutdownParameters(LATER, SHUTDOWN_NORETRY).ok();

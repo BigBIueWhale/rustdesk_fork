@@ -29,6 +29,10 @@ FLUTTER_PLUGIN_EXPORT int FlutterRgbaRendererPluginTryOnRgba(
 FLUTTER_PLUGIN_EXPORT int FlutterRgbaRendererPluginTryNotifyPending(
     void* texture_rgba);
 
+// Whether the window has not taken the last frame yet.
+FLUTTER_PLUGIN_EXPORT int FlutterRgbaRendererPluginIsPending(
+    void* texture_rgba);
+
 G_END_DECLS
 
 #endif  // FLUTTER_PLUGIN_TEXTURE_RGBA_RENDERER_PLUGIN_H_

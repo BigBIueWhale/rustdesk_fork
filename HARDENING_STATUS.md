@@ -123,6 +123,9 @@ What was found there and is still wrong:
 Corrected since, and not used again yet: the list of suggestions covered the Connect button; a window ended for good when the remote
 computer came back with fewer monitors; after a restart from the viewer one had to connect again by hand.
 
+On Linux, viewer and host no longer grow with every session. In six sessions in a row between two desktops, each with 60,000 files copied in
+both directions, the viewer stayed between 200 and 255 MB and the host below 100. A hidden session window keeps its last picture. (used)
+
 An earlier build of this year ran longer in test computers, with Linux on both sides:
 
 - Four hours of picture and four hours of input with a healthy network, and the same with jitter and little bandwidth: the
@@ -325,8 +328,8 @@ control only. (tested on Linux; read elsewhere)
   again.
 - The window that shows the incoming sessions opens in the taskbar. It covers nothing and does not take the keyboard. A message
   or a call brings it to the front. Desktops of Linux may give it the keyboard with that, so there a message only marks its icon.
-  In either case nothing in it takes keys until its owner clicks into it or comes back to it: what he types into another program,
-  perhaps a password, never goes to the viewer. (tested; used with Plasma 6.6 on Wayland and with Xfce)
+  In either case nothing in it takes keys until its owner clicks into it or comes back to it, and a line in it says so: what he types
+  into another program, perhaps a password, never goes to the viewer. (tested; used with Plasma 6.6 and GNOME 50 on Wayland and with Xfce)
 - While the network is away, the viewer tries to connect twice in a second, and more and more seldom after a minute, down to
   every 15 seconds after half an hour. (read) All connections of a tunnel together make three mistakes if the password was
   changed, or some more if a round trip takes longer than half a second. (three: tested) So do all programs that use a tunnel at
@@ -358,16 +361,58 @@ control only. (tested on Linux; read elsewhere)
 
 The rule is R-F5: the picture is never behind for longer than a fixed time, whatever the network did.
 
-**Works.** At most one frame per display waits at each stage, and an obsolete one is dropped. The host sends the next frame
-when the last one has arrived. After a stall the viewer asks for a fresh start. A path that froze the picture for good
-while input still worked is corrected: it needed a slow viewer without texture rendering and a second viewer that joined.
-(tested; not yet seen on a phone)
+**Works.** At most one frame per display waits at each stage, and an obsolete one is dropped. After a stall the viewer asks for
+a fresh start. A path that froze the picture for good while input still worked is corrected: it needed a slow viewer without
+texture rendering and a second viewer that joined. (tested; not yet seen on a phone)
 
+- As many frames are under way as the way to the viewer holds without a queue, up to eight for each display, and displays do not
+  wait for each other. So a viewer that is 80 ms away gets the full frame rate; one frame in each round trip would be 12 in a
+  second for all displays together. On a slow line the pictures get smaller instead of older. (tested on a simulated line and with
+  the host's real loop over a delayed connection, not yet used)
+- After an outage the picture is fresh within 2.5 seconds because the session goes on with a new connection. TCP alone would take
+  longer to notice that the network is back.
 - The viewer decodes only the displays that its windows show.
-- The pictures of all sessions and windows together take at most two fifths of the memory of the computer. A 4K display needs
-  about 200 MiB, on a phone 330. A display that finds no room, or whose resolution is too high, says so instead of its picture,
-  and the others go on. It appears by itself when other pictures have given back what it lacks, or when its resolution changes, but
-  not when another program ends. (tested with the real decoders; used with four 4K displays and 2 GB)
+- A viewer whose decoder or window is slower than the line gets no queue: it tells the host which pictures its decoder has taken, and
+  the host lets no more wait there than it takes in a round trip. The decoder waits until the window has taken the last picture, so a
+  slow computer decodes nothing that nobody would see. A hidden window is not waited for. (simulated, tested and used: with 15 % of
+  a processor core 4 to 7 pictures a second, 0.3 to 0.5 s old, and with a whole one 30) A viewer up to
+  hardened.6 does not tell this. It asks for fewer pictures when its decoder falls behind, and until then up to eight can wait there,
+  as between two old programs.
+- A second viewer that becomes slow no longer restarts the video of the others. The host sees how fast its decoder is and limits the
+  rate at once, and the capture gives a slower viewer half an interval more. If one misses a picture all the same, the running encoder
+  makes a key frame, at most one in a second for all. When what held it up is over, everybody has the whole rate after one to two
+  seconds. (simulated with the real rate control: a pause, a change of display, a viewer that joins or leaves; tested)
+- A decoder that hangs for ten seconds is replaced, three times at most; then the display says so. (tested)
+- A display that is watched and gets no new picture is covered, with a line on it that says why and goes away with the next picture: no
+  memory here or at the host, a screen that the host cannot read, a decoder that hangs, or for three seconds nobody knows why. An
+  old picture that stands still would look alive, and a viewer cannot tell a capture that has failed from a screen that rests. So
+  the capture of the host notes each answer, also "nothing has changed", and the session, which does not wait for it, tells the
+  viewer about one that has only failed or not answered for three seconds. (used on Linux: covered 3 to 4 seconds after the X server
+  hung or refused each capture, uncovered within a second after it worked again, and a screen that rested for 40 seconds stayed
+  uncovered; what is typed and clicked under the cover arrives. Tested: a camera that gives no picture, and one whose picture never
+  changes. Compiled only: a phone that ends its capture when it is locked, and Windows)
+- The viewer asks for a missing picture again after 5, 10, 20, 40 and then every 60 seconds, but not if the fault is its own: no
+  memory, no codec, a decoder that hangs. The host answers the question of a decoder with a key frame, and begins its capture anew
+  only if that does not work, because others may watch it too. "Refresh" in the menu still begins it anew, and so does the third
+  question if the first two bring no picture. (tested)
+- Not covered: a host of version hardened.6 or older says this for few reasons or none, and begins its capture anew for each
+  question. And if an encoder takes pictures and gives none, without an error, while the viewer has a picture, that looks like a
+  screen that rests.
+- What is copied, a large clip or the content of pasted files, goes in pieces of 64 KiB, and only as much of it is on the line as
+  waits there for some 40 ms. Pictures and input go between the pieces. (simulated: at 10 Mbit/s a key waits 0.12 s at most, and
+  the copy uses nine tenths of the line; used: a picture of 8 MB copied beside a video at 10 Mbit/s left 23 pictures a second, and
+  the longest standstill was 0.16 s) With an older version at the other end the content of a file still goes in one message of up to
+  8 MiB, when Windows pastes it. A file transfer has a connection of its own.
+- The pictures of all sessions and windows together take at most two fifths of the memory of the computer, and no more than is
+  free; swap and a page file count. A 4K display needs up to 190 MiB, and 350 where Dart draws it. A display that finds no
+  room, or whose resolution is too high, says so on itself, and the others go on. It appears by itself when so much is
+  free as it needs, whoever gives it back, or when its resolution changes. (tested with the real decoders; used with four 4K displays:
+  a computer with 1 GB shows one of them, and the way back to one display works each time)
+- One click on "all displays" no longer ends the server of a small host, and with it all sessions. A capture begins only if there is
+  memory for it, also for a picture that is nothing but noise. If not, the display goes without 4:4:4, then with VP8 instead of VP9,
+  and only then its viewers read that there is not enough memory. It is tried again every five seconds. A 4K display takes 160 to
+  220 MiB with VP8, which hosts up to 4 GB use, and 280 to 360 with VP9. (measured with the encoders, tested, and used: a host with
+  3 GB shows four 4K displays, also full of tiny moving letters, and 300 MB stay free. In hardened.5 the system ended its server.)
 - How many processor cores the video uses depends on the size of the picture and the computer. Being busy at the moment of
   connecting no longer slows down the whole session. (measured on a PC)
 - The picture goes on when the remote screen gets another resolution or a phone is turned. (tested with the real encoder and
@@ -376,8 +421,9 @@ while input still worked is corrected: it needed a slow viewer without texture r
   measured anew each second. (the measurement is tested, the rest read)
 - Android keeps the newest screen content, so a new viewer or a slow one also gets it when the screen no longer changes.
   (read)
-- With a version up to `hardened.6` at the other end there is a picture too, in both directions, one frame per round trip. An old host
-  waits for a plain sign that a picture has arrived. An old viewer returns a small question that is sent behind each picture.
+- With a version up to `hardened.6` at the other end there is a picture too, in both directions. An old host waits for a plain sign that
+  a picture has arrived, and sends one frame per round trip. An old viewer returns a small question that is sent behind each
+  picture, and gets as many as a new one. (tested for the messages of both sides)
   Everything that protects a viewer from a hostile host stays the same. (used with the published `hardened.1` and `.5` on Debian: as viewers
   of the new version with picture, typing, clipboard, files, terminal and camera, `.5` also with two displays and 944 MB of files.) What does
   not work comes from the old versions: as viewers they send no text of 2 MB or more, the file manager stays empty for a host with `.5`, and a
@@ -389,8 +435,23 @@ while input still worked is corrected: it needed a slow viewer without texture r
   explained. The corrected path fits the report but is not proved to be its cause. A run on a phone with a second viewer
   that joins during changing content would decide it. The same is open for a Windows viewer that was said to fall ten
   seconds behind after losing the focus.
-- A second, slower viewer makes the host start the shared encoder anew again and again, which disturbs the first one. It
-  should ask the running encoder for a key frame.
+- **Next: a slow second viewer slows down the first.** All viewers get the same pictures, so the slowest decides the rate for
+  all (`pacing_users` in `src/server/video_qos.rs`): with a decoder that manages 12 pictures a second, both get 10, and with one that
+  manages two, both get one. It was so in hardened.5. Pictures in layers would let it skip some without a key frame.
+- **Next: text that scrolls gets two pictures a second, on any line.** (measured in the installed program, with and without the pacer)
+  - Cause: the quality setting is the upper limit of the bitrate, however fast the line is (`MAX_BR_MULTIPLE` in
+    `src/server/video_qos.rs`, `base_bitrate` in `libs/scrap/src/common/codec.rs`). For 1280x800 at the usual quality that is
+    0.74 Mbit/s. A wheel step of three lines, 30 times a second, costs a whole page of some 50 KB each time, and the encoder leaves out
+    what does not fit (`rc_dropframe_thresh` in `libs/scrap/src/common/vpxcodec.rs`). With VP8 at 1280x800 the viewer got 2 pictures a
+    second at the usual quality, 4 at "best", and 25 with the custom quality 400, which took 16 Mbit/s. Both processors were idle.
+  - Idea: while the picture changes and `FramePacer` sees that the line is free, the bitrate may rise above the setting. It falls
+    back when the load rises. The setting then says how good a picture on a slow line is.
+  - The tuning of VP9 for screens is no substitute. On a recording of that scrolling it lets 21, 158 and 240 of 240 pictures through at
+    0.7, 2 and 5 Mbit/s instead of 14, 36 and 89. But a page that is turned is then sharp only after 0.3 to 0.8 seconds instead of at
+    once, and it stays a little worse (a likeness of 0.986 to 0.989 instead of 0.991 to 0.992). Flat areas are up to 22 levels off at
+    first, and `libs/scrap/tests/size_change.rs`, which allows 3, fails. VP8 has a switch of that kind, which changes nothing.
+- A host cannot send a display in a lower resolution than it has. That would be the next thing to save when the memory is short,
+  before a display is refused (`Saves` in `src/server/video_service.rs`).
 - On macOS a display stream that the system ends looks like a screen that does not change
   (`libs/scrap/src/quartz/capturer.rs`).
 - Dart runs on the thread of the windows, so every slow call into Rust stops all of them. The worst are
@@ -398,7 +459,8 @@ while input still worked is corrected: it needed a slow viewer without texture r
   `session_set_connect_password` (waits for the former connection without a limit), and settings that are written with
   `fsync` (`main_set_peer_flutter_option_sync`, `session_add_sync`).
 - When the way through the network becomes longer for good, the host takes half of the difference for congestion and keeps the frame
-  rate lower than necessary (`RttCalculator` in `src/server/video_qos.rs`). The picture stays fresh.
+  rate lower than necessary (`RttCalculator` in `src/server/video_qos.rs`). The picture stays fresh. `FramePacer` measures the way
+  itself and could tell it.
 - No measurement of the time from capture to the visible picture exists for Windows, macOS, Android or iOS.
 - Only software VP8 and VP9 are used. See "Functions that are missing".
 
@@ -660,9 +722,9 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   there. (used with Plasma 6.6)
 - The relative mouse of a viewer on Wayland: the desktop holds the pointer in place and tells how the mouse moves. Ctrl+Alt frees it, also when
   the host hangs, and it is free when the viewer dies. It works towards Linux computers too, from every viewer. (used with Plasma 6.6, towards
-  and from X11)
-- When the viewer itself hangs on Wayland, the desktop gets the pointer and its own shortcuts back after about five seconds. (used with Plasma 6.6,
-  with a main thread that was halted) If its whole process is halted, it keeps both.
+  and from X11, and with GNOME 50 towards X11)
+- When the viewer itself hangs on Wayland, the desktop gets the pointer and its own shortcuts back after about five seconds. (used with Plasma 6.6
+  and GNOME 50, with a main thread that was halted) If its whole process is halted, it keeps both.
 - "Restart remote device" restarts at once, also when a program with an unsaved document holds the shutdown up. The service does it. If the
   computer is still there after 90 seconds, the viewer says so. (used on Wayland; on X11 the part of the service was tried)
 - Only an update by `apt` or `dpkg` is not cut off: the restart waits for it, ten minutes at most, and the viewer says so. (used on Wayland)

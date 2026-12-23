@@ -274,6 +274,32 @@ impl CameraCapturer {
     }
 }
 
+/// A camera that works has a picture each time, and it may be equal to the last one: a closed shutter, or a virtual camera with a
+/// still image. `WouldBlock` is for that (`would_block_if_equal`), and `TimedOut` for a camera that gave none in time.
+#[cfg(any(target_os = "linux", test))]
+fn no_picture_came(error: io::Error) -> io::Error {
+    match error.kind() {
+        io::ErrorKind::WouldBlock => io::Error::new(io::ErrorKind::TimedOut, error),
+        _ => error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_camera_without_a_picture_differs_from_one_whose_picture_rests() {
+        let late = io::Error::new(io::ErrorKind::WouldBlock, "V4L2 frame deadline elapsed");
+        assert_eq!(no_picture_came(late).kind(), io::ErrorKind::TimedOut);
+        assert_eq!(no_picture_came(io::ErrorKind::NotConnected.into()).kind(), io::ErrorKind::NotConnected);
+        let mut last = Vec::new();
+        crate::would_block_if_equal(&mut last, &[7; 64]).unwrap();
+        let equal = crate::would_block_if_equal(&mut last, &[7; 64]).unwrap_err();
+        assert_eq!(equal.kind(), io::ErrorKind::WouldBlock);
+    }
+}
+
 impl TraitCapturer for CameraCapturer {
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     fn frame<'a>(&'a mut self, timeout: std::time::Duration) -> std::io::Result<Frame<'a>> {
@@ -287,7 +313,7 @@ impl TraitCapturer for CameraCapturer {
             }
         }
         #[cfg(target_os = "linux")]
-        let frame = self.catalog.frame(timeout);
+        let frame = self.catalog.frame(timeout).map_err(no_picture_came);
         #[cfg(target_os = "windows")]
         let frame = self.camera.frame().map_err(|error| io::Error::new(
             io::ErrorKind::Other, format!("Camera frame error: {}", error),

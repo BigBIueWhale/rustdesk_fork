@@ -6079,6 +6079,7 @@ async fn resolve_macos_service_owned_unattended_password_status(
         PasswordMutationStatus::Unknown | PasswordMutationStatus::ShuttingDown => {
             IpcMutationResult::InternalFailure
         }
+        PasswordMutationStatus::FormerPassword => return status,
     };
     PasswordMutationStatus::Complete(result)
 }

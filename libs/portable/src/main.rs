@@ -4,11 +4,17 @@
 use bin_reader::InstallerPackage;
 #[cfg(windows)]
 use package_format::INSTALLER_MSI_NAME;
+#[cfg(windows)]
+use protection::has_reparse_point;
 
 #[cfg(windows)]
 mod bin_reader;
 #[cfg(windows)]
+mod decompress;
+#[cfg(windows)]
 mod package_format;
+#[cfg(windows)]
+mod protection;
 
 #[cfg(any(windows, test))]
 const ELEVATED_INSTALL_ARG: &str = "--rustdesk-protected-install";
@@ -63,13 +69,6 @@ mod reachable;
 mod replace_former;
 #[cfg(windows)]
 mod viewer;
-
-#[cfg(windows)]
-fn has_reparse_point(metadata: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
 
 #[cfg(windows)]
 fn main() {
@@ -142,14 +141,13 @@ mod win {
         core::{w, PCWSTR, PWSTR},
         Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation},
         Win32::{
-            Foundation::{CloseHandle, HANDLE, UNICODE_STRING, WAIT_FAILED, WAIT_OBJECT_0},
+            Foundation::{HANDLE, UNICODE_STRING, WAIT_FAILED, WAIT_OBJECT_0},
             Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY},
             System::{
                 Com::CoTaskMemFree,
                 Diagnostics::ToolHelp::{
                     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
                 },
-                LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32},
                 Registry::{
                     RegCloseKey, RegFlushKey, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE,
                     KEY_READ, KEY_WOW64_64KEY, REG_ROUTINE_FLAGS, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY,
@@ -182,29 +180,12 @@ mod win {
         ELEVATED_SILENT_INSTALL_ARG, INSTALLER_MSI_NAME,
     };
 
+    pub(crate) use crate::protection::{
+        ensure_clean_parent_chain, ensure_non_reparse_dir, refuse_dll_redirection, search_system32_only, HandleGuard,
+    };
+
     const APP_INSTALL_DIR_NAME: &str = "RustDesk";
     const INSTALL_STAGING_PREFIX: &str = "RustDesk-staging";
-
-    pub(super) fn search_system32_only() -> Result<(), String> {
-        unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) }
-            .map_err(|err| format!("SetDefaultDllDirectories failed: {err}"))
-    }
-
-    /// Windows can take a DLL of a side-by-side assembly, such as comctl32.dll, from "<setup>.local".
-    pub(super) fn refuse_dll_redirection() -> Result<(), String> {
-        let mut redirection = std::env::current_exe()
-            .map_err(|err| format!("failed to resolve current installer executable: {err}"))?
-            .into_os_string();
-        redirection.push(".local");
-        match fs::symlink_metadata(&redirection) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            _ => Err(format!(
-                "Setup cannot run beside \"{}\", because Windows could load changed system files from it. \
-                 Delete it or move the setup file, then run setup again.",
-                redirection.to_string_lossy()
-            )),
-        }
-    }
 
     fn show_message(text: &str, icon: MESSAGEBOX_STYLE) {
         let text = wide_text(text);
@@ -228,18 +209,6 @@ mod win {
 
     pub(super) fn tell_user_to_restart() {
         tell("RustDesk is installed. Restart Windows to finish the installation.");
-    }
-
-    pub(crate) struct HandleGuard(pub(crate) HANDLE);
-
-    impl Drop for HandleGuard {
-        fn drop(&mut self) {
-            unsafe {
-                if !self.0.is_invalid() {
-                    let _ = CloseHandle(self.0);
-                }
-            }
-        }
     }
 
     pub(crate) struct StagingDir {
@@ -452,37 +421,6 @@ mod win {
                 .map_err(|err| format!("failed to read the installer exit code: {err}"))?;
         }
         Ok(exit_code)
-    }
-
-    fn ensure_non_reparse_dir(path: &Path) -> Result<(), String> {
-        let metadata = fs::symlink_metadata(path)
-            .map_err(|err| format!("failed to inspect {}: {err}", path.display()))?;
-        if !metadata.is_dir()
-            || metadata.file_type().is_symlink()
-            || crate::has_reparse_point(&metadata)
-        {
-            return Err(format!(
-                "refusing to traverse non-directory or reparse path {}",
-                path.display()
-            ));
-        }
-        Ok(())
-    }
-
-    fn ensure_clean_parent_chain(root: &Path, path: &Path) -> Result<(), String> {
-        let relative = path
-            .strip_prefix(root)
-            .map_err(|_| format!("payload path escapes staging dir: {}", path.display()))?;
-        let mut current = root.to_path_buf();
-        ensure_non_reparse_dir(&current)?;
-        for component in relative.components() {
-            current.push(component);
-            if current == path {
-                break;
-            }
-            ensure_non_reparse_dir(&current)?;
-        }
-        Ok(())
     }
 
     fn remove_payload_file(root: &Path, file: &Path) -> Result<(), String> {

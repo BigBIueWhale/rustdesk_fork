@@ -5,6 +5,7 @@ use crate::{
 };
 use hbb_common::{
     bytes::{BufMut, BytesMut},
+    give_back::GiveBack,
     log,
 };
 use parking_lot::Mutex;
@@ -40,6 +41,7 @@ pub struct ClipFiles {
     usual_count: usize,
     left_out: LeftOut,
     has_left_out_long_paths: bool,
+    _give_back: GiveBack,
 }
 
 impl ClipFiles {
@@ -49,9 +51,16 @@ impl ClipFiles {
             .map(|s| PathBuf::from(s))
             .collect::<Vec<_>>();
         let (file_list, left_out) = construct_file_list(&clipboard_paths)?;
+        let _give_back = GiveBack::after(file_list.len());
         let usual_count = file_list.iter().take_while(|file| !file.has_long_path()).count();
-        let mut files =
-            Self { file_list, files_pdu: Vec::new(), usual_count, left_out, has_left_out_long_paths: false };
+        let mut files = Self {
+            file_list,
+            files_pdu: Vec::new(),
+            usual_count,
+            left_out,
+            has_left_out_long_paths: false,
+            _give_back,
+        };
         files.build_file_list_pdu()?;
         Ok(files)
     }
@@ -291,6 +300,7 @@ mod tests {
             usual_count: 2,
             left_out: Default::default(),
             has_left_out_long_paths: false,
+            _give_back: Default::default(),
         };
         assert!(files.build_file_list_pdu().is_err());
         assert_eq!(files.files_pdu, b"previous complete PDU");

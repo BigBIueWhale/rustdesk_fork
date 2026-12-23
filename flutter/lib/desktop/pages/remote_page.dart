@@ -199,6 +199,8 @@ class _RemotePageState extends State<RemotePage>
     // Register callback to cancel debounce timer when relative mouse mode is disabled
     _ffi.inputModel.onRelativeMouseModeDisabled =
         _cancelPointerLockCenterDebounceTimer;
+    // With Flutter as the input source the keys follow its focus, which a closed menu of the bar leaves on its button.
+    _ffi.inputModel.onKeyboardReturned = () => _rawKeyFocusNode.requestFocus();
     // R-X12 (§19): the Wayland-keyboard-mode normalizer is excised — the X11-pinned fork has no
     // Wayland peers (pi.isWayland always false), so it was always a no-op.
   }
@@ -388,6 +390,7 @@ class _RemotePageState extends State<RemotePage>
     _pointerLockCenterDebounceTimer = null;
     // Clear callback reference to prevent memory leaks and stale references
     _ffi.inputModel.onRelativeMouseModeDisabled = null;
+    _ffi.inputModel.onKeyboardReturned = null;
     // Relative mouse mode cleanup is centralized in FFI.close(closeSession: ...).
     // Invalidate texture publication before any asynchronous page cleanup.
     // The framework does not await State.dispose(), so keep the ordering inside

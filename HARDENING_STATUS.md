@@ -529,7 +529,9 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
 **Works on Linux** (tested, used): the session under the pointer has the keyboard, and only while its window has the
 focus. What is typed into another window stays there. A click into a dialog over the picture does not take the keyboard
 away. The bar at the top and the floating phone buttons count as parts of the picture: what is typed after a click there
-reaches the other computer. Touch screens and viewers inside of a virtual machine work. View-only sessions take no keys.
+reaches the other computer. While a menu of the bar is open, the keys are the menu's, wherever the pointer rests, and go
+back to the session when it closes (tested, not yet used). Touch screens and viewers inside of a virtual machine work.
+View-only sessions take no keys.
 
 - Mode "map", the default, presses the same keys there: what appears depends on the layout of the remote computer. "Translate" and
   "legacy" send the characters, for computers with different layouts. In "map", the remote Caps Lock follows the viewer's.

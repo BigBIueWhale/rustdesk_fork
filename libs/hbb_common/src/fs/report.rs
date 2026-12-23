@@ -13,6 +13,8 @@ pub(super) struct Report {
     renamed: Vec<(i32, String)>,
     /// Failures that the other computer does not know yet. It needs them if the connection is lost.
     untold: Vec<(i32, String)>,
+    /// How many files of the list were no longer there at their turn. That is no failure, but they have not arrived.
+    pub(super) disappeared: usize,
 }
 
 #[derive(Debug)]
@@ -99,12 +101,14 @@ impl Report {
                 .map(|failure| (failure.name.clone(), failure.reason.clone())).collect(),
             more: self.more,
             renamed: renamed.map(|(_, renamed)| renamed.as_str()).collect::<Vec<_>>().join("; "),
+            disappeared: self.disappeared,
         }
     }
 
     pub(super) fn restore(&mut self, saved: &SavedReport) {
         for (name, reason) in &saved.failures { self.add(-1, name, reason); }
         self.more += saved.more;
+        self.disappeared += saved.disappeared;
         self.add_renamed(-1, saved.renamed.clone());
     }
 
@@ -132,6 +136,7 @@ pub struct SavedReport {
     failures: Vec<(String, String)>,
     more: usize,
     renamed: String,
+    disappeared: usize,
 }
 
 impl SavedReport {

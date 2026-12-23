@@ -13,6 +13,7 @@ import '../common.dart';
 import '../desktop/pages/server_page.dart' as desktop;
 import '../desktop/pages/desktop_home_page.dart' show setPasswordDialog;
 import '../desktop/widgets/tabbar_widget.dart';
+import '../desktop/widgets/unasked_window.dart';
 import '../mobile/pages/server_page.dart';
 import 'android_service_ui_state.dart';
 import 'model.dart';
@@ -135,7 +136,7 @@ Future<void> requestCmClientClosures(List<Client> clients,
     Future<bool> Function(int, int) closeConnection) async {
   final owners = <int, int>{
     for (final client in clients)
-      if (!client.disconnected) client.id: client.registryGeneration,
+      if (!client.disconnected && !client.onlyShown) client.id: client.registryGeneration,
   };
   final admitted = await Future.wait(owners.entries.map(
       (owner) async => await closeConnection(owner.key, owner.value)));
@@ -879,9 +880,12 @@ class ServerModel with ChangeNotifier {
           _askAboutVoiceCalls();
         } else if (current.incomingVoiceCall &&
             (!wasIncoming || previousCallId != current.voiceCallId)) {
-          // Has incoming phone call, let's set the window on top.
-          Future.delayed(Duration.zero, () {
-            windowOnTop(null);
+          Future.delayed(Duration.zero, () async {
+            await unaskedWindow.show(mayTakeKeyboard: true);
+            // Whoever writes to another viewer just now goes on with that.
+            if (parent.target?.chatModel.inputNode.hasFocus != true) {
+              jumpTo(client.id);
+            }
           });
         }
         notifyListeners();
@@ -940,6 +944,9 @@ class Client {
   bool isFileTransfer = false;
   bool isViewCamera = false;
   bool isTerminal = false;
+
+  /// Nothing that is done here has an effect on this session.
+  bool onlyShown = false;
   String portForward = "";
   String name = "";
   String peerId = ""; // peer user's id,show at app
@@ -976,6 +983,7 @@ class Client {
     // TODO: no entry then default.
     isViewCamera = json['is_view_camera'];
     isTerminal = json['is_terminal'] ?? false;
+    onlyShown = json['only_shown'] ?? false;
     portForward = json['port_forward'];
     name = json['name'];
     peerId = json['peer_id'];
@@ -999,6 +1007,7 @@ class Client {
     data['is_file_transfer'] = isFileTransfer;
     data['is_view_camera'] = isViewCamera;
     data['is_terminal'] = isTerminal;
+    data['only_shown'] = onlyShown;
     data['port_forward'] = portForward;
     data['name'] = name;
     data['peer_id'] = peerId;

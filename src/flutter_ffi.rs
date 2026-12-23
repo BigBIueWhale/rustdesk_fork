@@ -97,8 +97,6 @@ fn initialize(app_dir: &str, custom_client_config: &str) {
         scrap::android::own_storage_dir();
         #[cfg(not(debug_assertions))]
         hbb_common::init_log(false, "");
-        #[cfg(feature = "mediacodec")]
-        scrap::mediacodec::check_mediacodec();
     }
     #[cfg(target_os = "ios")]
     {
@@ -113,6 +111,10 @@ fn initialize(app_dir: &str, custom_client_config: &str) {
     {
         // core_main's init_log does not work for flutter since it is only applied to its load_library in main.c
         hbb_common::init_log(false, "flutter_ffi");
+        // The connection manager views nobody.
+        if !crate::common::is_cm() {
+            crate::clipboard::clipboard_listener::watch();
+        }
     }
 }
 
@@ -897,11 +899,11 @@ pub fn session_input_key(
     Ok(SyncReturn(()))
 }
 
-pub fn session_input_string(session_id: SessionID, value: String) {
+pub fn session_input_string(session_id: SessionID, value: String) -> Result<()> {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
-        // #[cfg(any(target_os = "android", target_os = "ios"))]
-        session.input_string(&value);
+        session.input_string(&value)?;
     }
+    Ok(())
 }
 
 // chat_client_mode
@@ -960,10 +962,48 @@ pub fn session_get_peer_option(session_id: SessionID, name: String) -> String {
     "".to_string()
 }
 
-pub fn session_input_os_password(session_id: SessionID, value: String) {
+pub fn session_click_for_picture(session_id: SessionID) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
-        session.input_os_password(value, true);
+        session.click_for_picture();
     }
+}
+
+/// The session of this window, and the computer that it belongs to.
+fn session_for_system_password(session_id: &SessionID) -> Result<(crate::flutter::FlutterSession, String)> {
+    use crate::client::Interface;
+
+    let session =
+        sessions::get_session_by_session_id(session_id).ok_or_else(|| anyhow!("Session is unavailable"))?;
+    let computer = session.get_id();
+    Ok((session, computer))
+}
+
+/// Types the saved password of the system in this session. Only a click of the user leads here. Returns false if there is
+/// none. The interface never gets to see it.
+pub fn session_type_saved_system_password(session_id: SessionID) -> Result<bool> {
+    let (session, computer) = session_for_system_password(&session_id)?;
+    match PeerConfig::read_system_password(&computer)? {
+        Some(password) => session.type_system_password(&password).map(|()| true),
+        None => Ok(false),
+    }
+}
+
+/// The same with one that the user has just entered, which is saved before if he wants that.
+pub fn session_type_system_password(session_id: SessionID, password: String, save: bool) -> Result<()> {
+    let (session, computer) = session_for_system_password(&session_id)?;
+    config::check_system_password(&password)?;
+    if save {
+        PeerConfig::save_system_password(&computer, &password)?;
+    }
+    session.type_system_password(&password)
+}
+
+pub fn session_has_system_password(session_id: SessionID) -> Result<bool> {
+    Ok(PeerConfig::has_system_password(&session_for_system_password(&session_id)?.1)?)
+}
+
+pub fn session_delete_system_password(session_id: SessionID) -> Result<()> {
+    Ok(PeerConfig::delete_system_password(&session_for_system_password(&session_id)?.1)?)
 }
 
 // File Action
@@ -1930,13 +1970,6 @@ pub fn main_remove_peer(id: String) -> Result<()> {
     LocalConfig::set_ticket(&id, None)
 }
 
-// R-R2b / R-G1 (§19): main_supported_hwdecodings (the {"h264","h265"} decode-ability query the
-// Default-Codec radios read) is excised with the last of those radios — the desktop set went at
-// 15778fc, the mobile set here (its sole surviving caller). hwcodec/vram/mediacodec are compiled out
-// and AV1/libaom is absent, so it only ever reported {false,false}; with no UI caller left it is dead.
-// The obsolete hardware-capability queries and ui_interface wrapper go with it; scrap's
-// Decoder::supported_decodings — the live protocol decode-ability path — is untouched.
-
 pub fn get_double_click_time() -> SyncReturn<i32> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
@@ -2199,16 +2232,27 @@ pub fn translate(name: String, locale: String) -> SyncReturn<String> {
     SyncReturn(crate::client::translate_locale(name, &locale))
 }
 
+/// The number of the picture (`flutter::taken_frames`), or zero. Dart has to release it.
 pub fn session_take_latest_rgba(
     session_id: SessionID,
     display: usize,
     publication: u64,
-) -> SyncReturn<Option<Vec<u8>>> {
-    SyncReturn(super::flutter::session_take_latest_rgba(
-        session_id,
-        display,
-        publication,
-    ))
+) -> SyncReturn<usize> {
+    let frame = super::flutter::session_take_latest_rgba(session_id, display, publication);
+    SyncReturn(frame.map_or(0, super::flutter::taken_frames::keep))
+}
+
+pub fn taken_rgba_address(number: usize) -> SyncReturn<usize> {
+    SyncReturn(super::flutter::taken_frames::address(number))
+}
+
+pub fn taken_rgba_length(number: usize) -> SyncReturn<usize> {
+    SyncReturn(super::flutter::taken_frames::length(number))
+}
+
+/// The native function that releases a picture by its number.
+pub fn taken_rgba_release() -> SyncReturn<usize> {
+    SyncReturn(super::flutter::taken_frames::release as usize)
 }
 
 pub fn session_take_cursor_position(
@@ -2552,6 +2596,11 @@ pub fn main_get_common(key: String) -> String {
         return ui_interface::can_set_user_owned_permanent_password().to_string();
     } else if key == "permanent-password-writable" {
         return ui_interface::can_set_permanent_password().to_string();
+    } else if key == "failed-update" {
+        #[cfg(target_os = "linux")]
+        return crate::platform::linux::failed_update().unwrap_or_default();
+        #[cfg(not(target_os = "linux"))]
+        return "".to_owned();
     } else if key == "direct-listener-bound" {
         // T1 / BR-4: on the desktop the GUI is a SEPARATE process from the `--server` that binds
         // :21118, so reading its own atomic would always be false. Query the daemon's real

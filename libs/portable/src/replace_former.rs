@@ -13,7 +13,7 @@
 //! that was done before has to be on the disk.
 
 use super::{reachable::*, viewer::USUAL_PORT, win::*};
-use crate::{InstallerPackage, FINISH_UPDATE_ARG, INSTALLER_MSI_NAME};
+use crate::{pending, InstallerPackage, FINISH_UPDATE_ARG, INSTALLER_MSI_NAME};
 use std::{
     fs::{self, File},
     io::{Read, Write},
@@ -27,7 +27,7 @@ use windows::{
     Wdk::System::Threading::{NtQueryInformationProcess, PROCESSINFOCLASS},
     Win32::{
         Foundation::{
-            ERROR_CALL_NOT_IMPLEMENTED, ERROR_SERVICE_ALREADY_RUNNING, HANDLE, NO_ERROR, WAIT_ABANDONED, WAIT_OBJECT_0,
+            ERROR_CALL_NOT_IMPLEMENTED, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_MARKED_FOR_DELETE, HANDLE, NO_ERROR, WAIT_ABANDONED, WAIT_OBJECT_0,
         },
         Storage::FileSystem::{
             FileDispositionInfo, GetFinalPathNameByHandleW, MoveFileExW, SetFileInformationByHandle, DELETE,
@@ -51,6 +51,8 @@ const SETUP: &str = "rustdesk-setup.exe";
 const FORMER: &str = "former";
 /// What Windows keeps of the former package to remove it. After a power cut it may be gone, and still be needed.
 const FORMER_PACKAGE: &str = "former.msi";
+/// The same, but its removal leaves the service.
+const CHANGED_PACKAGE: &str = "former-changed.msi";
 /// The settings of the former release, from which the new one takes the password and the options.
 const SETTINGS: &str = "settings";
 const SETTINGS_FILES: [&str; 2] = ["RustDesk.toml", "RustDesk2.toml"];
@@ -63,12 +65,14 @@ const INSTALLED: &str = "installed.txt";
 const WAY_BACK: &str = "way-back.txt";
 const RESULT: &str = "result.txt";
 const LOG: &str = "update.log";
-/// In front of the exit code of Windows Installer, which can say that Windows has to be restarted.
+/// In front of the exit code of Windows Installer.
 const REPLACED: &str = "replaced ";
 /// For the start of the new release on a slow computer whose power has just come back.
 const START_PATIENCE: Duration = Duration::from_secs(5 * 60);
 /// For the installation of another program, which has to end first.
 const INSTALLER_PATIENCE: Duration = Duration::from_secs(5 * 60);
+/// For the program that holds a deleted service.
+const RESTART_PATIENCE: Duration = Duration::from_secs(5 * 60);
 
 /// The installed release that has to be replaced.
 pub(super) struct Former {
@@ -118,7 +122,7 @@ impl Former {
 /// In setup, with administrator rights. Returns when the service has finished.
 pub(super) fn replace(mut former: Former, package: InstallerPackage<'_>, silent: bool) -> Result<u32, String> {
     if silent {
-        return replace_without_asking(&mut former, package);
+        return replace_without_asking(&mut former, package, silent);
     }
     let question = format!(
         "RustDesk 1.4.7-hardened.{} is installed. Setup replaces it and keeps its password. \
@@ -128,22 +132,23 @@ pub(super) fn replace(mut former: Former, package: InstallerPackage<'_>, silent:
     if !ask(&question) {
         return Err("setup was cancelled".to_owned());
     }
-    let result = replace_without_asking(&mut former, package);
+    let result = replace_without_asking(&mut former, package, silent);
     match &result {
         Ok(0) => tell("RustDesk was updated."),
-        // See tell_user_to_restart.
+        // See what_waits_for_a_restart.
         Ok(_) => {}
         Err(err) => show_error(err),
     }
     result
 }
 
-fn replace_without_asking(former: &mut Former, package: InstallerPackage<'_>) -> Result<u32, String> {
+fn replace_without_asking(former: &mut Former, package: InstallerPackage<'_>, silent: bool) -> Result<u32, String> {
     require_what_the_former_package_needs(former).map_err(|err| {
-        // The terminal does not show what setup prints.
+        // For the case that the terminal has gone.
         report("ERROR", &err).map_err(|err| eprintln!("{err}")).ok();
         err
     })?;
+    wait_for_free_files(&former.folder, silent)?;
     let folder = create_staging_dir()?.keep();
     let prepared = prepare(&folder, former, package).and_then(|_| start_update_service(&folder));
     if let Err(err) = prepared {
@@ -171,7 +176,7 @@ fn require_what_the_former_package_needs(former: &Former) -> Result<(), String> 
 }
 
 /// In the event log of Windows, where the release notes tell the owner to look.
-fn report(kind: &str, text: &str) -> Result<(), String> {
+pub(super) fn report(kind: &str, text: &str) -> Result<(), String> {
     let text = text.replace(['"', '\r', '\n'], " ");
     let event = format!("/L APPLICATION /SO \"RustDesk Update\" /ID 1 /T {kind} /D \"{text}\"");
     run_system_program("eventcreate.exe", &event)
@@ -187,6 +192,8 @@ fn prepare(folder: &Path, former: &mut Former, package: InstallerPackage<'_>) ->
     copy_folder(&former.folder, &folder.join(FORMER))?;
     if let Some(kept) = kept_package(FIRST_RELEASES) {
         copy_file(&kept, &folder.join(FORMER_PACKAGE))?;
+        copy_file(&kept, &folder.join(CHANGED_PACKAGE))?;
+        leave_out_deletion_of_service(&folder.join(CHANGED_PACKAGE))?;
     }
     // It may just be starting.
     former.was_open = answers_within(USUAL_PORT, Duration::from_secs(10));
@@ -253,13 +260,27 @@ fn copy_file(from: &Path, to: &Path) -> Result<(), String> {
     write_file(to, &content)
 }
 
+fn former_settings_folder() -> Result<PathBuf, String> {
+    const FOLDER: &str = r"ServiceProfiles\LocalService\AppData\Roaming\RustDesk\config";
+    let system = system_program("")?;
+    Ok(system.parent().ok_or("Windows has no folder")?.join(FOLDER))
+}
+
+/// What former releases have left there of settings that were damaged or not finished.
+fn copies_of_former_settings() -> Result<Vec<String>, String> {
+    let entries = match fs::read_dir(former_settings_folder()?) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries.map_err(|err| format!("the folder of the former settings cannot be read: {err}"))?,
+    };
+    let names = entries.flatten().filter_map(|entry| entry.file_name().into_string().ok());
+    Ok(names.filter(|name| crate::is_copy_of_former_settings(name)).collect())
+}
+
 /// The settings of a release up to hardened.5, `RustDesk.toml` or `RustDesk2.toml`. Every service with the account LocalService can write there, and a link
 /// on the way could lead to any other file.
 fn open_former_settings(name: &str) -> Result<Option<File>, String> {
-    const FOLDER: &str = r"ServiceProfiles\LocalService\AppData\Roaming\RustDesk\config";
     const MAX_SIZE: u64 = 64 * 1024;
-    let system = system_program("")?;
-    let path = system.parent().ok_or("Windows has no folder")?.join(FOLDER).join(name);
+    let path = former_settings_folder()?.join(name);
     let failed = |err: std::io::Error| format!("{} cannot be read: {err}", path.display());
     let opened = fs::OpenOptions::new()
         .access_mode((FILE_GENERIC_READ | DELETE).0)
@@ -305,6 +326,22 @@ fn create_service(name: PCWSTR, title: PCWSTR, command_line: &str) -> Result<Ser
     }
     .map(Service)
     .map_err(|err| format!("failed to create a service: {err}"))
+}
+
+fn change_service(service: &Service, command_line: &str) -> Result<(), String> {
+    let (command_line, account) = (wide_text(command_line), w!("LocalSystem"));
+    let (kind, start, errors) = (SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL);
+    let program = PCWSTR(command_line.as_ptr());
+    unsafe { ChangeServiceConfigW(service.0, kind, start, errors, program, None, None, None, account, None, None) }
+        .map_err(|err| format!("the service cannot be changed: {err}"))
+}
+
+fn service_waits_for_deletion() -> bool {
+    let unchanged = (ENUM_SERVICE_TYPE(SERVICE_NO_CHANGE), SERVICE_START_TYPE(SERVICE_NO_CHANGE), SERVICE_ERROR(SERVICE_NO_CHANGE));
+    open_service(RUSTDESK_SERVICE).is_some_and(|service| {
+        unsafe { ChangeServiceConfigW(service.0, unchanged.0, unchanged.1, unchanged.2, None, None, None, None, None, None, None) }
+            .is_err_and(|err| err.code() == ERROR_SERVICE_MARKED_FOR_DELETE.to_hresult())
+    })
 }
 
 fn start_update_service(folder: &Path) -> Result<(), String> {
@@ -396,6 +433,7 @@ impl Update {
         if problem.is_none() {
             match self.update(&former) {
                 Ok(code) => {
+                    self.attempt(installed_folder().map_or(Ok(()), |folder| pending::settle(&folder)));
                     self.remove_what_is_left(&former);
                     return self.finish(&former, &format!("{REPLACED}{code}"));
                 }
@@ -407,8 +445,16 @@ impl Update {
             }
         }
         // Nobody else can help the computer.
+        let begin = Instant::now();
         while let Err(err) = self.restore(&former).and_then(|_| wait_until_reachable(former.port(), Duration::from_secs(60))) {
             self.log(&format!("the former release does not run yet: {err}"));
+            // Another program has deleted the service, and one holds a handle of it. A restart closes that, and this service
+            // goes on afterwards.
+            if service_waits_for_deletion() && begin.elapsed() > RESTART_PATIENCE {
+                self.log("Windows restarts, because it cannot make the service again before");
+                self.attempt(run_system_program("shutdown.exe", "/r /t 60 /c \"RustDesk cannot run again before a restart.\""));
+                sleep(RESTART_PATIENCE);
+            }
             sleep(Duration::from_secs(10));
         }
         let problem = problem.unwrap_or_default();
@@ -420,9 +466,7 @@ impl Update {
         self.log(result);
         // For the case that setup has ended with the terminal.
         let (kind, text) = match result.strip_prefix(REPLACED) {
-            Some(code) if code == crate::RESTART_REQUIRED.to_string() => {
-                ("INFORMATION", "RustDesk was updated. Restart Windows to finish the installation.".to_owned())
-            }
+            Some(code) if code == crate::RESTART_REQUIRED.to_string() => what_waits_for_a_restart(),
             Some(_) => ("INFORMATION", "RustDesk was updated.".to_owned()),
             None => ("ERROR", result.to_owned()),
         };
@@ -444,7 +488,14 @@ impl Update {
         let code = if installed.exists() {
             fs::read_to_string(&installed).unwrap_or_default().parse().unwrap_or(0)
         } else {
-            wait_for_windows_installer()?;
+            // After a power cut the former release may be half removed, and nobody reaches the computer.
+            if service_state(RUSTDESK_SERVICE) == Some(SERVICE_RUNNING) {
+                wait_for_windows_installer(LONG_PATIENCE)?;
+                wait_for_free_files(&former.folder, true)?;
+            } else {
+                wait_for_windows_installer(INSTALLER_PATIENCE)?;
+                pending::wait_until_files_are_free(&former.folder, INSTALLER_PATIENCE)?;
+            }
             if former.number < 6 {
                 self.copy_former_settings()?;
             }
@@ -489,9 +540,22 @@ impl Update {
     }
 
     fn install(&self, former: &Former) -> Result<u32, String> {
+        let new_package = self.folder.join(INSTALLER_MSI_NAME);
+        // Without "a", a former file that is still there stays, if it has no version.
+        let install = format!("/i \"{}\" REPLACES_FORMER_RELEASE=1 REINSTALLMODE=amus", new_package.display());
+        if new_product().is_some() && !an_installation_was_interrupted() {
+            // The power failed just after the installation, and some files may not have been on the disk.
+            end_program(&former.folder);
+            if former.number < 6 {
+                leave_note(&self.folder.join(SETTINGS))?;
+            }
+            return self.msiexec(&format!("{install} REINSTALL=ALL"));
+        }
+        pending::forget(&former.folder)?;
+        keep_service_at_removal(FIRST_RELEASES)?;
         // hardened.5 cannot be removed if its service needs more than a second to stop.
         end_program(&former.folder);
-        let kept = self.folder.join(FORMER_PACKAGE);
+        let kept = self.folder.join(CHANGED_PACKAGE);
         let package = if kept.exists() { format!("\"{}\"", kept.display()) } else { FIRST_RELEASES.to_owned() };
         self.msiexec(&format!("/x {package}"))?;
         write_everything(&former.folder)?;
@@ -504,12 +568,10 @@ impl Update {
         if former.number < 6 {
             leave_note(&self.folder.join(SETTINGS))?;
         }
-        // Without "a", a former file that is still there stays, if it has no version.
-        let mut properties = "REPLACES_FORMER_RELEASE=1 REINSTALLMODE=amus".to_owned();
         if ["true", "false"].contains(&former.share_rdp.as_str()) {
-            properties += &format!(" SHARE_RDP={}", former.share_rdp);
+            return self.msiexec(&format!("{install} SHARE_RDP={}", former.share_rdp));
         }
-        self.msiexec(&format!("/i \"{}\" {properties}", self.folder.join(INSTALLER_MSI_NAME).display()))
+        self.msiexec(&install)
     }
 
     fn msiexec(&self, arguments: &str) -> Result<u32, String> {
@@ -533,18 +595,25 @@ impl Update {
         remove_note();
         if new_product().is_some() || an_installation_was_interrupted() {
             end_program(&former.folder);
+            self.attempt(new_product().map_or(Ok(()), |product| keep_service_at_removal(&product)));
             let package = format!("\"{}\"", self.folder.join(INSTALLER_MSI_NAME).display());
             self.attempt(self.msiexec(&format!("/x {}", new_product().unwrap_or(package))));
         }
+        // If the former package was not removed, somebody may do it later, and then the service has to go as well.
+        let kept = self.folder.join(FORMER_PACKAGE);
+        self.attempt(replace_kept_package(FIRST_RELEASES, &kept, |_| Ok(())));
+        self.attempt(pending::forget(&former.folder));
         let copy = self.folder.join(FORMER);
         if copy_folder(&copy, &former.folder).is_err() {
             end_program(&former.folder);
             self.attempt(copy_folder(&copy, &former.folder));
         }
         let program = former.folder.join("RustDesk.exe");
-        if open_service(RUSTDESK_SERVICE).is_none() {
-            let command_line = format!("\"{}\" --service", program.display());
-            create_service(RUSTDESK_SERVICE, w!("RustDesk Service"), &command_line)?;
+        let command_line = format!("\"{}\" --service", program.display());
+        match open_service(RUSTDESK_SERVICE) {
+            // As the new package has left it.
+            Some(service) => _ = self.attempt(change_service(&service, &command_line)),
+            None => _ = create_service(RUSTDESK_SERVICE, w!("RustDesk Service"), &command_line)?,
         }
         remove_port_reservation(USUAL_PORT);
         let started = match open_service(RUSTDESK_SERVICE) {
@@ -569,7 +638,8 @@ impl Update {
     fn remove_what_is_left(&self, former: &Former) {
         // If the password has not arrived, nobody answers, and only the former settings still have it.
         if former.number < 6 && write_everything(&former.folder).is_ok() && answers_within(USUAL_PORT, Duration::from_secs(15)) {
-            for name in SETTINGS_FILES {
+            let copies = self.attempt(copies_of_former_settings()).unwrap_or_default();
+            for name in SETTINGS_FILES.into_iter().chain(copies.iter().map(String::as_str)) {
                 self.attempt(remove_former_settings(name));
             }
         }
@@ -578,7 +648,6 @@ impl Update {
             former.folder.join("RuntimeBroker_rustdesk.exe"),
             former.folder.join("Uninstall RustDesk.lnk"),
             programs.join(r"RustDesk\Uninstall RustDesk.lnk"),
-            programs.join(r"Startup\RustDesk Tray.lnk"),
         ] {
             fs::remove_file(file).ok();
         }
@@ -588,6 +657,7 @@ impl Update {
     fn clean_up(&self) {
         fs::remove_dir_all(self.folder.join(FORMER)).ok();
         fs::remove_file(self.folder.join(FORMER_PACKAGE)).ok();
+        fs::remove_file(self.folder.join(CHANGED_PACKAGE)).ok();
         fs::remove_file(self.folder.join(INSTALLER_MSI_NAME)).ok();
         fs::remove_dir_all(self.folder.join(SETTINGS)).ok();
         let files = [SETUP, STATE, INSTALLED, WAY_BACK, RESULT, LOG].map(|name| self.folder.join(name));
@@ -640,8 +710,8 @@ fn end_program(folder: &Path) {
 }
 
 /// Only one installation at a time is possible. As long as another one runs, the former release goes on.
-fn wait_for_windows_installer() -> Result<(), String> {
-    let deadline = Instant::now() + INSTALLER_PATIENCE;
+fn wait_for_windows_installer(patience: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + patience;
     let access = SYNCHRONIZATION_SYNCHRONIZE | MUTEX_MODIFY_STATE;
     while let Ok(mutex) = unsafe { OpenMutexW(access, false, w!("Global\\_MSIExecute")) }.map(HandleGuard) {
         let state = unsafe { WaitForSingleObject(mutex.0, 0) };

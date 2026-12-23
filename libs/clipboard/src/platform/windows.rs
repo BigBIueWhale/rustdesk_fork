@@ -7,10 +7,14 @@
 
 use crate::{
     admit_peer_message, copied_files, dropped_files,
-    exchange::{descriptor_format_id, FILE_CONTENTS_FORMAT, FILE_GROUP_DESCRIPTOR_FORMAT},
+    copied_files::{MAX_LONG_PATH_UNITS, MAX_PATH_UNITS},
+    exchange::{
+        descriptor_format_id, write_long_paths, FILE_CONTENTS_FORMAT, FILE_GROUP_DESCRIPTOR_FORMAT, LONG_PATHS_FORMAT_ID,
+    },
     paste_names::{adapt_descriptor_names, ToldNames},
+    read_ahead::{listed_sizes, Pastes, Request, Step},
     send_data, send_data_exclude, ClipboardFile, CliprdrError, CliprdrServiceContext, LeftOut,
-    ResultType, ERR_CODE_INVALID_PARAMETER, ERR_CODE_SEND_MSG,
+    MAX_NATIVE_FILE_LIST_BYTES, ResultType, ERR_CODE_INVALID_PARAMETER, ERR_CODE_SEND_MSG,
     ERR_CODE_SERVER_FUNCTION_NONE, RESPONSE_FAIL,
 };
 use hbb_common::{allow_err, log};
@@ -25,7 +29,12 @@ use std::{
     path::{Path, PathBuf},
     result::Result,
     sync::Mutex,
+    time::Instant,
 };
+
+/// A request for a piece of a file, and an answer that has one.
+const FILECONTENTS_RANGE: i32 = 2;
+const CB_RESPONSE_OK: i32 = 1;
 
 // only used error code will be recorded here
 /// success
@@ -545,6 +554,10 @@ pub struct _cliprdr_client_context {
 extern "C" {
     pub(crate) fn init_cliprdr(context: *mut CliprdrClientContext) -> BOOL;
     pub(crate) fn uninit_cliprdr(context: *mut CliprdrClientContext) -> BOOL;
+    pub(crate) fn announce_cliprdr_files(
+        context: *mut CliprdrClientContext,
+        connID: UINT32,
+    ) -> BOOL;
     pub(crate) fn empty_cliprdr(context: *mut CliprdrClientContext, connID: UINT32) -> BOOL;
     pub(crate) fn release_cliprdr_files(context: *mut CliprdrClientContext, connID: UINT32);
 }
@@ -630,6 +643,13 @@ impl CliprdrServiceContext for CliprdrClientContext {
         Ok(empty_clipboard(self, conn_id))
     }
 
+    fn announce_files(&mut self, conn_id: i32) -> Result<(), CliprdrError> {
+        match unsafe { announce_cliprdr_files(self, conn_id as u32) } {
+            FALSE => Err(CliprdrError::ClipboardInternalError),
+            _ => Ok(()),
+        }
+    }
+
     fn server_clip_file(&mut self, conn_id: i32, msg: ClipboardFile) -> Result<(), CliprdrError> {
         let ret = server_clip_file(self, conn_id, msg);
         ret_to_result(ret)
@@ -640,6 +660,7 @@ impl CliprdrServiceContext for CliprdrClientContext {
     fn release_files(&mut self, conn_id: i32) {
         LEFT_OUT.lock().unwrap().remove(&conn_id);
         TOLD_NAMES.lock().unwrap().forget(conn_id);
+        PASTES.lock().unwrap().forget(conn_id);
         unsafe { release_cliprdr_files(self, conn_id as u32) }
     }
 }
@@ -649,6 +670,10 @@ lazy_static::lazy_static! {
     /// been told.
     static ref LEFT_OUT: Mutex<HashMap<i32, (LeftOut, bool)>> = Default::default();
     static ref TOLD_NAMES: Mutex<ToldNames> = Default::default();
+    /// Files that are asked for before the program that pastes reads them.
+    static ref PASTES: Mutex<Pastes> = Default::default();
+    /// The connections that are getting a list which can have longer paths, and those paths.
+    static ref LONG_PATHS: Mutex<HashMap<i32, Vec<(usize, Vec<u16>)>>> = Default::default();
 }
 
 /// Some computers ask for the list after each copy. So only a request for the content of a file means a paste,
@@ -685,16 +710,30 @@ unsafe extern "C" fn list_copied_files(
     };
     let copied: Vec<_> = paths.iter().map(|path| PathBuf::from(OsString::from_wide(path))).collect();
     let mut has_file = false;
-    let listed = copied_files::list(&copied, &mut |path, around, metadata| {
-        let name = path.strip_prefix(around).unwrap_or(path).as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let takes_long_paths = LONG_PATHS.lock().unwrap().contains_key(&conn_id);
+    let longest = if takes_long_paths { MAX_LONG_PATH_UNITS } else { MAX_PATH_UNITS };
+    let mut long_paths = Vec::new();
+    let mut count = 0;
+    let listed = copied_files::list(&copied, longest, MAX_NATIVE_FILE_LIST_BYTES, &mut |path, around, metadata| {
+        let mut name = path.strip_prefix(around).unwrap_or(path).as_os_str().encode_wide().collect::<Vec<_>>();
+        let is_long = name.len() > MAX_PATH_UNITS;
+        name.push(0);
+        let in_descriptor = if is_long { &[0][..] } else { &name[..] };
         let (attributes, written) = (metadata.file_attributes(), metadata.last_write_time());
         let place = native_path(path);
-        if add(list, place.as_ptr(), name.as_ptr(), attributes, metadata.file_size(), written) == FALSE {
+        if add(list, place.as_ptr(), in_descriptor.as_ptr(), attributes, metadata.file_size(), written) == FALSE {
             return Err(std::io::Error::new(std::io::ErrorKind::Other, "there are too many files for one paste"));
         }
+        // Only a file that is in the list has a place there.
+        if is_long {
+            name.pop();
+            long_paths.push((count, name));
+        }
+        count += 1;
         has_file = has_file || metadata.is_file();
         Ok(())
     });
+    if takes_long_paths { LONG_PATHS.lock().unwrap().insert(conn_id, long_paths); }
     match listed {
         Ok(left_out) => {
             if !left_out.is_empty() { LEFT_OUT.lock().unwrap().insert(conn_id, (left_out, has_file)); }
@@ -819,7 +858,13 @@ pub fn server_clip_file(
             requested_format_id,
         } => {
             log::debug!("server_format_data_request called");
+            // The C code knows only the usual list.
+            let takes_long_paths = requested_format_id == LONG_PATHS_FORMAT_ID;
+            let usual = || crate::route_exchange(conn_id)?.lock().unwrap().announced_format_id();
+            let requested_format_id = if takes_long_paths { usual() } else { None }.unwrap_or(requested_format_id);
+            if takes_long_paths { LONG_PATHS.lock().unwrap().insert(conn_id, Vec::new()); }
             ret = server_format_data_request(context, conn_id, requested_format_id);
+            LONG_PATHS.lock().unwrap().remove(&conn_id);
             tell_left_out(conn_id, true);
             log::debug!(
                 "server_format_data_request called, conn_id {}, requested_format_id {}, return {}",
@@ -860,6 +905,8 @@ pub fn server_clip_file(
                     (RESPONSE_FAIL, Vec::new())
                 }
             };
+            // The numbers of the next requests are places in this list.
+            PASTES.lock().unwrap().begin(conn_id, listed_sizes(&format_data));
             ret = server_format_data_response(context, conn_id, msg_flags, format_data);
             log::debug!(
                 "server_format_data_response called, conn_id {}, msg_flags: {}, return {}",
@@ -912,13 +959,19 @@ pub fn server_clip_file(
             requested_data,
         } => {
             log::debug!("server_file_contents_response called");
-            ret = server_file_contents_response(
-                context,
-                conn_id,
-                msg_flags,
-                stream_id,
-                requested_data,
-            );
+            let has_content = msg_flags != RESPONSE_FAIL;
+            let mut content = Some(requested_data).filter(|_| has_content);
+            let steps = PASTES.lock().unwrap().take(conn_id, stream_id, &mut content, Instant::now());
+            ret = match steps {
+                Some(steps) => unsafe { go_on_with_paste(context, conn_id, steps) },
+                None => server_file_contents_response(
+                    context,
+                    conn_id,
+                    msg_flags,
+                    stream_id,
+                    content.unwrap_or_default(),
+                ),
+            };
             log::debug!("server_file_contents_response called, conn_id {}, msg_flags {}, stream_id {}, return {}",
                 conn_id,
                 msg_flags,
@@ -1112,14 +1165,62 @@ pub fn server_file_contents_request(
     }
 }
 
+/// Asks for files and gives the C code what is here for it. Returns whether that was possible for the first step, which is
+/// the one that the C code waits for.
+///
+/// # Safety
+/// `context` is valid. The C code guards what an answer changes with a lock of its own, because answers come on another
+/// thread than requests.
+unsafe fn go_on_with_paste(context: *mut CliprdrClientContext, conn_id: i32, steps: Vec<Step>) -> u32 {
+    let mut result = CHANNEL_RC_OK;
+    for (place, step) in steps.into_iter().enumerate() {
+        let done = match step {
+            Step::Give(stream_id, content) => file_contents_response(context, conn_id, CB_RESPONSE_OK, stream_id, content),
+            Step::Ask(Request { index, length, stream_id }, offset) => {
+                let request = ClipboardFile::FileContentsRequest {
+                    stream_id,
+                    list_index: index,
+                    dw_flags: FILECONTENTS_RANGE,
+                    n_position_low: offset as i32,
+                    n_position_high: (offset >> 32) as i32,
+                    cb_requested: length,
+                    have_clip_data_id: false,
+                    clip_data_id: 0,
+                };
+                match send_data(conn_id, request) {
+                    Ok(()) => CHANNEL_RC_OK,
+                    Err(error) => {
+                        log::error!("failed to send file contents request: {error:?}");
+                        PASTES.lock().unwrap().give_up(conn_id);
+                        ERR_CODE_SEND_MSG
+                    }
+                }
+            }
+        };
+        if place == 0 { result = done; }
+        if done != CHANNEL_RC_OK { break; }
+    }
+    result
+}
+
 pub fn server_file_contents_response(
     context: &mut CliprdrClientContext,
     conn_id: i32,
     msg_flags: i32,
     stream_id: i32,
+    requested_data: Vec<u8>,
+) -> u32 {
+    unsafe { file_contents_response(context, conn_id, msg_flags, stream_id, requested_data) }
+}
+
+unsafe fn file_contents_response(
+    context: *mut CliprdrClientContext,
+    conn_id: i32,
+    msg_flags: i32,
+    stream_id: i32,
     mut requested_data: Vec<u8>,
 ) -> u32 {
-    unsafe {
+    {
         let file_contents_response = CLIPRDR_FILE_CONTENTS_RESPONSE {
             connID: conn_id as UINT32,
             msgType: 0 as UINT16,
@@ -1129,7 +1230,7 @@ pub fn server_file_contents_response(
             cbRequested: requested_data.len() as UINT32,
             requestedData: requested_data.as_mut_ptr(),
         };
-        if let Some(f) = context.ServerFileContentsResponse {
+        if let Some(f) = (*context).ServerFileContentsResponse {
             f(context, &file_contents_response)
         } else {
             ERR_CODE_SERVER_FUNCTION_NONE
@@ -1234,6 +1335,7 @@ extern "C" fn client_format_list(
         conn_id,
         &format_list
     );
+    if descriptor_format_id(&format_list).is_some() { format_list.push(crate::long_paths_format()); }
     let data = ClipboardFile::FormatList { format_list };
     if conn_id == 0 {
         send_data_exclude(0, data);
@@ -1308,7 +1410,7 @@ extern "C" fn client_format_data_response(
 ) -> UINT {
     let conn_id;
     let msg_flags;
-    let format_data;
+    let mut format_data;
     unsafe {
         conn_id = (*format_data_response).connID as i32;
         msg_flags = (*format_data_response).msgFlags as i32;
@@ -1327,6 +1429,9 @@ extern "C" fn client_format_data_response(
         conn_id,
         msg_flags
     );
+    if let Some(paths) = LONG_PATHS.lock().unwrap().get(&conn_id).filter(|_| msg_flags != RESPONSE_FAIL) {
+        write_long_paths(&mut format_data, paths.iter().map(|(index, path)| (*index, path.as_slice())));
+    }
     let data = ClipboardFile::FormatDataResponse {
         msg_flags,
         format_data,
@@ -1341,7 +1446,7 @@ extern "C" fn client_format_data_response(
 }
 
 extern "C" fn client_file_contents_request(
-    _context: *mut CliprdrClientContext,
+    context: *mut CliprdrClientContext,
     file_contents_request: *const CLIPRDR_FILE_CONTENTS_REQUEST,
 ) -> UINT {
     // TODO: support huge file?
@@ -1373,6 +1478,12 @@ extern "C" fn client_file_contents_request(
         cb_requested = (*file_contents_request).cbRequested as i32;
         have_clip_data_id = (*file_contents_request).haveClipDataId == TRUE;
         clip_data_id = (*file_contents_request).clipDataId as i32;
+    }
+    if dw_flags == FILECONTENTS_RANGE {
+        let offset = u64::from(n_position_high as u32) << 32 | u64::from(n_position_low as u32);
+        let request = Request { index: list_index, length: cb_requested, stream_id };
+        let steps = PASTES.lock().unwrap().ask(conn_id, request, offset, Instant::now());
+        return unsafe { go_on_with_paste(context, conn_id, steps) };
     }
     let data = ClipboardFile::FileContentsRequest {
         stream_id,
@@ -1433,5 +1544,53 @@ extern "C" fn client_file_contents_response(
             log::error!("failed to send file contents response: {:?}", e);
             ERR_CODE_SEND_MSG
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_path_belongs_to_the_file_at_its_place_in_the_list() {
+        const ID: i32 = 7_300_001;
+        unsafe extern "C" fn add(
+            list: *mut ::std::os::raw::c_void,
+            file: *const u16,
+            _name: *const u16,
+            _attributes: DWORD32,
+            _size: UINT64,
+            _written: UINT64,
+        ) -> BOOL {
+            let length = (0..).take_while(|at| *file.add(*at) != 0).count();
+            let place = String::from_utf16_lossy(std::slice::from_raw_parts(file, length));
+            if place.ends_with("refused.txt") { return FALSE; }
+            (*list.cast::<Vec<String>>()).push(place);
+            TRUE
+        }
+        let root = std::env::temp_dir().join(format!("paste-index-{}", std::process::id()));
+        let deep = format!("a\\{}\\{}", "d".repeat(200), "e".repeat(100));
+        std::fs::create_dir_all(root.join(&deep)).unwrap();
+        for name in ["refused.txt", "last.txt", &format!("{deep}\\deep.txt")] { std::fs::write(root.join(name), "").unwrap(); }
+        // DROPFILES: where the names begin, a point and a flag that nobody needs, and that they are UTF-16.
+        let mut block: Vec<u8> = [20u32, 0, 0, 0, 1].iter().flat_map(|field| field.to_le_bytes()).collect();
+        for name in ["a", "refused.txt", "last.txt"] {
+            block.extend(root.join(name).as_os_str().encode_wide().chain([0]).flat_map(u16::to_le_bytes));
+        }
+        block.extend([0, 0]);
+
+        let mut places: Vec<String> = Vec::new();
+        LONG_PATHS.lock().unwrap().insert(ID, Vec::new());
+        let list = &mut places as *mut Vec<String>;
+        let listed = unsafe { list_copied_files(ID as _, block.as_ptr().cast(), block.len(), list.cast(), add) };
+        let long_paths = LONG_PATHS.lock().unwrap().remove(&ID).unwrap();
+        let left_out = LEFT_OUT.lock().unwrap().remove(&ID);
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert!(listed == TRUE && left_out.unwrap().0.to_string().contains("refused.txt (there are too many files"));
+        let long_paths: Vec<_> = long_paths.iter().map(|(at, path)| (*at, String::from_utf16_lossy(path))).collect();
+        assert_eq!(long_paths, [(3, deep.clone()), (4, format!("{deep}\\deep.txt"))]);
+        assert_eq!(places.len(), 5);
+        for (at, path) in long_paths { assert!(places[at].ends_with(&path), "{at}: {}", places[at]); }
     }
 }

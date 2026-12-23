@@ -50,6 +50,11 @@ use crate::common::is_service_owned_server_process;
 use crate::password_mutation::PasswordMutationOutcome;
 use bytes::Bytes;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+use std::{
+    pin::Pin,
+    task::{ready, Poll},
+};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub use clipboard::ClipboardFile;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use hbb_common::anyhow;
@@ -72,7 +77,7 @@ use ipc_auth::active_uid;
 #[cfg(target_os = "macos")]
 pub(crate) use ipc_auth::authenticate_macos_cm_endpoint;
 #[cfg(target_os = "windows")]
-pub(crate) use ipc_auth::authenticate_windows_cm_endpoint;
+pub(crate) use ipc_auth::{authenticate_windows_cm_endpoint, runs_our_program};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) use ipc_auth::cm_launch_parent_has_ended;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -91,6 +96,8 @@ use ipc_auth::linux_proc_stat_start_time;
 pub(crate) use ipc_auth::log_rejected_windows_ipc_connection;
 #[cfg(windows)]
 pub(crate) use ipc_auth::seal_windows_cm_launch_parent_handle;
+#[cfg(windows)]
+pub(crate) use ipc_auth::session_user_sid;
 #[cfg(target_os = "macos")]
 pub(crate) use ipc_auth::macos_deployed_helper_matches_installed_app_bytes;
 #[cfg(target_os = "linux")]
@@ -168,7 +175,7 @@ type ServiceIpcRequesterAuthorization = ();
 #[cfg(target_os = "linux")]
 use ipc_fs::{prepare_ipc_listener_bind, probe_existing_listener};
 #[cfg(target_os = "linux")]
-pub(crate) use ipc_fs::{let_user_connect_to_service, make_folder_for_server};
+pub(crate) use ipc_fs::{let_user_connect_to_service, make_folder_for_server, make_folder_of_service};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use ipc_fs::ensure_secure_ipc_parent_dir;
 #[cfg(target_os = "macos")]
@@ -229,6 +236,9 @@ pub(crate) const WHITEBOARD_IPC_MAX_ACTIVE_CONNECTIONS: usize = 16;
 pub(crate) const CM_IPC_MAX_FRAME_BYTES: usize = 128 * 1024 * 1024;
 pub(crate) const CM_FILE_BLOCK_MAX_FRAME_BYTES: usize = 256 * 1024;
 pub(crate) const CM_FILE_BLOCK_READ_TIMEOUT_MS: u64 = 5_000;
+/// So often a connection manager says that it still works on a file.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) const CM_IS_BUSY_PERIOD_MS: u64 = 1_000;
 pub(crate) const SERVICE_IPC_REQUEST_TIMEOUT_MS: u64 = 1_000;
 #[cfg(target_os = "linux")]
 pub(crate) const PULSE_AUDIO_IPC_IO_TIMEOUT_MS: u64 = 1_000;
@@ -1595,11 +1605,55 @@ pub fn changed_names_message((count, name, stored): (i32, String, String)) -> hb
     hbb_common::message_proto::ChangedNames { count, name, stored, ..Default::default() }
 }
 
+impl CmFileResponseKind {
+    /// The bytes of files. They follow in a frame of their own.
+    pub fn content(&self) -> Option<&Bytes> {
+        match self {
+            Self::ReadBlock { data, .. } | Self::ReadBundle { data, .. } => Some(data),
+            _ => None,
+        }
+    }
+
+    pub fn content_mut(&mut self) -> Option<&mut Bytes> {
+        match self {
+            Self::ReadBlock { data, .. } | Self::ReadBundle { data, .. } => Some(data),
+            _ => None,
+        }
+    }
+}
+
+impl FS {
+    /// The bytes of files. They follow in a frame of their own.
+    pub fn content_mut(&mut self) -> Option<&mut Bytes> {
+        match self {
+            Self::WriteBlock { data, .. } | Self::WriteBundle { data, .. } => Some(data),
+            _ => None,
+        }
+    }
+}
+
+pub fn cm_files_ahead(files: &[hbb_common::message_proto::AheadFile]) -> Vec<(i32, u64, u64)> {
+    files.iter().map(|file| (file.file_num, file.size, file.last_modified)).collect()
+}
+
+pub fn files_ahead(files: Vec<(i32, u64, u64)>) -> Vec<hbb_common::message_proto::AheadFile> {
+    files.into_iter().map(|(file_num, size, last_modified)| hbb_common::message_proto::AheadFile {
+        file_num, size, last_modified, ..Default::default()
+    }).collect()
+}
+
+pub fn answers_ahead(id: i32, files: Vec<i32>, answers: Vec<i32>) -> hbb_common::message_proto::FileAheadAnswers {
+    let answers = answers.into_iter().map(hbb_common::protobuf::EnumOrUnknown::from_i32).collect();
+    hbb_common::message_proto::FileAheadAnswers { id, files, answers, ..Default::default() }
+}
+
 /// How a viewer wants the list of a download, see `FileTransferSendRequest`.
 #[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]
 pub struct CmPieces {
     pub for_windows: bool,
     pub start_at: String,
+    /// The viewer answers for files that are announced before their turn.
+    pub ahead: bool,
 }
 
 impl From<hbb_common::message_proto::FileListPiece> for CmFileListPiece {
@@ -1741,6 +1795,22 @@ pub enum CmFileResponseKind {
         data: Bytes,
         compressed: bool,
     },
+    /// The same as `FileTransferAhead` in the session protocol: the number, the size and the time of each file.
+    ReadAhead {
+        id: i32,
+        generation: u64,
+        files: Vec<(i32, u64, u64)>,
+    },
+    /// The same as `FileTransferBundle`.
+    ReadBundle {
+        id: i32,
+        generation: u64,
+        files: Vec<i32>,
+        sizes: Vec<u32>,
+        #[serde(skip)]
+        data: Bytes,
+        compressed: bool,
+    },
     ReadDone {
         id: i32,
         generation: u64,
@@ -1772,6 +1842,14 @@ pub enum CmFileResponseKind {
         file_num: i32,
         error: String,
     },
+    /// The same as `FileTransferStart`, for a read job or a write job.
+    Start {
+        id: i32,
+        generation: u64,
+        file_num: i32,
+        offset: u32,
+        is_read: bool,
+    },
     /// This file could not be saved, and the job goes on.
     WriteSkipped {
         id: i32,
@@ -1784,6 +1862,14 @@ pub enum CmFileResponseKind {
         id: i32,
         generation: u64,
         names: (i32, String, String),
+    },
+    /// The same as `FileAheadAnswers`, with the numbers of the answers.
+    WriteAheadAnswers {
+        id: i32,
+        generation: u64,
+        files: Vec<i32>,
+        answers: Vec<i32>,
+        saved: i32,
     },
     WriteCancelled {
         id: i32,
@@ -1884,6 +1970,31 @@ pub enum FS {
         data: Bytes,
         compressed: bool,
         generation: u64,
+    },
+    /// Files that a viewer announces before their turn, as in `ReadAhead`, and what its user has decided for all files.
+    WriteAhead {
+        id: i32,
+        conn_id: i32,
+        generation: u64,
+        files: Vec<(i32, u64, u64)>,
+        overwrite: Option<bool>,
+        resumes: bool,
+    },
+    WriteBundle {
+        id: i32,
+        conn_id: i32,
+        generation: u64,
+        files: Vec<i32>,
+        sizes: Vec<u32>,
+        data: Bytes,
+        compressed: bool,
+    },
+    ReadAheadAnswers {
+        id: i32,
+        conn_id: i32,
+        generation: u64,
+        files: Vec<i32>,
+        answers: Vec<i32>,
     },
     WriteDone {
         id: i32,
@@ -2170,6 +2281,8 @@ pub enum Data {
         is_file_transfer: bool,
         is_view_camera: bool,
         is_terminal: bool,
+        /// The manager has no say in this session: whatever it sends is ignored.
+        only_shown: bool,
         peer_id: String,
         name: String,
         authorized: bool,
@@ -2197,9 +2310,23 @@ pub enum Data {
     },
     #[cfg(target_os = "windows")]
     ClipboardFile(ClipboardFile),
+    /// The viewer sends an answer for a paste in pieces, and another one has come.
+    #[cfg(target_os = "windows")]
+    ClipboardAnswerComes,
     ClipboardFileEnabled(bool),
+    /// The viewer wants the files that were copied before it came.
+    #[cfg(target_os = "windows")]
+    AnnounceCopiedFiles,
+    /// An answer to that: the list of the files comes next.
+    #[cfg(target_os = "windows")]
+    CopiedFilesFollow,
+    /// The other answer: what was copied are no files, or the session may not have them. Perhaps nothing is there at all.
+    #[cfg(target_os = "windows")]
+    NoCopiedFiles { is_empty: bool },
     #[cfg(target_os = "windows")]
     AuthorizedClipboardNonFile {
+        /// Also what a viewer has brought.
+        also_brought: bool,
         id: i32,
         conn_type: CmAuthConnType,
         cm_auth_token: String,
@@ -2214,6 +2341,10 @@ pub enum Data {
     CmErr(String),
     /// The connection manager is gone, and the session waits for another one.
     CmLost,
+    /// The connection manager still works on the last message, for example because its drive is slow.
+    CmIsBusy,
+    /// The connection manager has taken the login.
+    CmReady,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -2272,7 +2403,6 @@ pub enum MainStatusOptionKey {
     AllowRemoveWallpaper,
     AllowAlwaysSoftwareRender,
     AllowLinuxHeadless,
-    EnableHwcodec,
     ApproveMode,
     VerificationMethod,
     CustomRendezvousServer,
@@ -2311,7 +2441,6 @@ impl MainStatusOptionKey {
             Self::AllowRemoveWallpaper => keys::OPTION_ALLOW_REMOVE_WALLPAPER,
             Self::AllowAlwaysSoftwareRender => keys::OPTION_ALLOW_ALWAYS_SOFTWARE_RENDER,
             Self::AllowLinuxHeadless => keys::OPTION_ALLOW_LINUX_HEADLESS,
-            Self::EnableHwcodec => keys::OPTION_ENABLE_HWCODEC,
             Self::ApproveMode => keys::OPTION_APPROVE_MODE,
             Self::VerificationMethod => keys::OPTION_VERIFICATION_METHOD,
             Self::CustomRendezvousServer => keys::OPTION_CUSTOM_RENDEZVOUS_SERVER,
@@ -2353,7 +2482,6 @@ impl MainStatusOptionKey {
             keys::OPTION_ALLOW_REMOVE_WALLPAPER => Self::AllowRemoveWallpaper,
             keys::OPTION_ALLOW_ALWAYS_SOFTWARE_RENDER => Self::AllowAlwaysSoftwareRender,
             keys::OPTION_ALLOW_LINUX_HEADLESS => Self::AllowLinuxHeadless,
-            keys::OPTION_ENABLE_HWCODEC => Self::EnableHwcodec,
             keys::OPTION_APPROVE_MODE => Self::ApproveMode,
             keys::OPTION_VERIFICATION_METHOD => Self::VerificationMethod,
             keys::OPTION_CUSTOM_RENDEZVOUS_SERVER => Self::CustomRendezvousServer,
@@ -4038,6 +4166,7 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
                 MainConfigKey::PermanentPasswordIsCommon {} => {
                     Some(crate::password_rules::is_common_in_use().to_string())
                 }
+                MainConfigKey::ClipMark {} => crate::clipboard::told_mark(),
                 MainConfigKey::FormerPassword {} => crate::direct_service::former_password()
                     .map(|former| crate::password_rules::check_value(&former)),
                 MainConfigKey::UserOwnedPermanentPasswordWritable {} => Some(
@@ -6714,6 +6843,17 @@ pub use self::pulse_audio::start_pa;
 pub struct ConnectionTmpl<T> {
     inner: IpcFrameReader<T>,
     write_incomplete: bool,
+    /// What `exchange` still has to write.
+    outgoing: std::collections::VecDeque<Bytes>,
+    reads_first: bool,
+}
+
+/// What `ConnectionTmpl::exchange` has done.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) enum Exchange {
+    Written,
+    /// As `ConnectionTmpl::next` returns it.
+    Received(Option<Data>),
 }
 
 pub type Connection = ConnectionTmpl<Conn>;
@@ -6731,6 +6871,8 @@ where
         Self {
             inner: IpcFrameReader::new(conn, BytesCodec::new()),
             write_incomplete: false,
+            outgoing: Default::default(),
+            reads_first: false,
         }
     }
 
@@ -6740,6 +6882,8 @@ where
         Self {
             inner: IpcFrameReader::new(conn, codec),
             write_incomplete: false,
+            outgoing: Default::default(),
+            reads_first: false,
         }
     }
 
@@ -6767,6 +6911,11 @@ where
     }
 
     async fn send_json<S: serde::Serialize>(&mut self, value: &S) -> ResultType<()> {
+        let bytes = self.json(value)?;
+        self.send_raw(bytes).await
+    }
+
+    fn json<S: serde::Serialize>(&self, value: &S) -> ResultType<Bytes> {
         struct FrameWriter {
             bytes: Vec<u8>,
             limit: usize,
@@ -6803,7 +6952,77 @@ where
             limit: self.inner.decoder().max_packet_length(),
         };
         serde_json::to_writer(&mut frame, value)?;
-        self.send_raw(bytes::Bytes::from(frame.bytes)).await
+        Ok(Bytes::from(frame.bytes))
+    }
+
+    /// Takes a message for `exchange`, and the content that follows it in a frame of its own.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn enqueue(&mut self, data: &Data, content: Option<Bytes>) -> ResultType<()> {
+        if self.write_incomplete && self.outgoing.is_empty() {
+            bail!("previous IPC frame write did not complete");
+        }
+        let message = self.json(data)?;
+        if let Some(content) = content.as_ref().filter(|content| content.len() > CM_FILE_BLOCK_MAX_FRAME_BYTES) {
+            bail!("the content of an IPC message has {} bytes", content.len());
+        }
+        for frame in std::iter::once(message).chain(content) {
+            let (header, width) = BytesCodec::encode_header(frame.len())?;
+            self.outgoing.push_back(Bytes::copy_from_slice(&header[..width]));
+            self.outgoing.push_back(frame);
+        }
+        // Nothing else may be written until `exchange` is through.
+        self.write_incomplete = true;
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn is_writing(&self) -> bool {
+        self.write_incomplete
+    }
+
+    /// Writes what was enqueued and reads meanwhile, because the other side may take nothing for a long time and still have
+    /// something to say. It can be cancelled at any time: the rest stays here.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) async fn exchange(&mut self) -> ResultType<Exchange> {
+        // Neither side waits for the other one for ever.
+        self.reads_first = !self.reads_first;
+        std::future::poll_fn(|context| {
+            if self.reads_first {
+                if let Poll::Ready(bytes) = self.inner.poll_next(context) {
+                    return Poll::Ready(Self::parse_json(bytes).map(Exchange::Received));
+                }
+            }
+            if !self.outgoing.is_empty() || self.write_incomplete {
+                if let Poll::Ready(result) = self.poll_outgoing(context) {
+                    return Poll::Ready(result.map(|()| Exchange::Written).map_err(Into::into));
+                }
+            }
+            if self.reads_first {
+                return Poll::Pending;
+            }
+            self.inner.poll_next(context).map(|bytes| Self::parse_json(bytes).map(Exchange::Received))
+        })
+        .await
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn poll_outgoing(&mut self, context: &mut std::task::Context) -> Poll<std::io::Result<()>> {
+        use bytes::Buf;
+        while let Some(first) = self.outgoing.front_mut() {
+            if !first.is_empty() {
+                let written = ready!(Pin::new(self.inner.get_mut()).poll_write(context, first))?;
+                if written == 0 {
+                    return Poll::Ready(Err(std::io::ErrorKind::WriteZero.into()));
+                }
+                first.advance(written);
+            }
+            if first.is_empty() {
+                self.outgoing.pop_front();
+            }
+        }
+        ready!(Pin::new(self.inner.get_mut()).poll_flush(context))?;
+        self.write_incomplete = false;
+        Poll::Ready(Ok(()))
     }
 
     pub(crate) async fn send_json_timeout<S: serde::Serialize>(
@@ -6816,7 +7035,14 @@ where
     }
 
     async fn next_json<D: serde::de::DeserializeOwned>(&mut self) -> ResultType<Option<D>> {
-        let Some(bytes) = self.inner.next().await else {
+        let bytes = self.inner.next().await;
+        Self::parse_json(bytes)
+    }
+
+    fn parse_json<D: serde::de::DeserializeOwned>(
+        bytes: Option<std::io::Result<bytes::BytesMut>>,
+    ) -> ResultType<Option<D>> {
+        let Some(bytes) = bytes else {
             bail!("reset by the peer");
         };
         let bytes = bytes?;
@@ -7214,6 +7440,8 @@ async fn get_config_async(name: &str, ms_timeout: u64) -> ResultType<Option<Stri
 const PUBLIC_PORT_CONFIG_NAME: &str = "public-port";
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const FORMER_PASSWORD_CONFIG_NAME: &str = "former-password";
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) const CLIP_MARK_CONFIG_NAME: &str = "clip-mark";
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn main_config_key(name: &str) -> Option<MainConfigKey> {
@@ -7221,6 +7449,7 @@ fn main_config_key(name: &str) -> Option<MainConfigKey> {
         "permanent-password-set" => Some(MainConfigKey::PermanentPasswordSet {}),
         "permanent-password-is-common" => Some(MainConfigKey::PermanentPasswordIsCommon {}),
         FORMER_PASSWORD_CONFIG_NAME => Some(MainConfigKey::FormerPassword {}),
+        CLIP_MARK_CONFIG_NAME => Some(MainConfigKey::ClipMark {}),
         "permanent-password-user-owned-writable" => {
             Some(MainConfigKey::UserOwnedPermanentPasswordWritable {})
         }

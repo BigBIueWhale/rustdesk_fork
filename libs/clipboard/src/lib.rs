@@ -22,7 +22,9 @@ use thiserror::Error;
 pub mod context_send;
 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
 mod exchange;
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+pub use exchange::{best_list_format_id, long_paths_format};
+#[cfg(any(target_os = "windows", feature = "unix-file-copy-paste", test))]
 mod paste_names;
 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
 mod copied_files;
@@ -30,6 +32,8 @@ mod copied_files;
 mod dropped_files;
 #[cfg(any(windows, test))]
 mod pasted_range;
+#[cfg(any(windows, all(target_os = "linux", feature = "unix-file-copy-paste"), test))]
+mod read_ahead;
 pub mod platform;
 #[cfg(any(
     target_os = "windows",
@@ -66,6 +70,9 @@ pub trait CliprdrServiceContext: Send + Sync {
     fn server_clip_file(&mut self, conn_id: i32, msg: ClipboardFile) -> Result<(), CliprdrError>;
     /// cancel the paste task.
     fn cancel(&mut self);
+    /// tell a connection about files that were copied before it was there.
+    #[cfg(target_os = "windows")]
+    fn announce_files(&mut self, conn_id: i32) -> Result<(), CliprdrError>;
     /// forget the local files a retired connection was reading.
     #[cfg(target_os = "windows")]
     fn release_files(&mut self, conn_id: i32);
@@ -143,7 +150,7 @@ pub enum ClipboardFile {
 }
 
 /// Copied files and folders that cannot be pasted.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct LeftOut {
     count: usize,
     first: Vec<String>,
@@ -189,6 +196,10 @@ impl fmt::Display for LeftOut {
 /// The longest list of copied files that Windows sends or takes: about 159,000. As base64 it still
 /// fits into one IPC message of the connection manager. `wf_cliprdr.c` has the same number.
 pub const MAX_NATIVE_FILE_LIST_BYTES: usize = 90 * 1024 * 1024;
+
+/// The same for a list that Linux or macOS sends. Their paste takes it in parts.
+#[cfg(feature = "unix-file-copy-paste")]
+pub const MAX_UNIX_FILE_LIST_BYTES: usize = 256 * 1024 * 1024;
 
 /// JSON would write every byte as a number.
 mod base64_bytes {
@@ -561,6 +572,9 @@ impl ClipboardFileEgressReceiver {
     }
 
     #[cfg(test)]
+    pub(crate) fn try_next(&mut self) -> Result<Option<ClipboardFileEgressItem>, ()> { self.take_next() }
+
+    #[cfg(test)]
     pub(crate) fn blocking_recv(&mut self) -> Option<ClipboardFileEgressItem> {
         loop {
             match self.take_next() {
@@ -796,6 +810,16 @@ pub fn admit_peer_message(conn_id: i32, message: &ClipboardFile) -> Result<(), C
         .admit(message)
 }
 
+/// The peer of this connection sends an answer in pieces, and another one has come.
+#[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+pub fn answer_is_coming(conn_id: i32) {
+    if let Some(exchange) = route_exchange(conn_id) {
+        exchange.lock().unwrap().answer_is_coming();
+        #[cfg(target_os = "windows")]
+        pasted_range::answer_is_coming(conn_id);
+    }
+}
+
 /// Records a request that is sent to `conn_id`'s peer without passing through its route.
 #[cfg(target_os = "linux")]
 #[cfg(feature = "unix-file-copy-paste")]
@@ -1004,6 +1028,25 @@ mod tests {
         assert_eq!(format_data, [0xff; 1000]);
         assert!(json.len() < 1500);
         assert!(MAX_NATIVE_FILE_LIST_BYTES.div_ceil(3) * 4 + 10_000 < IPC_BYTES);
+    }
+
+    /// As a copied folder of a large program has it.
+    #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+    #[test]
+    fn one_long_path_does_not_make_a_long_list_too_long() {
+        let mut format_data = vec![0; 4 + 592 * 80_000];
+        let path = [u16::from(b'a'); 260];
+        exchange::write_long_paths(&mut format_data, [(79_999, &path[..])].into_iter());
+        let sent = format_data.len();
+        assert_eq!(sent, 4 + 592 * 80_000 + 4 + 8 + 520);
+        let (sender, mut receiver) = clipboard_file_egress_channel();
+        sender.send(ClipboardFile::FormatDataResponse { msg_flags: 1, format_data }).unwrap();
+        let Some(ClipboardFileEgressItem::Message(ClipboardFile::FormatDataResponse { msg_flags, format_data })) =
+            receiver.blocking_recv()
+        else {
+            panic!("another message");
+        };
+        assert_eq!((msg_flags, format_data.len()), (1, sent));
     }
 
     #[test]

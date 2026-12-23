@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import '../common.dart';
 import '../generated_bridge.dart';
 import 'global_event_dispatcher.dart';
+import 'taken_rgba.dart';
 
 /// FFI wrapper around the native Rust core.
 /// Hides the platform differences.
@@ -87,10 +88,26 @@ class PlatformFFI {
   String translate(String name, String locale) =>
       _ffiBind.translate(name: name, locale: locale);
 
-  Uint8List? takeLatestRgba(
-          SessionID sessionId, int display, int publication) =>
-      _ffiBind.sessionTakeLatestRgba(
-          sessionId: sessionId, display: display, publication: publication);
+  // Frees a picture on the native side. The number of the picture is its token.
+  late final Pointer<NativeFinalizerFunction> _releaseRgba =
+      Pointer.fromAddress(_ffiBind.takenRgbaRelease());
+  late final _releaseRgbaNow =
+      _releaseRgba.asFunction<void Function(Pointer<Void>)>();
+
+  TakenRgba? takeLatestRgba(SessionID sessionId, int display, int publication) {
+    final number = _ffiBind.sessionTakeLatestRgba(
+        sessionId: sessionId, display: display, publication: publication);
+    if (number == 0) return null;
+    final token = Pointer<Void>.fromAddress(number);
+    final bytes =
+        Pointer<Uint8>.fromAddress(_ffiBind.takenRgbaAddress(number: number))
+            .asTypedList(_ffiBind.takenRgbaLength(number: number),
+                // If the window ends before anybody releases it.
+                finalizer: _releaseRgba,
+                token: token);
+    return TakenRgba(bytes, () => _releaseRgbaNow(token));
+  }
+
   bool takeCursorPosition(SessionID sessionId, SessionID clientOwnerId, int x,
           int y, int publication) =>
       _ffiBind.sessionTakeCursorPosition(

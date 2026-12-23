@@ -139,7 +139,6 @@ fn product_sample(selected: &mut dyn TraitCapturer) -> Result<Value> {
                 hashes.push(format!("{:x}", Sha256::digest(frame.data())));
                 if hashes.len() == 4 { break; }
             }
-            Ok(Frame::Texture(_)) => return Err("camera returned a texture".into()),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
             Err(error) => return Err(error.into()),
         }

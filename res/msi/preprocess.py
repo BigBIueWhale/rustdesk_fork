@@ -56,7 +56,7 @@ g_arpsystemcomponent = {
 def _reproducible_epoch():
     # R-B2: wall-clock time must NEVER enter the .msi bytes. Honor SOURCE_DATE_EPOCH (the same epoch the
     # Debian + Android builds pin, exported by build-windows.ps1); fall back to now() only for a
-    # non-reproducible dev build (build-windows.ps1 warns when SDE is unset). Single source of truth for
+    # non-reproducible dev build. Single source of truth for
     # every date the .msi embeds, so no ad-hoc datetime.now() can re-introduce a build-day leak.
     sde = os.environ.get("SOURCE_DATE_EPOCH")
     return int(sde) if sde else int(datetime.datetime.now().timestamp())
@@ -131,6 +131,16 @@ def read_lines_and_start_index(file_path, tag_start, tag_end):
     return lines, index_start
 
 
+def component_guid(app_name, path):
+    """By this code, Windows knows the file of the version before.
+
+    An update installs the new files first and then removes the version before. If a file has another code there,
+    Windows deletes the new file with it, reports success, and the program is broken. So this formula must never
+    change after hardened.7. Windows takes "A.dll" and "a.dll" for the same file, so both have the same code.
+    """
+    return uuid.uuid5(uuid.NAMESPACE_OID, app_name + "/" + path.lower())
+
+
 def insert_components_between_tags(lines, index_start, app_name, dist_dir):
     indent = g_indent_unit * 3
     path = Path(dist_dir)
@@ -150,12 +160,7 @@ def insert_components_between_tags(lines, index_start, app_name, dist_dir):
             # Don't generate Component Id and File Id like 'Component_{idx}' and 'File_{idx}'
             # because it will cause error
             # "Error WIX0130	The primary key 'xxxx' is duplicated in table 'Directory'"
-            # Deterministic per-file component GUID = uuid5 of the file's stable relative path:
-            # a same-version rebuild stays byte-identical (R-B2) where uuid4() randomized every
-            # build, and a stable per-component GUID is also the WiX-correct rule (a component
-            # keeps its GUID across builds, so component-rules/patching stay sound).
-            rel = file_path.relative_to(path).as_posix()
-            comp_guid = uuid.uuid5(uuid.NAMESPACE_OID, app_name + "/" + rel)
+            comp_guid = component_guid(app_name, file_path.relative_to(path).as_posix())
             to_insert_lines = f"""
 {indent}<Component Guid="{comp_guid}" {dir_attr}>
 {indent}{g_indent_unit}<File Source="{file_path.as_posix()}" KeyPath="yes" Checksum="yes" />

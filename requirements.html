@@ -294,7 +294,7 @@ th,td{border:1px solid var(--line);padding:.4em .6em;text-align:left;vertical-al
 <li>The viewer sends a <code>LoginRequest</code> within 30 seconds. Its <code>union</code> names the type of the session; none means remote control. It also contains the address that the user has typed, the version, options, a random <code>session_id</code> that stays the same for this viewer and session, and the versions of the two optional parts below.</li>
 <li>The host answers with a <code>LoginResponse</code>: <code>PeerInfo</code> with the displays and abilities of the host, or an error in words. After an error it closes.</li>
 <li>From then on both sides send what the type allows. In a tunnel, each frame after <code>PeerInfo</code> contains plain bytes of the forwarded TCP connection instead of a message, in both directions. Each forwarded TCP connection has a connection of its own.</li>
-<li>Video frames carry a number (<code>generation</code>). The viewer answers each one with a <code>VideoFrameReceipt</code> as soon as it has arrived, before it is decoded. The host sends no further video frame before that. Both sides must support version 1 of this rule for sessions with video.</li>
+<li>Video frames carry a number (<code>generation</code>). The viewer answers each one with a <code>VideoFrameReceipt</code> as soon as it has arrived, before it is decoded. The host has no more frames under way than the way to the viewer holds without a queue, never more than eight of a display, and one until the length of the way is known. It measures that with a <code>TestDelay</code>, which the viewer returns. Both sides must support version 1 of this rule for sessions with video.</li>
 <li>A side that announces <code>clipboard_parts_version</code> accepts large clips as a sequence of <code>ClipboardPart</code>. To others, a clip goes in one message or not at all.</li>
 <li>The host sends a <code>TestDelay</code> every second, and the viewer returns it. A viewer from which nothing has come for three such periods is silent (R-F5), until it has returned a <code>TestDelay</code> from after that. A session from which nothing has come for 30 seconds ends, or for 5 minutes if it has files or a terminal and can go on (R-W2).</li>
 <li>Whoever ends a session says why with <code>CloseReason</code>.</li>
@@ -494,7 +494,7 @@ th,td{border:1px solid var(--line);padding:.4em .6em;text-align:left;vertical-al
 
 <section class="req" id="R-S9i">
 <p class="t"><a class="id" href="#R-S9i">R-S9i</a> Viewer only</p>
-<p>iOS devices can control and not be controlled. Text, pictures and files copied on the host can be pasted on the device. The stored settings are encrypted with a key that never leaves the device.</p>
+<p>iOS devices can control and not be controlled. Text copied on the host can be pasted on the device. The stored settings are encrypted with a key that never leaves the device.</p>
 </section>
 
 <h2 id="absent">8 What is not there</h2>

@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_hbb/common.dart' show SessionID;
+import 'package:flutter_hbb/common.dart' show OverlayDialogManager, SessionID;
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
@@ -13,6 +13,8 @@ import 'package:uuid/uuid.dart';
 
 class _Binding implements RustdeskImpl {
   final sent = <List<Object>>[];
+  final typedSystemPassword = <SessionID>[];
+  Object? systemPasswordFailure;
   @override
   dynamic noSuchMethod(Invocation invocation) {
     switch (invocation.memberName) {
@@ -20,6 +22,12 @@ class _Binding implements RustdeskImpl {
         return invocation.namedArguments[#name] as String;
       case #sessionGetCommonSync:
         return 'false';
+      case #mainGetCommonSync:
+        return '';
+      case #sessionTypeSavedSystemPassword:
+        final failure = systemPasswordFailure;
+        typedSystemPassword.add(invocation.namedArguments[#sessionId] as SessionID);
+        return failure == null ? Future<bool>.value(true) : Future<bool>.error(failure);
       case #sessionInputString:
         sent.add([
           invocation.namedArguments[#sessionId] as SessionID,
@@ -55,6 +63,8 @@ class _Session implements FFI {
   ConnType connType = ConnType.defaultConn;
   @override
   final _Model ffiModel = _Model();
+  @override
+  final OverlayDialogManager dialogManager = OverlayDialogManager(translateText: (text) => text);
   bool current = true;
   @override
   bool isCurrentSession(SessionID id) => current && id == sessionId;
@@ -73,6 +83,7 @@ class _Fixture {
   Future<Map<String, dynamic>?> Function() read =
       () async => {'text': 'héllo 👩‍💻\nnext line'};
   TTextMenu? paste;
+  TTextMenu? systemPassword;
 
   Future<void> mount(WidgetTester tester) async {
     PlatformFFI.instance.ffiBind = binding;
@@ -88,10 +99,13 @@ class _Fixture {
           SystemChannels.platform, null);
     });
     await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) {
-      final matches = toolbarControls(context, 'peer', session).where(
-          (menu) => menu.child is Text &&
-              (menu.child as Text).data == 'Send clipboard keystrokes');
-      paste = matches.isEmpty ? null : matches.single;
+      final menus = toolbarControls(context, 'peer', session);
+      TTextMenu? row(String text) {
+        final matches = menus.where((menu) => menu.child is Text && (menu.child as Text).data == text);
+        return matches.isEmpty ? null : matches.single;
+      }
+      paste = row('Send clipboard keystrokes');
+      systemPassword = row('Type system password');
       return const SizedBox.shrink();
     })));
   }
@@ -117,6 +131,38 @@ class _Fixture {
 }
 
 void main() {
+  testWidgets('only a click types the system password, into the session of its window', (tester) async {
+    final fixture = _Fixture();
+    await fixture.mount(tester);
+    expect(fixture.binding.typedSystemPassword, isEmpty);
+    fixture.systemPassword!.onPressed!();
+    await tester.pump();
+    expect(fixture.binding.typedSystemPassword, [fixture.session.sessionId]);
+    // The menu was open while the window got another session.
+    fixture.session.sessionId = const Uuid().v4obj();
+    fixture.systemPassword!.onPressed!();
+    await tester.pump();
+    expect(fixture.binding.typedSystemPassword.length, 1);
+    expect(fixture.binding.sent, isEmpty);
+  });
+
+  testWidgets('the system password is offered only where one can type', (tester) async {
+    final fixture = _Fixture();
+    fixture.session.ffiModel.viewOnly = true;
+    await fixture.mount(tester);
+    expect(fixture.systemPassword, isNull);
+    fixture.session.ffiModel.viewOnly = false;
+    for (final type in ConnType.values) {
+      fixture.session.connType = type;
+      await fixture.mount(tester);
+      expect(fixture.systemPassword != null, type == ConnType.defaultConn, reason: '$type');
+    }
+    fixture.session.connType = ConnType.defaultConn;
+    fixture.session.ffiModel.permissions['keyboard'] = false;
+    await fixture.mount(tester);
+    expect(fixture.systemPassword, isNull);
+  });
+
   testWidgets('clipboard keystrokes send current Unicode text unchanged', (tester) async {
     final fixture = _Fixture();
     await fixture.mount(tester);

@@ -406,6 +406,20 @@ impl SessionPermissionConfig {
     }
 }
 
+/// A host refuses a text of more than 1024 bytes. A letter, and the two signs that end a line on Windows, stay in one piece.
+fn typed_pieces(mut text: &str) -> impl Iterator<Item = &str> {
+    const LONGEST: usize = 1024;
+    std::iter::from_fn(move || {
+        let mut end = text.len().min(LONGEST);
+        while !text.is_char_boundary(end) || (text[..end].ends_with('\r') && text[end..].starts_with('\n')) {
+            end -= 1;
+        }
+        let (piece, rest) = text.split_at(end);
+        text = rest;
+        (!piece.is_empty()).then_some(piece)
+    })
+}
+
 impl<T: InvokeUiSession> Session<T> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn get_permission_config(&self) -> SessionPermissionConfig {
@@ -683,7 +697,17 @@ impl<T: InvokeUiSession> Session<T> {
         })
     }
 
+    /// The wish of the user: the host begins its capture anew.
     pub fn refresh_video(&self, display: i32) -> ResultType<()> {
+        self.request_picture(display, ViewerVideoRefreshRequest::Display)
+    }
+
+    /// The decoder of `display` cannot go on without one.
+    pub(crate) fn request_key_frame(&self, display: usize) -> ResultType<()> {
+        self.request_picture(display as _, ViewerVideoRefreshRequest::KeyFrame)
+    }
+
+    fn request_picture(&self, display: i32, request: fn(usize) -> ViewerVideoRefreshRequest) -> ResultType<()> {
         let lc = self.lc.read().unwrap();
         if !matches!(lc.conn_type, ConnType::DEFAULT_CONN | ConnType::VIEW_CAMERA) {
             bail!("viewer video refresh requires a remote-desktop or camera session");
@@ -711,14 +735,14 @@ impl<T: InvokeUiSession> Session<T> {
                 return Ok(());
             }
             if crate::common::is_support_multi_ui_session_num(lc.version) {
-                ViewerVideoRefreshRequest::Display(display)
+                request(display)
             } else {
                 ViewerVideoRefreshRequest::All
             }
         };
         #[cfg(not(feature = "flutter"))]
         let request = {
-            let _ = display;
+            let _ = (display, request);
             ViewerVideoRefreshRequest::All
         };
         self.request_video_refresh(request)
@@ -818,12 +842,7 @@ impl<T: InvokeUiSession> Session<T> {
             let lc = self.lc.read().unwrap();
             (lc.mark_unsupported.clone(), lc.supported_encoding.vp8)
         };
-        let decoder = scrap::codec::Decoder::supported_decodings(
-            None,
-            use_texture_render(),
-            None,
-            &mark_unsupported,
-        );
+        let decoder = scrap::codec::Decoder::supported_decodings(None, &mark_unsupported);
         decoder.ability_vp8 > 0 && vp8_encoding
     }
 
@@ -965,6 +984,9 @@ impl<T: InvokeUiSession> Session<T> {
     pub fn ask_for_phone_clip(&self) {
         let is_phone = self.peer_platform() == whoami::Platform::Android.to_string();
         if is_phone && self.lc.read().unwrap().text_clipboard_allowed() {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let wanted = crate::clipboard::wire::wanted(crate::clipboard::age::of_own_clip());
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             let wanted = crate::clipboard::wire::news(clipboard_news::Kind::Wanted);
             self.send(Data::Message(wanted));
         }
@@ -1066,11 +1088,20 @@ impl<T: InvokeUiSession> Session<T> {
         }
     }
 
-    pub fn input_os_password(&self, pass: String, activate: bool) {
-        self.send(Data::InputOsPassword {
-            password: pass,
-            activate,
-        });
+    pub fn click_for_picture(&self) {
+        self.send(Data::WakingClick);
+    }
+
+    /// Types it where the cursor is on the other computer, like any other text (R-S18). There is no Enter: if the cursor
+    /// is not in the field for a password, but in a chat, it would be sent off.
+    pub fn type_system_password(&self, password: &str) -> ResultType<()> {
+        if !self.is_default() || self.lc.read().unwrap().view_only.v || !*self.server_keyboard_enabled.read().unwrap() {
+            bail!("this window cannot type on the remote computer");
+        }
+        if self.sender.read().unwrap().is_none() {
+            bail!("there is no connection at the moment");
+        }
+        self.input_string(password)
     }
 
     // R-B6: the Sciter `inline` chatbox (crate::ui::inline) is deleted with `mod ui`; the only
@@ -1302,12 +1333,21 @@ impl<T: InvokeUiSession> Session<T> {
         }
     }
 
-    pub fn input_string(&self, value: &str) {
-        let mut key_event = KeyEvent::new();
-        key_event.set_seq(value.to_owned());
-        let mut msg_out = Message::new();
-        msg_out.set_key_event(key_event);
-        self.send(Data::Message(msg_out));
+    pub fn input_string(&self, value: &str) -> ResultType<()> {
+        // The host ends the session if more is waiting for its keyboard than it has room for.
+        if value.len() > 64 * 1024 {
+            bail!("The text is too long to be typed. Copy it, or send it as a file.");
+        }
+        for piece in typed_pieces(value) {
+            let mut key_event = KeyEvent::new();
+            key_event.set_seq(piece.to_owned());
+            // A host of hardened.6 types nothing without it.
+            key_event.down = true;
+            let mut msg_out = Message::new();
+            msg_out.set_key_event(key_event);
+            self.send(Data::Message(msg_out));
+        }
+        Ok(())
     }
 
     #[cfg(any(target_os = "ios"))]
@@ -2029,6 +2069,14 @@ impl<T: InvokeUiSession> Session<T> {
         }
         let reconnect_count_thr = if cfg!(feature = "flutter") { 0 } else { 1 };
         let is_reconnected = self.reconnect_count.load(Ordering::SeqCst) > reconnect_count_thr;
+        if is_reconnected {
+            // They go on under the numbers that they have.
+            for job in pc.transfer.read_jobs.iter().chain(&pc.transfer.write_jobs) {
+                if let Ok(job) = serde_json::from_str::<hbb_common::fs::TransferJobMeta>(job) {
+                    hbb_common::fs::keep_job_id(job.id);
+                }
+            }
+        }
         // TODO: can add a confirm dialog
         let mut cnt = 1;
         for job_str in pc.transfer.read_jobs.iter() {
@@ -2267,6 +2315,8 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn adapt_size(&self);
     /// Fails if a window has no memory to show it.
     fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb) -> scrap::Result<()>;
+    /// Whether no window has taken the last picture of this display yet.
+    fn picture_waits(&self, _display: usize) -> bool { false }
     fn msgbox(&self, msgtype: &str, title: &str, text: &str, link: &str, retry: bool);
     fn connect_password_prompt(&self, text: &str, prompt_round: u64) {
         let _ = prompt_round;
@@ -2285,6 +2335,8 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     // status callback for the excised proto field 20) is removed from the Interface.
     /// The remote computer has not answered for so many seconds, or answers again.
     fn show_silence(&self, _seconds: Option<u32>) {}
+    /// Why this display gets no new picture, on the display itself. `None`: it has one.
+    fn picture_note(&self, _display: usize, _note: Option<&str>) {}
     /// A short hint that goes away by itself.
     fn toast(&self, _text: &str) {}
     fn on_voice_call_started(&self);
@@ -2324,6 +2376,13 @@ impl<T: InvokeUiSession> DerefMut for Session<T> {
 }
 
 impl<T: InvokeUiSession> FileManager for Session<T> {}
+
+/// Before somebody has logged on, a Windows computer has no user whose files these could be: its login screen belongs to the
+/// system. Everywhere else, files are served without that. A peer that lies about its system keeps only itself waiting.
+pub(crate) fn waits_for_logon(pi: &PeerInfo) -> bool {
+    pi.platform == hbb_common::whoami::Platform::Windows.to_string()
+        && pi.username.is_empty() && pi.windows_sessions.sessions.is_empty()
+}
 
 #[async_trait]
 impl<T: InvokeUiSession> Interface for Session<T> {
@@ -2401,33 +2460,15 @@ impl<T: InvokeUiSession> Interface for Session<T> {
             self.set_permission("restart", false);
         }
         if self.is_file_transfer() {
-            // A "no console user logged on" state only blocks file transfer on a Windows peer, where
-            // the pre-logon screen is the SYSTEM session with no interactive user or reachable profile.
-            // A unix peer serves file transfer at the CM service privilege regardless of any console
-            // session, so an empty username must not block it. Post-auth UX only (CPace gated the
-            // connection); a peer lying about its platform merely re-blocks itself.
-            let peer_is_windows = pi.platform == hbb_common::whoami::Platform::Windows.to_string();
-            if peer_is_windows && pi.username.is_empty() && pi.windows_sessions.sessions.is_empty()
-            {
-                self.on_error("No active console user logged on, please connect and logon first.");
+            if waits_for_logon(&pi) {
+                // After a restart, somebody is logged on soon. The transfers go on then, and nothing asks for a click.
+                self.connection_error("No active console user logged on, please connect and logon first.", true);
                 return;
             }
         } else if !self.is_port_forward() && !self.is_terminal() {
-            if pi.displays.is_empty() {
-                self.lc.write().unwrap().handle_peer_info(&pi);
-                self.update_privacy_mode();
-                let msg = if self.is_view_camera() {
-                    "No cameras"
-                } else {
-                    "No displays"
-                };
-                self.msgbox("error", "Error", msg, "");
-                return;
-            }
+            // Without a display the login has already ended.
+            let Some(current) = pi.displays.get(pi.current_display as usize) else { return };
             self.try_change_init_resolution(pi.current_display);
-            // R-S18: auto-typing a STORED os-password on connect is removed (the persisted
-            // os-password option is deleted). The manual input_os_password path is unaffected.
-            let current = &pi.displays[pi.current_display as usize];
             self.set_display(
                 current.x,
                 current.y,

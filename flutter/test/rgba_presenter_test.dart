@@ -6,6 +6,7 @@ import 'package:flutter_hbb/common.dart' show SessionID;
 import 'package:flutter_hbb/models/latest_frame_queue.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/session_event_queue.dart';
+import 'package:flutter_hbb/models/taken_rgba.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:uuid/uuid.dart';
 
@@ -79,14 +80,24 @@ class _Session implements FFI {
     sessionId: sessionId,
     clientOwnerId: clientOwnerId,
     sessionEvents: events,
-    takeLatest: (display, publication) =>
-        (display == 0 ? mailbox : secondMailbox).take(publication),
+    takeLatest: (display, publication) {
+      final bytes = (display == 0 ? mailbox : secondMailbox).take(publication);
+      if (bytes == null) return null;
+      taken += 1;
+      return TakenRgba(bytes, () {
+        released += 1;
+        // The memory belongs to somebody else from now on.
+        bytes.fillRange(0, bytes.length, 0xee);
+      });
+    },
     requestFrame: () async {
       requests += 1;
       onRequest?.call();
     },
   );
   final failures = <Object>[];
+  int taken = 0;
+  int released = 0;
   int publications = 0;
   int requests = 0;
   int announced = 0;
@@ -250,6 +261,7 @@ void _presenterTest(String name, Future<void> Function(_Session) body) {
         session.frames.retire(_owner);
         session.events.retire(_owner);
         await session.idle();
+        expect(session.released, session.taken);
         session.imageModel.clearImage();
         session.canvasModel.dispose();
         session.imageModel.dispose();

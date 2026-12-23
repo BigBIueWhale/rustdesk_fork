@@ -40,7 +40,11 @@ message VideoFrame {
 
 message VideoFrameReceipt {
   int32 display = 1;
+  // The picture that has arrived. Zero: only `taken` is new.
   uint64 generation = 2;
+  // The decoder of the display has taken this picture and all before it, or they were dropped. Zero: the viewer does
+  // not tell.
+  uint64 taken = 3;
 }
 
 message DisplayInfo {
@@ -63,6 +67,8 @@ message PortForward {
 message FileTransfer {
   string dir = 1;
   bool show_hidden = 2;
+  // On Windows, with the rights that the user has when he starts a program as administrator.
+  bool as_administrator = 3;
 }
 
 message ViewCamera {}
@@ -121,6 +127,7 @@ message ComputerWoken {
 
 message Terminal {
   string service_id = 1;  // Service ID for reconnecting to existing session
+  bool as_administrator = 2; // as in FileTransfer
 }
 
 message ChatMessage { string text = 1; }
@@ -130,6 +137,12 @@ message Features {
   bool terminal = 2;
   // Takes and sends the list of the files of a transfer in pieces, with `FileListPiece`.
   bool file_list_pieces = 3;
+  // The files or the terminal of this session have the administrator rights of the logged-on user.
+  bool is_administrator = 4;
+  // Why they do not, if the viewer has asked for that.
+  string no_administrator = 5;
+  // Answers for files that are announced before their turn, see `FileTransferAhead`.
+  bool files_ahead = 6;
 }
 
 message CodecAbility {
@@ -168,6 +181,15 @@ message PeerInfo {
   uint32 video_frame_receipt_version = 14;
   // As in LoginRequest.
   uint32 clipboard_parts_version = 15;
+  // Of the clip that is on the host, if this session may have it. The viewer asks for it with Wanted if it is
+  // newer than its own. Absent if nothing is there, or if the host has no such clip to give.
+  ClipAge clipboard_age = 16;
+}
+
+// How long ago a clip was copied, in milliseconds. The clocks of two computers differ.
+message ClipAge {
+  uint64 at_least = 1;
+  optional uint64 at_most = 2; // Absent if nobody knows.
 }
 
 // After the login: the cards by which the host can be woken when it sleeps, the best one first.
@@ -410,18 +432,24 @@ message ClipboardPart {
   // The parts make up the compressed format_data of a CliprdrServerFormatDataResponse instead of
   // MultiClipboards.
   bool file_list = 4;
+  // The parts make up a CliprdrFileContentsResponse. From clipboard_parts_version 2 on.
+  bool file_contents = 5;
 }
 
 // What two computers tell each other about a copy beside the copy itself.
 message ClipboardNews {
   enum Kind {
     Copied = 0;       // By the viewer: something was copied and is being read. A paste should wait for it.
-    Nothing = 1;      // By the viewer: what was copied has nothing to send.
+                      // By the host: its clip comes, because of Wanted or because files may be copied now.
+    Nothing = 1;      // What was copied, or Wanted, has nothing to send.
     PasteWaits = 2;   // By the host, again and again: a paste waits for the copy.
     PasteDropped = 3; // By the host: the copy did not come, so nothing was pasted.
-    Wanted = 4;       // By the viewer: its user leaves the picture. A phone looks at its clipboard only now.
+    Wanted = 4;       // By the viewer: the host should send its clip. A phone looks at its clipboard only now.
   }
   Kind kind = 1;
+  // With Copied: of what comes. Absent if it was copied just now. With Wanted: of the clip of the viewer.
+  // With Nothing: the host has a clip that it cannot send, and that is newer.
+  ClipAge age = 2;
 }
 
 enum FileType {
@@ -519,6 +547,7 @@ message FileAction {
     FileTransferSendConfirmRequest send_confirm = 9;
     FileRename rename = 10;
     ReadEmptyDirs read_empty_dirs = 11;
+    FileAheadAnswers ahead_answers = 12;
   }
 }
 
@@ -532,7 +561,62 @@ message FileResponse {
     FileTransferDone done = 4;
     FileTransferDigest digest = 5;
     ReadEmptyDirsResponse empty_dirs = 6;
+    FileTransferAhead ahead = 7;
+    FileTransferBundle bundle = 8;
+    FileTransferStart start = 9;
   }
+}
+
+// From the host, after a `FileTransferResume` for a file. A part can have its size without its content, for example after a
+// power failure. The side that is asked compares it, and if it is not the beginning of this file, both begin at 0. A viewer
+// that sends the file waits for this. One that receives it hears it only if the file begins again.
+message FileTransferStart {
+  int32 id = 1;
+  sint32 file_num = 2;
+  uint32 offset = 3;
+}
+
+// The sender of the files asks for some of them before their turn. The receiver looks and answers for all of them with one
+// `FileAheadAnswers`. The files still come in the order of their numbers. One that the receiver wants comes without a
+// `FileTransferDigest`, and one that it does not want is left out without a word.
+message FileTransferAhead {
+  int32 id = 1;
+  repeated AheadFile files = 2;
+  // Only for a host that receives, because the user decides at the viewer: what he has answered for all files that
+  // exist, and whether files that are the same can be left out, because an earlier attempt has brought them.
+  optional bool overwrite = 3;
+  bool resumes = 4;
+}
+
+message AheadFile {
+  sint32 file_num = 1;
+  uint64 size = 2;
+  uint64 last_modified = 3;
+}
+
+message FileAheadAnswers {
+  enum Answer {
+    // As if it had not been announced, with a `FileTransferDigest`.
+    AtItsTurn = 0;
+    Send = 1;
+    Skip = 2;
+  }
+  int32 id = 1;
+  // Both lists have the same length.
+  repeated sint32 files = 2;
+  repeated Answer answers = 3;
+  // All files before this one are saved, or nothing is to be saved for them. A later attempt can begin here.
+  int32 saved = 4;
+}
+
+// Several small files that the receiver wants, each of them whole.
+message FileTransferBundle {
+  int32 id = 1;
+  repeated sint32 files = 2;
+  repeated uint32 sizes = 3;
+  // Their contents one after the other, no more than a block has.
+  bytes data = 4;
+  bool compressed = 5;
 }
 
 message FileTransferDigest {
@@ -591,6 +675,8 @@ message FileTransferSendRequest {
   // attempt has had those before it. `file_num` is only its number then.
   bool for_windows = 7;
   string start_at = 8;
+  // The receiver answers for files that are announced before their turn.
+  bool ahead = 9;
 }
 
 message FileTransferSendConfirmRequest {
@@ -911,6 +997,8 @@ message MessageBox {
   // The link here can't be directly http url.
   // It must be the key of http url configed in peer side or "rustdesk://*" (jump in app).
   string link = 4;
+  // One more than the number of the display that the message is about, or zero. A viewer writes "No picture" on that display.
+  uint32 display = 5;
 }
 
 message BackNotification {
@@ -1003,6 +1091,10 @@ message Misc {
     MessageQuery message_query = 37;
     int32 follow_current_display = 38;
     NetworkCards network_cards = 39;
+    // The viewer has no picture of this display, or has lost one, and cannot go on without a key frame. Others may watch the
+    // same capture, so it begins anew only if it does not work. `refresh_video_display` is the wish of the user and always
+    // begins it anew. Only to a host with video_frame_receipt_version.
+    int32 needs_key_frame = 40;
   }
 }
 

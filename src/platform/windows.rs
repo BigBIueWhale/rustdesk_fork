@@ -41,7 +41,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use wallpaper;
 #[cfg(not(debug_assertions))]
 use winapi::um::libloaderapi::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_USER_DIRS};
 use winapi::{
@@ -155,6 +154,8 @@ mod ipc_listener;
 mod firewall;
 mod port_reservation;
 mod server_page;
+mod wallpaper;
+pub use self::wallpaper::WallPaperRemover;
 pub(crate) use ipc_listener::WindowsIpcListener;
 use server_page::ServerPage;
 pub(crate) use server_page::{
@@ -677,6 +678,17 @@ pub fn start_os_service() -> ResultType<()> {
 
 const SERVICE_TYPE: ServiceType = ServiceType::OWN_PROCESS;
 
+/// Whose rights a process gets that the server starts in its session. windows.cc has the same numbers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum SessionRights {
+    System = 0,
+    /// Those that the programs of the logged-on user have.
+    User = 1,
+    /// Those that a program of his has after he has allowed it in the question of Windows.
+    Administrator = 2,
+}
+
 extern "C" {
     fn get_current_session(rdp: BOOL) -> DWORD;
     fn LaunchProcessWin(
@@ -684,7 +696,7 @@ extern "C" {
         cmd: *const u16,
         current_directory: *const u16,
         session_id: DWORD,
-        as_user: BOOL,
+        rights: SessionRights,
         show: BOOL,
         extra_env: *const u16,
         job: HANDLE,
@@ -703,7 +715,7 @@ extern "C" {
     fn GetSessionUserTokenWin(
         lphUserToken: LPHANDLE,
         dwSessionId: DWORD,
-        as_user: BOOL,
+        rights: SessionRights,
         token_pid: &mut DWORD,
     ) -> BOOL;
     fn selectInputDesktop() -> BOOL;
@@ -2491,7 +2503,7 @@ fn launch_windows_service_server(
         &exe,
         &["--server", crate::common::SERVICE_OWNED_SERVER_ARG],
         session_id,
-        FALSE,
+        SessionRights::System,
         FALSE,
         [
             (
@@ -3658,7 +3670,7 @@ fn launch_process_in_session_with_env<I, K, V>(
     exe: &Path,
     arg: &[&str],
     session_id: DWORD,
-    as_user: BOOL,
+    rights: SessionRights,
     show: BOOL,
     envs: I,
     job: HANDLE,
@@ -3693,7 +3705,7 @@ where
             command_line.as_ptr(),
             current_directory.as_ptr(),
             session_id,
-            as_user,
+            rights,
             show,
             extra_env,
             job,
@@ -3752,7 +3764,27 @@ where
     })
 }
 
-pub(crate) fn run_tray_user_helper() -> ResultType<Option<std::process::Child>> {
+/// Starts the tray icon of the user in this session, unless there is one. It ends together with the server, but not if
+/// Windows started it when the user logged on.
+pub(crate) fn start_missing_tray() {
+    let session = get_current_process_session_id();
+    let program = std::env::current_exe().unwrap_or_default().to_string_lossy().to_lowercase();
+    let mut system = hbb_common::sysinfo::System::new();
+    system.refresh_processes();
+    let has_icon = system.processes().values().any(|process| {
+        process.cmd().get(1).is_some_and(|argument| argument == "--tray")
+            && process.exe().to_string_lossy().to_lowercase() == program
+            && get_session_id_of_process(process.pid().as_u32()) == session
+    });
+    if is_prelogin() || has_icon {
+        return;
+    }
+    if let Err(err) = run_tray_user_helper() {
+        log::error!("Failed to start the tray icon: {err}");
+    }
+}
+
+fn run_tray_user_helper() -> ResultType<Option<std::process::Child>> {
     let arg = vec!["--tray"];
     if is_root() {
         return run_current_exe_in_current_session_with_env(
@@ -3814,7 +3846,7 @@ pub(crate) fn launch_whiteboard_user_helper(postfix: &str) -> ResultType<Windows
     let launched = if is_root() {
         let session_id = get_current_process_session_id()
             .ok_or_else(|| anyhow!("whiteboard launch has no current session"))?;
-        launch_process_in_session_with_env(&exe, &["--whiteboard"], session_id, TRUE, FALSE,
+        launch_process_in_session_with_env(&exe, &["--whiteboard"], session_id, SessionRights::User, FALSE,
             environment.iter().map(|(key, value)| (key, value)), job.raw(), NULL)?
     } else {
         launch_current_process_with_env_and_job(&exe, &["--whiteboard"],
@@ -3838,7 +3870,12 @@ pub(crate) fn launch_whiteboard_user_helper(postfix: &str) -> ResultType<Windows
     Ok(owned)
 }
 
-pub(crate) fn run_connection_manager_user_helper() -> ResultType<WindowsConnectionManagerProcess> {
+/// Starts a connection manager, or the process that works with files with administrator rights. That one speaks
+/// like a manager, but it is another process, because the programs of the user can reach into the manager.
+pub(crate) fn run_connection_manager_user_helper(
+    role: &str,
+    rights: SessionRights,
+) -> ResultType<WindowsConnectionManagerProcess> {
     let parent = ipc::current_windows_process_identity_key().map_err(|err| {
         anyhow!("Failed to identify the Windows connection-manager owner: {err:#}")
     })?;
@@ -3870,9 +3907,9 @@ pub(crate) fn run_connection_manager_user_helper() -> ResultType<WindowsConnecti
         })?;
         let launch_result = launch_process_in_session_with_env(
             &exe,
-            &["--cm"],
+            &[role],
             session_id,
-            TRUE,
+            rights,
             FALSE,
             envs.iter().map(|(key, value)| (key, value)),
             job.raw(),
@@ -3898,13 +3935,15 @@ pub(crate) fn run_connection_manager_user_helper() -> ResultType<WindowsConnecti
             );
         }
         launched
+    } else if rights != SessionRights::User {
+        bail!("only the service of RustDesk can start a process with other rights");
     } else {
         let exe = std::env::current_exe().map_err(|err| {
             anyhow!("Failed to resolve the same-user connection-manager executable: {err}")
         })?;
         let launched = launch_current_process_with_env_and_job(
             &exe,
-            &["--cm"],
+            &[role],
             envs.iter().map(|(key, value)| (key, value)),
             job.raw(),
         )?;
@@ -3971,7 +4010,7 @@ where
     };
     let exe = std::env::current_exe()?;
     let launched =
-        launch_process_in_session_with_env(&exe, &arg, session_id, TRUE, FALSE, envs, NULL, NULL)?;
+        launch_process_in_session_with_env(&exe, &arg, session_id, SessionRights::User, FALSE, envs, NULL, NULL)?;
     if launched.process.is_null() {
         if launched.token_pid == 0 {
             bail!(
@@ -4836,7 +4875,7 @@ pub fn quit_gui() {
     // unsafe { PostQuitMessage(0) }; // some how not work
 }
 
-pub fn get_user_token(session_id: u32, as_user: bool) -> HANDLE {
+pub fn get_session_token(session_id: u32, rights: SessionRights) -> HANDLE {
     let mut token = NULL as HANDLE;
     unsafe {
         let mut _token_pid = 0;
@@ -4844,7 +4883,7 @@ pub fn get_user_token(session_id: u32, as_user: bool) -> HANDLE {
             == GetSessionUserTokenWin(
                 &mut token as _,
                 session_id,
-                if as_user { TRUE } else { FALSE },
+                rights,
                 &mut _token_pid,
             )
         {
@@ -4853,6 +4892,27 @@ pub fn get_user_token(session_id: u32, as_user: bool) -> HANDLE {
             token
         }
     }
+}
+
+/// Whether the user who is logged on in this session has administrator rights that a viewer can use, or else what
+/// the viewer has to know.
+pub fn check_administrator_rights(session_id: u32) -> Result<(), String> {
+    let token = get_session_token(session_id, SessionRights::Administrator);
+    if !token.is_null() {
+        unsafe { CloseHandle(token) };
+        return Ok(());
+    }
+    let err = io::Error::last_os_error();
+    Err(match err.raw_os_error().unwrap_or_default() as DWORD {
+        ERROR_ELEVATION_REQUIRED => "The user who is logged on there has none.".to_owned(),
+        ERROR_NOT_SUPPORTED => {
+            "Windows gives them only to another account there (\"Administrator protection\").".to_owned()
+        }
+        ERROR_INVALID_OWNER => {
+            "Another program there has made the drives that they would use. A new logon helps.".to_owned()
+        }
+        _ => format!("Windows does not give them there: {err}"),
+    })
 }
 
 // R-X9 (slices 2-4): `run_uac` (ShellExecuteW "runas" self-relaunch), `elevate`,
@@ -5429,75 +5489,6 @@ pub fn alloc_console() {
 }
 
 // R-X4: get_license (the custom_server license from exe-name / registry) removed.
-
-pub struct WallPaperRemover {
-    old_path: String,
-}
-
-impl WallPaperRemover {
-    pub fn new() -> ResultType<Self> {
-        let start = std::time::Instant::now();
-        if !Self::need_remove() {
-            bail!("already solid color");
-        }
-        let old_path = match Self::get_recent_wallpaper() {
-            Ok(old_path) => old_path,
-            Err(e) => {
-                log::info!("Failed to get recent wallpaper: {:?}, use fallback", e);
-                wallpaper::get().map_err(|e| anyhow!(e.to_string()))?
-            }
-        };
-        Self::set_wallpaper(None)?;
-        log::info!(
-            "created wallpaper remover,  old_path: {:?},  elapsed: {:?}",
-            old_path,
-            start.elapsed(),
-        );
-        Ok(Self { old_path })
-    }
-
-    pub fn support() -> bool {
-        wallpaper::get().is_ok() || !Self::get_recent_wallpaper().unwrap_or_default().is_empty()
-    }
-
-    fn get_recent_wallpaper() -> ResultType<String> {
-        // SystemParametersInfoW may return %appdata%\Microsoft\Windows\Themes\TranscodedWallpaper, not real path and may not real cache
-        // https://www.makeuseof.com/find-desktop-wallpapers-file-location-windows-11/
-        // https://superuser.com/questions/1218413/write-to-current-users-registry-through-a-different-admin-account
-        let (hkcu, sid) = if is_root() {
-            let sid = get_current_process_session_id().ok_or(anyhow!("failed to get sid"))?;
-            (RegKey::predef(HKEY_USERS), format!("{}\\", sid))
-        } else {
-            (RegKey::predef(HKEY_CURRENT_USER), "".to_string())
-        };
-        let explorer_key = hkcu.open_subkey_with_flags(
-            &format!(
-                "{}Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Wallpapers",
-                sid
-            ),
-            KEY_READ,
-        )?;
-        Ok(explorer_key.get_value("BackgroundHistoryPath0")?)
-    }
-
-    fn need_remove() -> bool {
-        if let Ok(wallpaper) = wallpaper::get() {
-            return !wallpaper.is_empty();
-        }
-        false
-    }
-
-    fn set_wallpaper(path: Option<String>) -> ResultType<()> {
-        wallpaper::set_from_path(&path.unwrap_or_default()).map_err(|e| anyhow!(e.to_string()))
-    }
-}
-
-impl Drop for WallPaperRemover {
-    fn drop(&mut self) {
-        // If the old background is a slideshow, it will be converted into an image. AnyDesk does the same.
-        allow_err!(Self::set_wallpaper(Some(self.old_path.clone())));
-    }
-}
 
 #[inline]
 pub fn is_self_service_running() -> bool {

@@ -74,6 +74,7 @@ use winapi::{
 #[allow(dead_code)]
 #[path = "../../libs/privacy_cover/src/contract.rs"]
 pub(super) mod contract;
+const _: () = assert!(contract::INPUT_OF_VIEWER as usize == enigo::ENIGO_INPUT_EXTRA_VALUE);
 
 const READY_DEADLINE: Duration = Duration::from_millis(4_000);
 const READY_POLL_MS: DWORD = 20;

@@ -49,6 +49,8 @@ const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 const SMALL: usize = if MOBILE { 64 * 1024 } else { 256 * 1024 };
 const LARGE: usize = if MOBILE { 2 << 20 } else { LARGE_ON_A_COMPUTER };
 const LARGE_ON_A_COMPUTER: usize = 8 << 20;
+/// A peer that waits for confirmations sends no more than this without one, apart from what cannot wait.
+pub const MOST_UNCONFIRMED: usize = LARGE_ON_A_COMPUTER;
 const SHARED: usize = if MOBILE { 8 << 20 } else { 56 << 20 };
 /// What cannot wait, such as a key or an answer, may exceed `LARGE` by this: some small messages, and one
 /// that is as long as any can be, such as the list of a large folder. A session that needs more is
@@ -98,22 +100,30 @@ pub struct Signals(Arc<State>);
 struct State {
     has_room: AtomicBool,
     room: Notify,
+    /// How many bytes the peer has not confirmed, without what is fleeting.
+    unconfirmed: AtomicUsize,
+    confirmed: Notify,
     is_delivered: AtomicBool,
     delivered: Notify,
     moved: Notify,
 }
 
-impl Signals {
-    fn new() -> Self {
+/// Of a session that does not move: there is always room.
+impl Default for Signals {
+    fn default() -> Self {
         Self(Arc::new(State {
             has_room: AtomicBool::new(true),
             room: Notify::new(),
+            unconfirmed: AtomicUsize::new(0),
+            confirmed: Notify::new(),
             is_delivered: AtomicBool::new(true),
             delivered: Notify::new(),
             moved: Notify::new(),
         }))
     }
+}
 
+impl Signals {
     /// Returns when the stream can keep more. Files and tunnels read their source only then.
     pub async fn room(&self) {
         loop {
@@ -122,6 +132,29 @@ impl Signals {
                 return;
             }
             changed.await;
+        }
+    }
+
+    /// How much the peer has not confirmed yet, without what is worth nothing later, such as pictures. In a session that
+    /// does not move nobody knows it, and it is zero.
+    pub fn unconfirmed(&self) -> usize {
+        self.0.unconfirmed.load(Ordering::Acquire)
+    }
+
+    /// Returns when no more than this is unconfirmed.
+    pub async fn confirmed_up_to(&self, bytes: usize) {
+        loop {
+            let changed = self.0.confirmed.notified();
+            if self.unconfirmed() <= bytes {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    fn set_unconfirmed(&self, bytes: usize) {
+        if self.0.unconfirmed.swap(bytes, Ordering::AcqRel) > bytes {
+            self.0.confirmed.notify_waiters();
         }
     }
 
@@ -236,6 +269,8 @@ pub(super) struct Moving {
     has_begun: bool,
     unreported: usize,
     report_at: Option<Instant>,
+    /// See `withhold_reports`.
+    withholds: bool,
     sent_at: Instant,
     share: Share,
     signals: Signals,
@@ -296,7 +331,9 @@ pub(super) fn worth_of(message: &impl Message) -> Worth {
             | Union::PointerDeviceEvent(_),
         ) => Worth::Fleeting,
         Some(Union::Misc(misc)) => match misc.union {
-            Some(misc::Union::RefreshVideo(_) | misc::Union::RefreshVideoDisplay(_)) => Worth::Fleeting,
+            Some(
+                misc::Union::RefreshVideo(_) | misc::Union::RefreshVideoDisplay(_) | misc::Union::NeedsKeyFrame(_),
+            ) => Worth::Fleeting,
             _ => Worth::Kept,
         },
         _ => Worth::Kept,
@@ -460,9 +497,10 @@ impl FramedStream {
             has_begun: role == Role::Viewer,
             unreported: 0,
             report_at: None,
+            withholds: false,
             sent_at: Instant::now(),
             share: Share::default(),
-            signals: Signals::new(),
+            signals: Signals::default(),
             lost_at: None,
             reads: 0,
         }));
@@ -497,6 +535,7 @@ impl FramedStream {
             remote_addr: None,
             reset: Reset::default(),
             moving: None,
+            sent_bytes: 0,
         };
         std::mem::replace(self, gone)
     }
@@ -505,7 +544,7 @@ impl FramedStream {
     pub fn signals(&self) -> Signals {
         match &self.moving {
             Some(moving) => moving.signals.clone(),
-            None => Signals::new(),
+            None => Signals::default(),
         }
     }
 
@@ -682,9 +721,22 @@ impl FramedStream {
         };
         moving.report_at = None;
         moving.unreported = 0;
-        if let Some(report) = moving.half.report() {
+        let report = if moving.withholds { moving.half.repeat_report() } else { moving.half.report() };
+        if let Some(report) = report {
             self.transmit(report, None);
         }
+    }
+
+    /// While the program has more than it can work on, the peer does not learn what has arrived. So it sends only what may
+    /// exceed its limit, such as a cancellation or an answer, and no files. The program still takes all of it.
+    pub fn withhold_reports(&mut self, withholds: bool) {
+        let Some(moving) = &mut self.moving else {
+            return;
+        };
+        if moving.withholds && !withholds && moving.half.has_news() {
+            moving.report_at = Some(Instant::now());
+        }
+        moving.withholds = withholds;
     }
 
     /// The next message for the program.
@@ -697,7 +749,7 @@ impl FramedStream {
                 let has_number = matches!(frame, Frame::Message(_));
                 let link = moving.half.link();
                 let message = link.map_or(Ok(None), |link| moving.half.receive(link, frame));
-                if has_number {
+                if has_number && !moving.withholds {
                     moving.unreported += length;
                     let soon = Instant::now() + REPORT_DELAY;
                     moving.report_at.get_or_insert(soon);
@@ -940,6 +992,7 @@ impl Moving {
         self.share.set(self.half.kept_bytes());
         self.signals.set_room(self.share.has_room());
         self.signals.set_delivered(self.half.kept_bytes() == 0);
+        self.signals.set_unconfirmed(self.half.kept_bytes());
     }
 }
 

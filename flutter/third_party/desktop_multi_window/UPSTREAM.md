@@ -81,6 +81,10 @@ type. Original exception text and `PlatformException` fields cannot reach the
 method reply, since they may contain a credential-bearing JSON source. Successful
 payloads, sender IDs, replies, and explicit handler removal retain their protocol.
 
+On Linux every method call of the plugin waits for its turn in the main loop, and
+`Focus` uses the function stored under `rustdesk-raise`, for the reasons that
+`../window_manager/UPSTREAM.md` gives.
+
 The original Apache-2.0 license is retained in `LICENSE`. Do not refresh this
 directory from upstream without reviewing and recording the exact new commit,
 reapplying or retiring the local lifetime correction, regenerating the Flutter

@@ -63,8 +63,11 @@ mod connection;
 pub mod display_service;
 // R-X9 (slices 2-4): `pub mod portable_service;` is excised — the portable SYSTEM run-mode
 // is removed; the installed LocalSystem service is the sole controlled entry.
+mod frame_pacer;
 mod service;
 mod video_qos;
+mod capture_health;
+mod capture_memory;
 pub mod video_service;
 pub mod incoming_recording;
 
@@ -1255,6 +1258,8 @@ pub async fn start_server() {
         }
         #[cfg(windows)]
         hbb_common::platform::windows::start_cpu_performance_monitor();
+        #[cfg(windows)]
+        crate::platform::WallPaperRemover::recover();
     });
     // The password of a service belongs to the service, which looks after it.
     if !crate::common::is_service_owned_server_process() {
@@ -1275,6 +1280,10 @@ pub async fn start_server() {
     {
         log::error!("Nobody looks for a resolution that a viewer has left behind: {err}");
     }
+    #[cfg(target_os = "linux")]
+    if let Some(pause) = crate::platform::linux::crashes::pause_without_desktop() {
+        tokio::spawn(crate::platform::linux::crashes::end_when_idle(pause));
+    }
     // Until the root service has released the credential, this process has none. An ended lease
     // also keeps the user's own stored credential from standing in for it (R-S11b).
     #[cfg(target_os = "macos")]
@@ -1287,6 +1296,7 @@ pub async fn start_server() {
         log::error!("Controlled-server startup invariants failed closed: {err}");
         std::process::exit(1);
     }
+    crate::clipboard::clipboard_listener::watch();
     // Signal registration is part of controlled-server admission. Install it before the main
     // IPC, Windows service-control IPC, or public direct listener can accept work.
     let shutdown_signals =

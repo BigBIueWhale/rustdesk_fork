@@ -6,6 +6,8 @@ use crate::clipboard::{ClipboardSide, ClipboardWriteOwner};
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 use crate::clipboard_file::*;
 use crate::clipboard::{gate::Gate, wire};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use crate::clipboard::age;
 use crate::input::{MOUSE_TYPE_MASK, MOUSE_TYPE_TRACKPAD, MOUSE_TYPE_WHEEL};
 #[cfg(target_os = "linux")]
 use crate::platform::{linux::own_child::OwnChild, linux_desktop_manager};
@@ -31,14 +33,21 @@ use crate::flutter::connection_manager::run_channel;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use hbb_common::anyhow::anyhow;
 use hbb_common::tokio::sync::oneshot;
+use super::frame_pacer::Opening;
 mod latency_probe;
 use latency_probe::LatencyProbe;
 mod old_viewer;
 mod wake;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod administrator_files;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use administrator_files::AdministratorFiles;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod cm_backlog;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use cm_backlog::CmBacklog;
+mod cm_outbox;
+use cm_outbox::CmOutbox;
 #[cfg(any(windows, test))]
 mod after_picture;
 #[cfg(windows)]
@@ -79,12 +88,16 @@ mod tunnel_tests;
 mod wake_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod voice_call_tests;
+#[cfg(all(test, target_os = "linux", feature = "unix-file-copy-paste"))]
+mod first_clip_tests;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod last_remote;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod resolution_work;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use resolution_work::ResolutionWork;
+mod video_delivery;
+use video_delivery::VideoDelivery;
 mod video_peer;
 use video_peer::VideoPeer;
 use hbb_common::{
@@ -123,7 +136,7 @@ use std::{
     num::NonZeroI64,
     path::PathBuf,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU32, AtomicU64, Ordering},
         Condvar, Mutex as StdMutex, OnceLock,
     },
 };
@@ -141,6 +154,7 @@ const MAX_CM_FILE_ERROR_BYTES: usize = 4096;
 const MAX_PENDING_CM_FILE_REQUESTS: usize = 32;
 const CM_COMMAND_QUEUE_CAPACITY: usize = 2;
 const CM_COMMAND_QUEUE_SEND_TIMEOUT: Duration = Duration::from_secs(5);
+const CM_QUEUE_CLOSED: &str = "connection-manager command queue is closed";
 const CM_IPC_COMMAND_SEND_TIMEOUT_MS: u64 = 5_000;
 const CM_OWNER_TERMINAL_DRAIN_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_PENDING_CONTROLLED_FILE_WRITES: usize = 256;
@@ -204,6 +218,8 @@ struct CmReadAuthority {
     // How many files the lists have had so far, and whether another list follows.
     file_count: Option<usize>,
     list_goes_on: bool,
+    /// Files are announced before their turn. Then some can be left out without a word.
+    ahead: bool,
 }
 
 impl CmReadAuthority {
@@ -214,7 +230,8 @@ impl CmReadAuthority {
             (CmReadPhase::Initializing, None) => true,
             // All files before it are done with.
             (CmReadPhase::Reading { file_num }, Some(count)) => self.list_goes_on && first == Some(count)
-                && usize::try_from(*file_num).map_or(false, |file_num| file_num == count || file_num + 1 == count),
+                && usize::try_from(*file_num).map_or(false, |file_num| file_num == count || file_num + 1 == count
+                    || self.ahead && file_num < count),
             _ => false,
         };
         let Some(count) = first.and_then(|first| first.checked_add(list.entries.len())) else { return false };
@@ -503,6 +520,16 @@ fn controlled_file_response_context(message: &Message) -> Option<ControlledFileW
         Some(file_response::Union::EmptyDirs(_)) => {
             ControlledFileWriteContext::response(None, -1, "empty-directory response")
         }
+        Some(file_response::Union::Ahead(value)) => {
+            let first = value.files.first().map_or(-1, |file| file.file_num);
+            ControlledFileWriteContext::response(Some(value.id), first, "file announcement")
+        }
+        Some(file_response::Union::Start(value)) =>
+            ControlledFileWriteContext::response(Some(value.id), value.file_num, "file start response"),
+        Some(file_response::Union::Bundle(value)) => {
+            let first = value.files.first().copied().unwrap_or(-1);
+            ControlledFileWriteContext::response(Some(value.id), first, "file bundle response")
+        }
         Some(_) => ControlledFileWriteContext::response(None, -1, "unknown file response"),
         None => ControlledFileWriteContext::response(None, -1, "empty file response"),
     })
@@ -745,30 +772,57 @@ trait CmOwnedProcess: Send {
 }
 
 /// A connection manager that has not answered for so long is ended when a session needs one. A slow computer
-/// may need the time to start it.
+/// may need the time to start it, so the next one gets twice as long.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-const CM_SILENCE_LIMIT: Duration = Duration::from_secs(45);
+fn cm_patience(replacements: &AtomicU32) -> Duration {
+    Duration::from_secs(45) * 2u32.pow(replacements.load(Ordering::Relaxed).min(4))
+}
+
+/// How many managers were ended because they did not answer.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+static CM_REPLACEMENTS: AtomicU32 = AtomicU32::new(0);
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 struct CmProcessGeneration<P: CmOwnedProcess> {
     role: &'static str,
     identity: P::Identity,
     process: StdMutex<P>,
-    /// Since when nobody has reached it.
+    /// Since when it has answered nobody.
     silent_since: StdMutex<Option<Instant>>,
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl<P: CmOwnedProcess> CmProcessGeneration<P> {
-    fn note_answer(&self, answered: bool) {
-        let mut silent_since = self.silent_since.lock().unwrap();
-        *silent_since = (!answered).then(|| silent_since.unwrap_or_else(Instant::now));
+    fn note_answer(&self) {
+        *self.silent_since.lock().unwrap() = None;
     }
 
-    fn is_hung(&self) -> bool {
-        let silent_since = *self.silent_since.lock().unwrap();
-        silent_since.map_or(false, |since| since.elapsed() >= CM_SILENCE_LIMIT)
+    fn note_silence(&self, since: Instant) {
+        self.silent_since.lock().unwrap().get_or_insert(since);
     }
+}
+
+/// Ends the manager if it has been silent for too long.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn end_hung_cm_process<P: CmOwnedProcess>(
+    state: &StdMutex<Option<Arc<CmProcessGeneration<P>>>>,
+    replacements: &AtomicU32,
+) -> ResultType<()> {
+    let mut state = state
+        .lock()
+        .map_err(|_| anyhow!("connection-manager process state lock poisoned"))?;
+    let Some(generation) = state.as_ref() else {
+        return Ok(());
+    };
+    let silent_since = *generation.silent_since.lock().unwrap();
+    if silent_since.map_or(true, |since| since.elapsed() < cm_patience(replacements)) {
+        return Ok(());
+    }
+    log::error!("The connection manager {:?} does not answer and is ended", generation.identity);
+    generation.process.lock().unwrap().end()?;
+    replacements.fetch_add(1, Ordering::Relaxed);
+    state.take();
+    Ok(())
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -823,15 +877,7 @@ where
             false
         };
         if !exited {
-            if !generation.is_hung() {
-                return Ok(generation.clone());
-            }
-            log::error!("The connection manager {:?} does not answer and is ended", generation.identity);
-            let mut process = generation
-                .process
-                .lock()
-                .map_err(|_| anyhow!("connection-manager child lock poisoned"))?;
-            process.end()?;
+            return Ok(generation.clone());
         }
         state.take();
     }
@@ -949,15 +995,15 @@ lazy_static::lazy_static! {
         StdMutex::new(None);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn owned_cm_process(
-    role: &str,
+    _role: &str,
 ) -> &'static StdMutex<Option<Arc<CmProcessGeneration<PlatformCmProcess>>>> {
-    if role == "--cm-no-ui" {
-        &OWNED_CM_PROCESS_WITHOUT_UI
-    } else {
-        &OWNED_CM_PROCESS
+    #[cfg(target_os = "linux")]
+    if _role == "--cm-no-ui" {
+        return &OWNED_CM_PROCESS_WITHOUT_UI;
     }
+    &OWNED_CM_PROCESS
 }
 
 #[cfg(target_os = "linux")]
@@ -1279,6 +1325,7 @@ fn cm_read_progress_authorized(authority: &CmReadAuthority, file_num: i32) -> bo
             file_num: current_file_num,
         } if file_num == current_file_num
             || current_file_num.checked_add(1) == Some(file_num)
+            || authority.ahead && current_file_num < file_num
     )
 }
 
@@ -1292,7 +1339,8 @@ fn cm_read_terminal_authorized(authority: &CmReadAuthority, file_num: i32, done:
         } if done => !authority.list_goes_on && authority.file_count == usize::try_from(file_num).ok(),
         CmReadPhase::Reading {
             file_num: current_file_num,
-        } => file_num == current_file_num || current_file_num.checked_add(1) == Some(file_num),
+        } => file_num == current_file_num || current_file_num.checked_add(1) == Some(file_num)
+            || authority.ahead && current_file_num < file_num,
         CmReadPhase::AwaitingPeerConfirm {
             file_num: expected_file_num,
         } => !done && expected_file_num == file_num,
@@ -1975,102 +2023,6 @@ impl VideoEgressFrame {
     }
 }
 
-struct PendingVideoDelivery {
-    writer_receipt: Option<hbb_common::tcp::WriterReceipt>,
-    identity: VideoFrameIdentity,
-    queued_at: Instant,
-    writer_complete: bool,
-    peer_received: bool,
-}
-
-impl PendingVideoDelivery {
-    fn new(writer_receipt: hbb_common::tcp::WriterReceipt, frame: &VideoEgressFrame) -> Self {
-        Self {
-            writer_receipt: Some(writer_receipt),
-            identity: frame.identity,
-            queued_at: frame.queued_at,
-            writer_complete: false,
-            peer_received: false,
-        }
-    }
-
-    fn writer_pending(&self) -> bool {
-        self.writer_receipt.is_some()
-    }
-
-    fn mark_writer_complete(&mut self) {
-        self.writer_receipt = None;
-        self.writer_complete = true;
-    }
-
-    fn observe_peer_receipt(
-        &mut self,
-        authenticated_source: Option<VideoSource>,
-        receipt: &VideoFrameReceipt,
-    ) -> bool {
-        if self.peer_received
-            || authenticated_source != Some(self.identity.source)
-            || usize::try_from(receipt.display).ok() != Some(self.identity.display)
-            || receipt.generation == 0
-            || receipt.generation != self.identity.generation
-        {
-            return false;
-        }
-        self.peer_received = true;
-        true
-    }
-
-    fn is_complete(&self) -> bool {
-        self.writer_complete && self.peer_received
-    }
-
-    fn trace(&self, connection_id: i32, event: &str) {
-        if video_service::presentation_trace_enabled() {
-            log::info!(
-                "RUSTDESK_PRESENTATION_TRACE stage=server-video-delivery connection={connection_id} event={event} source={:?} display={} wire_generation={} writer_complete={} peer_received={}",
-                self.identity.source,
-                self.identity.display,
-                self.identity.generation,
-                self.writer_complete,
-                self.peer_received,
-            );
-        }
-    }
-}
-
-async fn wait_for_video_write(
-    pending: &mut Option<PendingVideoDelivery>,
-) -> Result<std::io::Result<()>, oneshot::error::RecvError> {
-    if let Some(receipt) = pending
-        .as_mut()
-        .and_then(|pending| pending.writer_receipt.as_mut())
-    {
-        receipt.await
-    } else {
-        std::future::pending().await
-    }
-}
-
-fn complete_video_delivery(pending: &mut Option<PendingVideoDelivery>, connection_id: i32) {
-    if !pending
-        .as_ref()
-        .map_or(false, PendingVideoDelivery::is_complete)
-    {
-        return;
-    }
-    let Some(pending) = pending.take() else {
-        return;
-    };
-    pending.trace(connection_id, "complete");
-    video_service::notify_video_frame_fetched(
-        pending.identity.source,
-        pending.identity.display,
-        pending.identity.generation,
-        connection_id,
-        Some(pending.queued_at.into()),
-    );
-}
-
 pub(crate) enum VideoEgressItem {
     SwitchDisplay((Instant, Arc<Message>)),
     Frame(VideoEgressFrame),
@@ -2119,12 +2071,23 @@ struct VideoEgressState {
 }
 
 impl VideoEgressState {
-    /// Leaves out every frame whose capture has ended and adds it to `ended`.
-    fn take_next(&mut self, ended: &mut Vec<VideoFrameIdentity>) -> Option<VideoEgressItem> {
+    /// Takes nothing of a display that may not send now. Leaves out every frame whose capture has ended and adds it to
+    /// `ended`.
+    fn take_of(
+        &mut self,
+        may_send: impl Fn(usize) -> bool,
+        ended: &mut Vec<VideoFrameIdentity>,
+    ) -> Option<VideoEgressItem> {
         if let Some(switch) = self.switch_display.take() {
             return Some(VideoEgressItem::SwitchDisplay(switch));
         }
-        while let Some(display) = self.ready_displays.pop_front() {
+        let mut turn = 0;
+        while let Some(&display) = self.ready_displays.get(turn) {
+            if !may_send(display) {
+                turn += 1;
+                continue;
+            }
+            self.ready_displays.remove(turn);
             let Some(slot) = self.displays.get_mut(&display) else {
                 continue;
             };
@@ -2354,11 +2317,16 @@ impl VideoEgressReceiver {
         self
     }
 
-    fn take_next(&mut self) -> Option<VideoEgressItem> {
+    fn take_of(&mut self, may_send: impl Fn(usize) -> bool) -> Option<VideoEgressItem> {
         let mut ended = Vec::new();
-        let item = lock_video_egress_state(&self.state).take_next(&mut ended);
+        let item = lock_video_egress_state(&self.state).take_of(may_send, &mut ended);
+        self.retire(ended);
+        item
+    }
+
+    fn retire(&self, frames: Vec<VideoFrameIdentity>) {
         if let Some(connection_id) = self.connection_id {
-            for frame in ended {
+            for frame in frames {
                 video_service::retire_video_frame_round(
                     frame.source,
                     frame.display,
@@ -2367,16 +2335,49 @@ impl VideoEgressReceiver {
                 );
             }
         }
-        item
     }
 
-    pub(crate) async fn recv(&mut self) -> Option<VideoEgressItem> {
-        loop {
-            if let Some(item) = self.take_next() {
-                return Some(item);
-            }
-            self.wake.recv().await?;
+    /// When the first thing in here may go, if `opening` tells it for each display.
+    fn opens(&self, now: Instant, opening: impl Fn(usize) -> Opening) -> Option<Instant> {
+        let state = lock_video_egress_state(&self.state);
+        if state.switch_display.is_some() {
+            return Some(now);
         }
+        let displays = state.ready_displays.iter();
+        displays
+            .filter_map(|display| match opening(*display) {
+                Opening::Now => Some(now),
+                Opening::At(time) => Some(time),
+                Opening::Later => None,
+            })
+            .min()
+    }
+
+    /// The viewer has lost pictures, so what waits here may depend on them.
+    fn forget(&mut self) {
+        let mut waiting = Vec::new();
+        {
+            let mut state = lock_video_egress_state(&self.state);
+            for slot in state.displays.values_mut() {
+                if let Some(PendingVideoEgress::Frame(frame)) = slot.pending.take() {
+                    waiting.push(frame.identity());
+                }
+                slot.awaiting_independent = true;
+                slot.ready = false;
+            }
+            state.ready_displays.clear();
+        }
+        self.retire(waiting);
+    }
+
+    /// Returns when something has come in, or `false` if nothing can come any more.
+    async fn has_changed(&mut self) -> bool {
+        self.wake.recv().await.is_some()
+    }
+
+    #[cfg(test)]
+    fn take_next(&mut self) -> Option<VideoEgressItem> {
+        self.take_of(|_| true)
     }
 
     #[cfg(test)]
@@ -2458,6 +2459,14 @@ fn validate_mouse_input(event: &MouseEvent) -> ResultType<usize> {
         }
     }
     validate_input_size(protobuf_input_size(event)?)
+}
+
+/// A whole text has no release. Viewers up to hardened.6 do not say that it goes down, and nothing would be typed.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn a_text_goes_down(event: &mut KeyEvent) {
+    if matches!(event.union, Some(key_event::Union::Seq(_))) && event.mode == KeyboardMode::Legacy.into() {
+        event.down = true;
+    }
 }
 
 fn validate_key_input(event: &KeyEvent) -> ResultType<usize> {
@@ -3661,8 +3670,14 @@ mod desktop_input_queue_tests {
         assert!(validate_key_input(&key).is_err());
         assert!(validate_pointer_input(&pointer).is_err());
 
+        // A viewer of hardened.6 sends a text like this. The release of a key stays one.
         let mut sequence = KeyEvent::new();
         sequence.set_seq("x".repeat(INPUT_KEY_SEQUENCE_MAX_BYTES));
+        a_text_goes_down(&mut sequence);
+        let mut release = KeyEvent::new();
+        release.set_chr('x'.into());
+        a_text_goes_down(&mut release);
+        assert!(sequence.down && !release.down);
         assert!(validate_key_input(&sequence).is_ok());
         sequence.set_seq("x".repeat(INPUT_KEY_SEQUENCE_MAX_BYTES + 1));
         assert!(validate_key_input(&sequence).is_err());
@@ -4842,6 +4857,13 @@ struct ControlledAudioThread {
     decoder: OwnedMediaThread,
 }
 
+/// What a viewer was told about a display without a picture.
+struct ToldMissing {
+    text: String,
+    /// When a picture may be asked for once more, after the capture has begun to work again.
+    next_picture: Option<Instant>,
+}
+
 pub struct Connection {
     inner: ConnInner,
     display_idx: usize,
@@ -4867,6 +4889,8 @@ pub struct Connection {
     port_forward_socket: Option<Framed<TcpStream, BytesCodec>>,
     port_forward_address: String,
     tx_to_cm: mpsc::Sender<ipc::Data>,
+    /// What the manager has not taken yet, if this session carries files.
+    cm_outbox: CmOutbox,
     authorized: bool,
     connected_at: Option<hbb_common::connection_time::BootTime>,
     credential_generation: u64,
@@ -4878,7 +4902,21 @@ pub struct Connection {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     clipboard_writes: ClipboardWriteOwner,
     clips_out: wire::Outbox,
+    /// What the viewer was told about displays without a picture, until one goes out.
+    told_missing: HashMap<usize, ToldMissing>,
     clips_in: wire::Inbox,
+    /// When the copy was made that the viewer has announced. A large one needs minutes to arrive.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    announced_copy: Option<age::Copied>,
+    /// The viewer has asked for the clip before the services have begun.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    clip_waits_for_services: bool,
+    /// The viewer has asked for the clip, and the connection manager looks whether it is files.
+    #[cfg(target_os = "windows")]
+    wants_clip: bool,
+    /// When the viewer has logged in.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    login_time: age::Copied,
     /// What a paste of the viewer waits for.
     clip_gate: Gate,
     audio: bool,
@@ -4892,6 +4930,10 @@ pub struct Connection {
     /// If the session can go on with another connection.
     moving: Option<(hbb_common::tcp::moving::Kind, hbb_common::tcp::moving::Signals)>,
     network_delay: u32,
+    /// `VideoDelivery::beside_other_data`
+    beside_other_data: (Option<Instant>, crate::server::video_qos::BesideOtherData),
+    /// Since the last latency probe.
+    picture_was_overtaken: bool,
     lock_after_session_end: bool,
     show_remote_cursor: bool,
     // by peer
@@ -4930,6 +4972,14 @@ pub struct Connection {
     voice_call_generation: i64,
     voice_call_input: Option<audio_service::VoiceCallInputLease>,
     options_in_login: Option<OptionMessage>,
+    /// The viewer has asked for files or a terminal with administrator rights, which only Windows knows.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    wants_administrator: bool,
+    /// Whether it has got them, or why not.
+    #[cfg(windows)]
+    administrator: Result<(), String>,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    administrator_files: Option<AdministratorFiles>,
     #[cfg(target_os = "android")]
     pressed_modifiers: HashSet<ControlKey>,
     #[cfg(target_os = "android")]
@@ -5183,20 +5233,37 @@ mod cm_process_generation_tests {
             })
             .unwrap()
         };
+        let replacements = AtomicU32::new(0);
+        let next = || {
+            end_hung_cm_process(&state, &replacements).unwrap();
+            lease()
+        };
+        let ago = |seconds| Instant::now() - Duration::from_secs(seconds);
         let first = lease();
-        first.note_answer(false);
-        assert_eq!(lease().identity, 1, "it may still be starting");
-        let long_ago = Instant::now() - CM_SILENCE_LIMIT;
-        *first.silent_since.lock().unwrap() = Some(long_ago);
-        first.note_answer(false);
-        assert_eq!(*first.silent_since.lock().unwrap(), Some(long_ago));
-        first.note_answer(true);
-        assert_eq!(lease().identity, 1, "it has answered meanwhile");
+        first.note_silence(Instant::now());
+        assert_eq!(next().identity, 1, "it may still be starting");
+        first.note_answer();
+        first.note_silence(ago(46));
+        first.note_silence(Instant::now());
+        first.note_answer();
+        assert_eq!(next().identity, 1, "it has answered meanwhile");
 
-        *first.silent_since.lock().unwrap() = Some(long_ago);
-        assert_eq!(lease().identity, 2);
+        first.note_silence(ago(46));
+        first.note_silence(Instant::now());
+        let second = next();
+        assert_eq!(second.identity, 2);
         assert!(first.process.lock().unwrap().exited);
-        assert_eq!(lease().identity, 2);
+        // A slow computer gets there in the end.
+        second.note_silence(ago(46));
+        assert_eq!(next().identity, 2);
+        second.note_answer();
+        second.note_silence(ago(91));
+        let third = next();
+        assert_eq!(third.identity, 3);
+        third.note_silence(ago(91));
+        assert_eq!(next().identity, 3);
+        replacements.store(u32::MAX, Ordering::Relaxed);
+        assert_eq!(cm_patience(&replacements), Duration::from_secs(720));
     }
 
     #[cfg(target_os = "linux")]
@@ -5938,69 +6005,8 @@ mod audio_egress_tests {
 }
 
 #[cfg(test)]
-mod video_delivery_tests {
+mod video_login_tests {
     use super::*;
-
-    fn pending(source: VideoSource, display: usize, generation: u64) -> PendingVideoDelivery {
-        let (_completion, receipt) = oneshot::channel();
-        PendingVideoDelivery {
-            writer_receipt: Some(receipt),
-            identity: VideoFrameIdentity {
-                source,
-                display,
-                generation,
-            },
-            queued_at: Instant::now(),
-            writer_complete: false,
-            peer_received: false,
-        }
-    }
-
-    fn receipt(display: i32, generation: u64) -> VideoFrameReceipt {
-        VideoFrameReceipt {
-            display,
-            generation,
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn r_s11fk_local_write_then_exact_peer_receipt_completes_once() {
-        let mut delivery = pending(VideoSource::Monitor, 2, 41);
-        delivery.mark_writer_complete();
-        assert!(!delivery.is_complete());
-        assert!(delivery.observe_peer_receipt(Some(VideoSource::Monitor), &receipt(2, 41)));
-        assert!(delivery.is_complete());
-        assert!(!delivery.observe_peer_receipt(Some(VideoSource::Monitor), &receipt(2, 41)));
-    }
-
-    #[test]
-    fn r_s11fk_exact_peer_receipt_then_local_write_completes() {
-        let mut delivery = pending(VideoSource::Camera(0), 3, 52);
-        assert!(delivery.observe_peer_receipt(Some(VideoSource::Camera(0)), &receipt(3, 52)));
-        assert!(!delivery.is_complete());
-        delivery.mark_writer_complete();
-        assert!(delivery.is_complete());
-    }
-
-    #[test]
-    fn r_s11fk_wrong_scope_zero_stale_and_mismatched_receipts_are_inert() {
-        let mut delivery = pending(VideoSource::Monitor, 4, 63);
-        for (source, receipt) in [
-            (None, receipt(4, 63)),
-            (Some(VideoSource::Camera(0)), receipt(4, 63)),
-            (Some(VideoSource::Monitor), receipt(-1, 63)),
-            (Some(VideoSource::Monitor), receipt(4, 0)),
-            (Some(VideoSource::Monitor), receipt(4, 62)),
-            (Some(VideoSource::Monitor), receipt(4, 64)),
-            (Some(VideoSource::Monitor), receipt(5, 63)),
-        ] {
-            assert!(!delivery.observe_peer_receipt(source, &receipt));
-            assert!(!delivery.peer_received);
-        }
-        delivery.mark_writer_complete();
-        assert!(!delivery.is_complete());
-    }
 
     #[test]
     fn r_s11fk_video_login_requires_exact_version_without_affecting_nonvideo_sessions() {
@@ -6343,29 +6349,49 @@ mod video_egress_tests {
     }
 
     #[tokio::test]
-    async fn r_s11fb_async_video_egress_waits_without_polling_and_closes() {
+    async fn the_mailbox_wakes_its_session_and_offers_only_what_may_go() {
         let (sender, mut receiver) = video_egress_channel();
-        assert!(time::timeout(Duration::from_millis(20), receiver.recv())
-            .await
-            .is_err());
-
-        sender.send_video_frame(
-            encoded_video(0, true, b"async", 40),
-            VideoSource::Monitor,
-            0,
-            40,
-        );
-        assert!(matches!(
-            time::timeout(Duration::from_secs(1), receiver.recv())
-                .await
-                .expect("video wake must be bounded"),
-            Some(VideoEgressItem::Frame(_))
-        ));
+        let now = Instant::now();
+        let later = now + Duration::from_millis(9);
+        let opening = |display| match display {
+            0 => Opening::Later,
+            1 => Opening::At(later),
+            _ => Opening::Now,
+        };
+        assert!(time::timeout(Duration::from_millis(20), receiver.has_changed()).await.is_err());
+        for (display, due) in [(0, None), (1, Some(later)), (2, Some(now))] {
+            sender.send_video_frame(encoded_video(display, true, b"key", 40), VideoSource::Monitor, display, 40);
+            let changed = time::timeout(Duration::from_secs(1), receiver.has_changed()).await;
+            assert!(changed.expect("video wake must be bounded"));
+            assert_eq!(receiver.opens(now, opening), due);
+        }
+        let mut take = |may_send: fn(usize) -> bool| match receiver.take_of(may_send) {
+            Some(VideoEgressItem::Frame(frame)) => Some(frame.identity.display),
+            _ => None,
+        };
+        // The two before it do not hold it up, and keep their turn.
+        assert_eq!([take(|display| display == 2), take(|display| display == 2)], [Some(2), None]);
+        assert_eq!([take(|_| true), take(|_| true), take(|_| true)], [Some(0), Some(1), None]);
         drop(sender);
-        assert!(time::timeout(Duration::from_secs(1), receiver.recv())
-            .await
-            .expect("sender retirement must wake the receiver")
-            .is_none());
+        let changed = time::timeout(Duration::from_secs(1), receiver.has_changed()).await;
+        assert!(!changed.expect("sender retirement must wake the receiver"));
+    }
+
+    #[test]
+    fn after_a_move_nothing_goes_that_may_depend_on_a_lost_picture() {
+        let (sender, mut receiver) = video_egress_channel();
+        let send = |key, generation| {
+            sender.send_video_frame(encoded_video(0, key, b"picture", generation), VideoSource::Monitor, 0, generation)
+        };
+        send(true, 1);
+        assert!(matches!(receiver.take_next(), Some(VideoEgressItem::Frame(_))));
+        send(false, 2);
+        receiver.forget();
+        assert!(receiver.take_next().is_none());
+        send(false, 3);
+        assert!(matches!(receiver.take_next(), Some(VideoEgressItem::RefreshRequired { display: 0 })));
+        send(true, 4);
+        assert!(matches!(receiver.take_next(), Some(VideoEgressItem::Frame(_))));
     }
 
     #[test]
@@ -6388,6 +6414,15 @@ mod video_egress_tests {
 const SEC30: Duration = Duration::from_secs(30);
 /// How often the window at this computer hears of a transfer that goes on.
 const FILE_LOG_INTERVAL: Duration = Duration::from_millis(200);
+
+/// The next message of the peer. If this side cannot keep another one, the session only stays alive.
+async fn next_message(stream: &mut super::Stream, is_full: bool) -> Option<Result<hbb_common::bytes::BytesMut, std::io::Error>> {
+    if is_full {
+        Some(Err(stream.tcp().keep_up().await))
+    } else {
+        stream.next().await
+    }
+}
 
 /// Why an open connection has to end, if it does. Any message keeps a peer from being silent, but a
 /// peer that has not logged in gets no more time than a silent one. `login_limit` is `None` once it
@@ -6507,6 +6542,7 @@ impl Connection {
             port_forward_socket: None,
             port_forward_address: "".to_owned(),
             tx_to_cm,
+            cm_outbox: Default::default(),
             authorized: false,
             connected_at: None,
             credential_generation,
@@ -6518,7 +6554,16 @@ impl Connection {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             clipboard_writes: ClipboardWriteOwner::controlled(),
             clips_out: Default::default(),
+            told_missing: Default::default(),
             clips_in: wire::Inbox::new(clip_gate.clone()),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            announced_copy: None,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            clip_waits_for_services: false,
+            #[cfg(target_os = "windows")]
+            wants_clip: false,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            login_time: age::just_now(),
             clip_gate,
             audio: Self::permission(keys::OPTION_ENABLE_AUDIO, &control_permissions),
             // to-do: make sure is the option correct here
@@ -6531,6 +6576,8 @@ impl Connection {
             latency_probe: LatencyProbe::new(Instant::now()),
             moving: None,
             network_delay: 0,
+            beside_other_data: Default::default(),
+            picture_was_overtaken: false,
             lock_after_session_end: false,
             show_remote_cursor: false,
             follow_remote_cursor: false,
@@ -6564,6 +6611,12 @@ impl Connection {
             voice_call_generation: 0,
             voice_call_input: None,
             options_in_login: None,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            wants_administrator: false,
+            #[cfg(windows)]
+            administrator: Err(String::new()),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            administrator_files: None,
             #[cfg(target_os = "android")]
             pressed_modifiers: Default::default(),
             #[cfg(target_os = "android")]
@@ -6747,7 +6800,7 @@ impl Connection {
 
         let mut second_timer = crate::rustdesk_interval(time::interval(Duration::from_secs(1)));
         let mut signals = conn.stream.signals();
-        let mut pending_video_delivery: Option<PendingVideoDelivery> = None;
+        let mut pictures = VideoDelivery::new(id);
         let mut reported_independent_video_displays = HashSet::new();
 
         #[cfg(all(
@@ -6810,19 +6863,29 @@ impl Connection {
             let file_clipboard_egress = std::future::pending::<Option<()>>();
             let file_goes_on = conn.read_jobs.iter().any(|job| job.is_read_step_ready());
             let restart_due = conn.video_peer().and_then(VideoPeer::restart_due);
+            let picture_due = pictures.look(&rx_video, conn.stream.sent_bytes());
+            // It also changes without a receipt: nobody watches a slow display any more, and on the other one nothing moves.
+            if let (Some(rate), Some(video)) = (pictures.new_decoder_rate(), conn.video_peer()) {
+                video.update_qos(|qos, id| qos.user_decoder_rate(id, rate));
+            }
             // Whatever was switched off was handled in an earlier round.
             if let Err(err) = conn.recheck_clips().await {
+                if conn.clips_out.is_flooded() {
+                    conn.send_close_reason_no_retry(wire::FLOODED).await;
+                }
                 conn.on_close(&err.to_string(), false).await;
                 break;
             }
 
+            let outbox_is_full = conn.cm_outbox.is_full();
+            let file_commands = conn.file_commands();
             tokio::select! {
                 _ = conn.host_end.wait() => {}
-                message = async {
-                    signals.room().await;
-                    conn.clips_out.next().await
-                }, if !conn.clips_out.is_empty() => {
+                message = conn.clips_out.next(&signals), if !conn.clips_out.is_empty() => {
                     if let Some(message) = message {
+                        if video_service::presentation_trace_enabled() {
+                            log::info!("RUSTDESK_PRESENTATION_TRACE stage=server-paste connection={id} bytes={} {}", message.compute_size(), conn.clips_out.describe(&signals));
+                        }
                         if let Err(err) = conn.clips_out.send(&message, &mut conn.stream).await {
                             conn.on_close(&err.to_string(), false).await;
                             break;
@@ -6831,7 +6894,8 @@ impl Connection {
                 }
                 completion = conn.file_confirmations.next() => {
                     match completion.job {
-                        Ok(Some(job)) => {
+                        Ok(Some(mut job)) => {
+                            if let Some(start) = job.take_untold_start() { conn.send(fs::new_start(start)).await; }
                             conn.read_jobs.push(job);
                             conn.file_timer = crate::rustdesk_interval(time::interval(crate::common::FILE_CLOCK));
                         }
@@ -6936,6 +7000,10 @@ impl Connection {
                             }
                         }
                         ipc::Data::CmLost => conn.on_cm_lost().await,
+                        // The process that writes files with administrator rights has no window. The manager has one.
+                        ipc::Data::FileTransferLog(log) if conn.is_only_shown() => {
+                            conn.send_to_cm(ipc::Data::FileTransferLog(log)).await;
+                        }
                         ipc::Data::ChatMessage{text} => {
                             let mut misc = Misc::new();
                             misc.set_chat_message(ChatMessage {
@@ -6969,6 +7037,10 @@ impl Connection {
                             }
                             conn.on_cm_clip(clip).await;
                         }
+                        #[cfg(target_os = "windows")]
+                        ipc::Data::NoCopiedFiles { is_empty } => conn.on_no_copied_files(is_empty).await,
+                        #[cfg(target_os = "windows")]
+                        ipc::Data::CopiedFilesFollow => conn.on_copied_files_follow(),
                         // R-X9 (slices 2-4): the CM `DataPortableService::RequestStart` ->
                         // start_portable_service handler is excised — the portable SYSTEM
                         // helper is gone. Such a message now falls through to the catch-all
@@ -6979,7 +7051,15 @@ impl Connection {
                         _ => {}
                     }
                 },
-                res = conn.stream.next() => {
+                // Files for a manager that was busy.
+                is_taken = conn.cm_outbox.pass_on(&file_commands), if !conn.cm_outbox.is_empty() => {
+                    if !is_taken {
+                        conn.on_close(CM_QUEUE_CLOSED, false).await;
+                        break;
+                    }
+                    conn.stream.tcp().withhold_reports(conn.cm_outbox.has_enough());
+                }
+                res = next_message(&mut conn.stream, outbox_is_full) => {
                     if let Some(res) = res {
                         match res {
                             Err(err) => {
@@ -7014,27 +7094,38 @@ impl Connection {
                                     _ => None,
                                 };
                                 if let Some(receipt) = receipt {
-                                    if let Some(pending) = pending_video_delivery.as_mut() {
-                                        if pending.observe_peer_receipt(
-                                            conn.authenticated_video_source(),
-                                            &receipt,
-                                        ) {
-                                            pending.trace(id, "peer-received");
-                                            #[cfg(windows)]
-                                            conn.session_stays.picture_shown(Instant::now());
-                                        }
+                                    if pictures.receipt(conn.authenticated_video_source(), &receipt) {
+                                        #[cfg(windows)]
+                                        conn.session_stays.picture_shown(Instant::now());
                                     }
-                                    complete_video_delivery(&mut pending_video_delivery, id);
                                     continue;
+                                }
+                                if let Some(message::Union::TestDelay(answer)) = msg_in.union.as_ref() {
+                                    if pictures.answer(answer) {
+                                        continue;
+                                    }
+                                    conn.beside_other_data = pictures.beside_other_data();
+                                    if let Some(video) = conn.video_peer() {
+                                        video.update_qos(|qos, id| qos.user_line_load(id, pictures.load(qos.spf())));
+                                    }
                                 }
                                 let msg_in = if conn.is_authed_remote_conn() {
                                     #[cfg(target_os = "android")]
                                     if wire::tells_of_copy(&msg_in) && conn.can_sub_clipboard_service() {
                                         crate::clipboard::android_host::viewer_copied();
                                     }
+                                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                                    conn.note_announced_copy(&msg_in);
                                     // Parts of a clip or a list of files. Together they are a message
                                     // like every other.
-                                    match conn.clips_in.receive(msg_in) {
+                                    let whole = conn.clips_in.receive(msg_in);
+                                    if conn.clips_in.take_news_of_files() {
+                                        #[cfg(target_os = "windows")]
+                                        conn.send_to_cm(ipc::Data::ClipboardAnswerComes).await;
+                                        #[cfg(feature = "unix-file-copy-paste")]
+                                        clipboard::answer_is_coming(conn.inner.id());
+                                    }
+                                    match whole {
                                         Some(msg_in) => msg_in,
                                         None => continue,
                                     }
@@ -7074,13 +7165,9 @@ impl Connection {
                 // worth nothing later was dropped, so the pictures begin again.
                 _ = async { signals.moved().await } => {
                     last_recv_time = Instant::now();
-                    pending_video_delivery = None;
                     conn.latency_probe.begin_anew(Instant::now());
-                    if let Some(video) = conn.video_peer() {
-                        video.update_qos(|qos, id| qos.user_moved(id));
-                    }
                     conn.release_input().await;
-                    if !conn.refresh_video_display(None) {
+                    if !conn.begin_pictures_anew(&mut pictures, &mut rx_video) {
                         conn.on_close("video service retired before refresh", false).await;
                         break;
                     }
@@ -7137,32 +7224,22 @@ impl Connection {
                         conn.file_timer = crate::rustdesk_interval(time::interval_at(Instant::now() + SEC30, SEC30));
                     }
                 }
-                completion = wait_for_video_write(&mut pending_video_delivery), if pending_video_delivery.as_ref().map_or(false, PendingVideoDelivery::writer_pending) => {
-                    let Some(pending) = pending_video_delivery.as_mut() else {
-                        log::error!("video writer completion fired without exact pending ownership");
-                        conn.on_close("video writer completion ownership failed", false).await;
+                written = pictures.written() => {
+                    if let Err(err) = written {
+                        conn.on_close(&err.to_string(), false).await;
                         break;
-                    };
-                    match completion {
-                        Ok(Ok(())) => {
-                            pending.mark_writer_complete();
-                            pending.trace(id, "writer-complete");
-                            complete_video_delivery(&mut pending_video_delivery, id);
-                        }
-                        Ok(Err(err)) => {
-                            conn.on_close(&err.to_string(), false).await;
-                            break;
-                        }
-                        Err(_) => {
-                            conn.on_close("video writer retired before exact completion", false).await;
-                            break;
-                        }
                     }
                 },
-                item = rx_video.recv(), if pending_video_delivery.is_none() => {
-                    let Some(item) = item else {
+                changed = rx_video.has_changed() => {
+                    // The next round looks at it.
+                    if !changed {
                         conn.on_close("video egress mailbox retired", false).await;
                         break;
+                    }
+                },
+                _ = video_delivery::until(picture_due) => {
+                    let Some(item) = pictures.take(&mut rx_video) else {
+                        continue;
                     };
                     if conn.host_end.due().is_some() {
                         continue;
@@ -7175,8 +7252,10 @@ impl Connection {
                             }
                         }
                         VideoEgressItem::Frame(frame) => {
-                            match conn.stream.send_with_receipt(frame.message.as_ref()).await {
-                                Ok(receipt) => {
+                            match pictures.send(&frame, &mut conn.stream, conn.network_delay).await {
+                                Ok(()) => {
+                                    // It takes the cover off the display, so whatever is wrong later has to be told once more.
+                                    conn.told_missing.remove(&frame.identity.display);
                                     if frame.is_independent()
                                         && reported_independent_video_displays
                                             .insert(frame.identity.display)
@@ -7192,9 +7271,6 @@ impl Connection {
                                             frame.identity.generation,
                                         );
                                     }
-                                    let pending = PendingVideoDelivery::new(receipt, &frame);
-                                    pending.trace(id, "enqueued");
-                                    pending_video_delivery = Some(pending);
                                     if let Err(err) = conn.ask_old_viewer(frame.identity).await {
                                         conn.on_close(&err.to_string(), false).await;
                                         break;
@@ -7207,7 +7283,8 @@ impl Connection {
                             }
                         }
                         VideoEgressItem::RefreshRequired { display } => {
-                            if !conn.refresh_video_display(Some(display)) {
+                            conn.picture_was_overtaken = true;
+                            if !conn.go_on_with_a_key_frame(display) {
                                 conn.on_close("video service retired before refresh", false).await;
                                 break;
                             }
@@ -7305,7 +7382,8 @@ impl Connection {
                 _ = second_timer.tick() => {
                     // The peer can be gone without a notice. Its files are saved, and its next session finds
                     // the unfinished one free. The tick leaves the queue to them, because the next one comes soon.
-                    let is_queue_empty = conn.tx_to_cm.capacity() == conn.tx_to_cm.max_capacity();
+                    let commands = conn.file_commands();
+                    let is_queue_empty = conn.cm_outbox.is_empty() && commands.capacity() == commands.max_capacity();
                     if !conn.cm_write_jobs.is_empty() && is_queue_empty {
                         if let Err(error) = conn.send_fs(ipc::FS::WriteTick).await {
                             log::warn!("#{id}: the files in progress are not looked after: {error}");
@@ -7344,6 +7422,10 @@ impl Connection {
                     }
                     raii::AuthedConnID::check_wake_lock_on_setting_changed();
                     conn.explain_missing_picture().await;
+                    if !conn.tell_missing_displays().await {
+                        conn.on_close("video service retired before refresh", false).await;
+                        break;
+                    }
                     if let Some((instant, minute)) = conn.auto_disconnect_timer.as_ref() {
                         if instant.elapsed().as_secs() > u64::from(*minute) * 60 {
                             conn.send_close_reason_no_retry(crate::client::CLOSED_FOR_INACTIVITY).await;
@@ -7354,8 +7436,6 @@ impl Connection {
                     for data in conn.file_remove_log_control.on_timer().drain(..) {
                         conn.send_to_cm(data).await;
                     }
-                    #[cfg(feature = "hwcodec")]
-                    conn.update_supported_encoding();
                 }
                 _ = async {
                     match restart_due {
@@ -7369,6 +7449,11 @@ impl Connection {
                     }
                 }
                 _ = time::sleep_until(conn.latency_probe.deadline()) => {
+                    if outbox_is_full {
+                        // It is this side that does not listen.
+                        last_recv_time = Instant::now();
+                        conn.latency_probe.peer_was_heard();
+                    }
                     let reason = expiry_reason(
                         conn.login_limit(), keyed_at.elapsed(), last_recv_time.elapsed(),
                         conn.moving.as_ref().map_or(SEC30, |(kind, _)| kind.keep),
@@ -8005,8 +8090,10 @@ impl Connection {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if auth_conn_type == AuthConnType::Remote && !self.start_input_worker().await {
             self.authorized = false;
-            self.send_login_error("Remote input service is unavailable")
-                .await;
+            let reason = "Remote input service is unavailable";
+            #[cfg(target_os = "linux")]
+            let reason = crate::platform::linux::crashes::why_no_desktop().unwrap_or(reason.to_owned());
+            self.send_login_error(reason).await;
             return None;
         }
         let publication =
@@ -8103,6 +8190,11 @@ impl Connection {
             clipboard_parts_version: wire::CLIPBOARD_PARTS_VERSION,
             ..Default::default()
         };
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if auth_conn_type == AuthConnType::Remote && self.can_sub_clipboard_service() {
+            pi.clipboard_age = super::clipboard_service::age_of_clip().into();
+            self.login_time = age::just_now();
+        }
 
         #[cfg(not(target_os = "android"))]
         {
@@ -8220,6 +8312,11 @@ impl Connection {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             terminal,
             file_list_pieces: true,
+            files_ahead: true,
+            #[cfg(windows)]
+            is_administrator: self.administrator.is_ok(),
+            #[cfg(windows)]
+            no_administrator: self.administrator.clone().err().unwrap_or_default(),
             ..Default::default()
         })
         .into();
@@ -8380,6 +8477,8 @@ impl Connection {
                 return None;
             }
         }
+        #[cfg(target_os = "linux")]
+        self.explain_failed_update().await;
         if let Some(o) = self.options_in_login.take() {
             if let Err(err) = self.update_options(&o).await {
                 log::error!("Failed to apply login options: {}", err);
@@ -8425,7 +8524,7 @@ impl Connection {
             self.send_permission(Permission::Keyboard, false).await;
         } else if sub_service {
             if !wait_session_id_confirm {
-                self.try_sub_monitor_services();
+                self.begin_monitor_services().await;
             }
         }
         Some(cm_login_followup)
@@ -8604,6 +8703,108 @@ impl Connection {
         Ok(())
     }
 
+    /// The viewer has copied something, and it can take minutes until that is here.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn note_announced_copy(&mut self, message: &Message) {
+        if let Some(age) = wire::age_of_copy(message) {
+            self.announced_copy = Some(age::announced(age.as_ref()));
+        }
+    }
+
+    /// The picture and the clipboard begin, and then the viewer can have the clip that it has asked for.
+    async fn begin_monitor_services(&mut self) {
+        self.try_sub_monitor_services();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if std::mem::take(&mut self.clip_waits_for_services) {
+            self.answer_with_clip().await;
+        }
+    }
+
+    /// The viewer wants the clip that was here before it came.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    async fn answer_with_clip(&mut self) {
+        if !self.is_authed_remote_conn() || !self.can_sub_clipboard_service() {
+            self.send(wire::news(clipboard_news::Kind::Nothing)).await;
+            return;
+        }
+        if !self.services_subed {
+            // The user still chooses between the sessions of Windows. "Nothing" would bring the older clip of the
+            // viewer here.
+            self.clip_waits_for_services = true;
+            return;
+        }
+        // It may take a while until the clip follows.
+        if let Some(age) = super::clipboard_service::age_of_clip() {
+            self.send(wire::news_of_copy(age)).await;
+        }
+        #[cfg(target_os = "windows")]
+        {
+            // The connection manager announces files like a new copy. The host itself does not see them.
+            self.wants_clip = true;
+            self.send_to_cm(ipc::Data::AnnounceCopiedFiles).await;
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            #[cfg(feature = "unix-file-copy-paste")]
+            let files = self.can_sub_file_clipboard_service() && crate::is_support_file_copy_paste(&self.lr.version);
+            #[cfg(not(feature = "unix-file-copy-paste"))]
+            let files = false;
+            super::clipboard_service::answer_with_clip(self.inner.id(), files);
+        }
+    }
+
+    /// The connection manager has looked for files.
+    #[cfg(target_os = "windows")]
+    async fn on_no_copied_files(&mut self, is_empty: bool) {
+        let is_asked = std::mem::take(&mut self.wants_clip);
+        if is_empty {
+            self.send(wire::news(clipboard_news::Kind::Nothing)).await;
+        } else if is_asked {
+            super::clipboard_service::answer_with_clip(self.inner.id(), false);
+        } else {
+            // It can be the second answer, and the clip itself is on its way because of the first one.
+            self.send(wire::nothing_to_give(super::clipboard_service::age_of_clip())).await;
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn on_copied_files_follow(&mut self) {
+        self.wants_clip = false;
+        super::clipboard_service::files_answer(self.inner.id());
+    }
+
+    /// Sends a list of copied files. The viewer first hears if they were copied just now, as with a clip.
+    #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+    async fn send_file_message(&mut self, clip: clipboard::ClipboardFile) -> ResultType<()> {
+        if matches!(clip, clipboard::ClipboardFile::FormatList { .. })
+            && !super::clipboard_service::takes_files_as_answer(self.inner.id())
+        {
+            self.stream.send(&wire::news(clipboard_news::Kind::Copied)).await?;
+        }
+        self.send_clip(clip_2_msg(clip)).await
+    }
+
+    /// Copying files was switched on. What was copied here during the session comes now. The viewer hears how old
+    /// it is, because it may have something newer.
+    #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+    async fn offer_files_copied_meanwhile(&mut self) {
+        #[cfg(target_os = "windows")]
+        let may_have = self.can_sub_clipboard_service() && self.file_transfer_enabled();
+        #[cfg(feature = "unix-file-copy-paste")]
+        let may_have = self.can_sub_file_clipboard_service() && crate::is_support_file_copy_paste(&self.lr.version);
+        // At the login, the viewer asks if it wants something.
+        if !may_have || !self.services_subed || !self.is_authed_remote_conn() {
+            return;
+        }
+        let Some(age) = age::of_clip_since(&self.login_time) else { return };
+        self.send(wire::news_of_copy(age)).await;
+        // If the viewer has just asked for the clip, this answers it, too.
+        #[cfg(target_os = "windows")]
+        self.send_to_cm(ipc::Data::AnnounceCopiedFiles).await;
+        #[cfg(feature = "unix-file-copy-paste")]
+        super::clipboard_service::offer_files(self.inner.id());
+    }
+
     /// Whether this computer asks for the list of files at once when the viewer has copied some.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn asks_for_files(&self) -> bool {
@@ -8615,6 +8816,9 @@ impl Connection {
 
     /// Gives up the rest of what is on its way if it may not be sent any more.
     async fn recheck_clips(&mut self) -> ResultType<()> {
+        if self.clips_out.is_flooded() {
+            bail!(wire::FLOODED);
+        }
         if self.clips_out.is_empty() {
             return Ok(());
         }
@@ -8689,6 +8893,7 @@ impl Connection {
             is_file_transfer: self.file_transfer.is_some(),
             is_view_camera: self.view_camera,
             is_terminal: self.terminal,
+            only_shown: self.is_only_shown(),
             port_forward: self.port_forward_address.clone(),
             conn_type: cm_conn_type,
             peer_id,
@@ -8703,28 +8908,86 @@ impl Connection {
             privacy_mode: self.privacy_mode,
             cm_auth_token: self.cm_auth_token.clone(),
         };
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if self.administrator_files.is_some()
+            && self.queue_command(self.file_commands(), login.clone()).await.is_err()
+        {
+            return;
+        }
         if self.send_to_cm(login).await {
             self.cm_file_login_published = publishes_file_authority;
         }
     }
 
+    /// Whether the connection manager has no say in this session: files with administrator rights, and every terminal
+    /// that was asked for with them. Whether that terminal gets them can still change after the manager was told.
+    fn is_only_shown(&self) -> bool {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        return self.administrator_files.is_some() || self.terminal && self.wants_administrator;
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        false
+    }
+
     #[inline]
     async fn send_to_cm(&mut self, data: ipc::Data) -> bool {
-        let error = match time::timeout(
-            CM_COMMAND_QUEUE_SEND_TIMEOUT,
-            self.tx_to_cm.send(data),
-        )
-        .await
-        {
-            Ok(Ok(())) => return true,
-            Ok(Err(_)) => "connection-manager command queue is closed".to_owned(),
-            Err(_) => "connection-manager command queue backpressure timed out".to_owned(),
+        // Whoever can hold up the manager must not hold up this session.
+        if self.is_only_shown() {
+            if self.tx_to_cm.try_send(data).is_err() {
+                log::debug!("#{}: the connection manager misses something about this session", self.inner.id());
+            }
+            return true;
+        }
+        self.publish_to_cm(data).await.is_ok()
+    }
+
+    /// Where the process gets its commands that works with the files of this session.
+    fn file_commands(&self) -> mpsc::Sender<ipc::Data> {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if let Some(files) = &self.administrator_files {
+            return files.commands.clone();
+        }
+        self.tx_to_cm.clone()
+    }
+
+    /// Gives this to the connection manager, or to the process that works with the files of this session instead of it.
+    async fn publish_to_cm(&mut self, data: ipc::Data) -> Result<(), String> {
+        let commands = self.file_commands();
+        if self.file_transfer.is_none() {
+            return self.queue_command(commands, data).await;
+        }
+        // It may be saving files for minutes.
+        if self.cm_outbox.is_empty() {
+            match commands.try_send(data) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::error::TrySendError::Full(data)) => self.cm_outbox.push(data),
+                Err(mpsc::error::TrySendError::Closed(_)) => return Err(self.note_command_failure(CM_QUEUE_CLOSED)),
+            }
+        } else {
+            self.cm_outbox.push(data);
+            self.stream.tcp().withhold_reports(self.cm_outbox.has_enough());
+        }
+        Ok(())
+    }
+
+    async fn queue_command(
+        &mut self,
+        commands: mpsc::Sender<ipc::Data>,
+        data: ipc::Data,
+    ) -> Result<(), String> {
+        let error = match time::timeout(CM_COMMAND_QUEUE_SEND_TIMEOUT, commands.send(data)).await {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(_)) => CM_QUEUE_CLOSED,
+            Err(_) => "connection-manager command queue backpressure timed out",
         };
+        Err(self.note_command_failure(error))
+    }
+
+    fn note_command_failure(&mut self, error: &str) -> String {
         log::error!("#{}: {}", self.inner.id(), error);
         if self.cm_command_failure.is_none() {
-            self.cm_command_failure = Some(error);
+            self.cm_command_failure = Some(error.to_owned());
         }
-        false
+        error.to_owned()
     }
 
     fn publish_cm_terminal(
@@ -8759,21 +9022,15 @@ impl Connection {
         };
         #[cfg(any(target_os = "android", target_os = "ios"))]
         let data = ipc::Data::FS(data);
-        let result = match time::timeout(
-            CM_COMMAND_QUEUE_SEND_TIMEOUT,
-            self.tx_to_cm.send(data),
-        )
-        .await
-        {
-            Ok(Ok(())) => return Ok(()),
-            Ok(Err(_)) => "connection-manager command queue is closed".to_owned(),
-            Err(_) => "connection-manager command queue backpressure timed out".to_owned(),
-        };
-        log::error!("#{}: {}", self.inner.id(), result);
-        if self.cm_command_failure.is_none() {
-            self.cm_command_failure = Some(result.clone());
-        }
-        Err(result)
+        self.publish_to_cm(data).await
+    }
+
+    /// Tells the manager that nobody wants the files of this job any more. What it has not taken yet need not reach it.
+    async fn cancel_manager_write(&mut self, id: i32, generation: u64) -> Result<(), String> {
+        self.cm_outbox.forget_job(id, generation);
+        self.stream.tcp().withhold_reports(self.cm_outbox.has_enough());
+        let conn_id = self.inner.id();
+        self.send_fs(ipc::FS::CancelWrite { id, conn_id, generation }).await
     }
 
     /// Sends the answer to a login. If the login has succeeded, and both sides can do that, the session
@@ -9201,7 +9458,26 @@ impl Connection {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn try_start_cm_ipc(&mut self) {
         if let Some(p) = self.start_cm_ipc_para.take() {
-            let without_cm = if self.file_transfer.is_some() {
+            #[cfg(windows)]
+            if self.wants_administrator && self.file_transfer.is_some() {
+                self.administrator = administrator_files::AdministratorProcess::start().map(|process| {
+                    self.administrator_files = Some(AdministratorFiles::serve(
+                        process,
+                        p.conn_id,
+                        p.cm_auth_token.clone(),
+                        p.tx_from_cm.clone(),
+                    ));
+                });
+            }
+            #[cfg(windows)]
+            if self.wants_administrator && self.terminal {
+                let session_id = crate::platform::get_current_process_session_id().unwrap_or_default();
+                self.administrator = crate::platform::check_administrator_rights(session_id);
+            }
+            let only_shows = self.is_only_shown();
+            let without_cm = if self.administrator_files.is_some() {
+                WithoutCm::GoesOn(None)
+            } else if self.file_transfer.is_some() {
                 WithoutCm::Ends
             } else {
                 // A tunnel has no place for a message.
@@ -9230,6 +9506,7 @@ impl Connection {
                         p.cm_auth_token,
                         bootstrap_complete,
                         without_cm,
+                        only_shows,
                     ),
                 )
                 .await;
@@ -9252,10 +9529,8 @@ impl Connection {
             });
             #[cfg(all(windows, feature = "flutter"))]
             std::thread::spawn(move || {
-                if crate::is_server() && !crate::check_process("--tray", false) {
-                    if let Err(err) = crate::platform::run_tray_user_helper() {
-                        log::error!("Failed to launch tray helper: {err}");
-                    }
+                if crate::is_server() {
+                    crate::platform::start_missing_tray();
                 }
             });
         }
@@ -9320,6 +9595,10 @@ impl Connection {
                         return false;
                     }
                     self.file_transfer = Some((ft.dir, ft.show_hidden));
+                    #[cfg(windows)]
+                    {
+                        self.wants_administrator = ft.as_administrator;
+                    }
                 }
                 Some(login_request::Union::ViewCamera(_vc)) => {
                     if !Self::permission(keys::OPTION_ENABLE_CAMERA, &self.control_permissions) {
@@ -9354,6 +9633,10 @@ impl Connection {
                             o.terminal_persistent.enum_value() == Ok(BoolOption::Yes);
                     }
                     self.terminal_service_id = terminal.service_id;
+                    #[cfg(windows)]
+                    {
+                        self.wants_administrator = terminal.as_administrator;
+                    }
                 }
                 // R-F1/R-D6/R-S5: the port-forward/RDP tunnel is GRANTED, not refused. enable-tunnel
                 // is pinned Y (R-S16, UNCONDITIONAL), so this funnel gate resolves true — the fork
@@ -9466,8 +9749,15 @@ impl Connection {
                     }
                     let new_delay = elapsed.as_millis().min(u128::from(u32::MAX)) as u32;
                     if let Some(video) = self.video_peer() {
-                        video.update_qos(|qos, id| qos.user_network_delay(id, new_delay));
+                        let (last, beside) = self.beside_other_data;
+                        let was_alone = last.map_or(true, |last| last + elapsed < Instant::now());
+                        let was_overtaken = self.picture_was_overtaken;
+                        video.update_qos(|qos, id| match was_alone {
+                            true => qos.user_network_delay(id, new_delay),
+                            false => qos.user_delay_beside_other_data(id, beside, was_overtaken),
+                        });
                     }
+                    self.picture_was_overtaken = false;
                     self.network_delay = new_delay;
                 }
             }
@@ -9526,6 +9816,7 @@ impl Connection {
                             | Some(misc::Union::CaptureDisplays(_))
                             | Some(misc::Union::RefreshVideo(_))
                             | Some(misc::Union::RefreshVideoDisplay(_))
+                            | Some(misc::Union::NeedsKeyFrame(_))
                             | Some(misc::Union::AutoAdjustFps(_))
                             | Some(misc::Union::ClientRecordStatus(_))
                             // MessageQuery answers with make_display_changed_msg — display
@@ -9773,11 +10064,12 @@ impl Connection {
                     }
                 }
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                Some(message::Union::KeyEvent(me)) => {
+                Some(message::Union::KeyEvent(mut me)) => {
                     if self.is_authed_view_camera_conn() {
                         return true;
                     }
                     if self.is_authed_remote_conn() && self.peer_keyboard_enabled() {
+                        a_text_goes_down(&mut me);
                         if SpecialKeyState::action(&me).is_some() {
                             if let Err(err) = self.input_special_key(me) {
                                 log::warn!(
@@ -9842,8 +10134,14 @@ impl Connection {
                     if news.kind.enum_value() == Ok(clipboard_news::Kind::Wanted) =>
                 {
                     if self.is_authed_remote_conn() && self.can_sub_clipboard_service() {
-                        crate::clipboard::android_host::look();
+                        crate::clipboard::android_host::look(news.age.as_ref());
                     }
+                }
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                Some(message::Union::ClipboardNews(news))
+                    if news.kind.enum_value() == Ok(clipboard_news::Kind::Wanted) =>
+                {
+                    self.answer_with_clip().await;
                 }
                 Some(message::Union::Clipboard(cb)) => {
                     // R-S19: the host clipboard is Remote-only. Only a Remote session keeps
@@ -9851,6 +10149,8 @@ impl Connection {
                     if self.clipboard && self.is_authed_remote_conn() {
                         #[cfg(target_os = "windows")]
                         self.viewer_files.are_replaced();
+                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                        age::brings(self.announced_copy.take().unwrap_or_else(age::just_now));
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         self.clipboard_writes
                             .writer()
@@ -9872,6 +10172,7 @@ impl Connection {
                     if self.clipboard && self.is_authed_remote_conn() {
                         #[cfg(target_os = "windows")]
                         self.viewer_files.are_replaced();
+                        age::brings(self.announced_copy.take().unwrap_or_else(age::just_now));
                         self.clipboard_writes
                             .writer()
                             .update_controlled(_mcb.clipboards);
@@ -9914,6 +10215,7 @@ impl Connection {
                             && self.clipboard_enabled()
                             && self.file_transfer_enabled()
                         {
+                            age::brings(self.announced_copy.take().unwrap_or_else(age::just_now));
                             crate::clipboard::files_were_copied();
                         }
                         // R-S19: only a Remote session exchanges files with the Windows clipboard; the
@@ -10122,6 +10424,9 @@ impl Connection {
                                                     return true;
                                                 }
                                             };
+                                            if let Some(job) = self.cm_read_jobs.get_mut(&id) {
+                                                job.ahead = s.pieces && s.ahead;
+                                            }
                                             if let Err(error) = self.send_fs(ipc::FS::ReadFile {
                                                 path,
                                                 id,
@@ -10132,6 +10437,7 @@ impl Connection {
                                                 pieces: s.pieces.then(|| ipc::CmPieces {
                                                     for_windows: s.for_windows,
                                                     start_at: s.start_at.clone(),
+                                                    ahead: s.ahead,
                                                 }),
                                                 generation,
                                             })
@@ -10157,6 +10463,7 @@ impl Connection {
                                                 s.include_hidden,
                                                 od,
                                                 pieces,
+                                                s.ahead,
                                             )
                                             .await;
                                         }
@@ -10306,13 +10613,7 @@ impl Connection {
                                 if let Some(generation) =
                                     self.begin_cm_write_cancellation(c.id)
                                 {
-                                    if let Err(error) = self.send_fs(ipc::FS::CancelWrite {
-                                        id: c.id,
-                                        conn_id: self.inner.id(),
-                                        generation,
-                                    })
-                                    .await
-                                    {
+                                    if let Err(error) = self.cancel_manager_write(c.id, generation).await {
                                         self.cm_write_jobs.remove(&c.id);
                                         log::warn!(
                                             "Failed to cancel CM write job {}: {}",
@@ -10385,6 +10686,33 @@ impl Connection {
                                     }
                                 }
                             }
+                            Some(file_action::Union::AheadAnswers(answers)) => {
+                                let id = answers.id;
+                                if self.file_confirmations.contains(id) {
+                                    self.file_confirmations.cancel(id);
+                                    self.send(fs::new_error(id, "file confirmation is already pending", -1)).await;
+                                } else if let Some(job) = fs::get_job(id, &mut self.read_jobs) {
+                                    if let Err(error) = job.take_answers_ahead(&answers) {
+                                        let file_num = job.file_num();
+                                        fs::remove_job(id, &mut self.read_jobs);
+                                        self.send(fs::new_error(id, error, file_num)).await;
+                                    }
+                                } else if let Some(generation) = self.cm_read_jobs.get(&id).map(|job| job.generation) {
+                                    let answers = ipc::FS::ReadAheadAnswers {
+                                        id,
+                                        conn_id: self.inner.id(),
+                                        generation,
+                                        // One more than allowed is enough to be refused.
+                                        answers: answers.answers.iter().map(|answer| answer.value())
+                                            .take(fs::MAX_FILES_AHEAD + 1).collect(),
+                                        files: answers.files.into_iter().take(fs::MAX_FILES_AHEAD + 1).collect(),
+                                    };
+                                    if let Err(error) = self.send_fs(answers).await {
+                                        self.cm_read_jobs.remove(&id);
+                                        self.send(fs::new_error(id, error, -1)).await;
+                                    }
+                                }
+                            }
                             Some(file_action::Union::Rename(r)) => {
                                 let operation = ipc::CmFileOperation::Rename {
                                     path: r.path.clone(),
@@ -10449,6 +10777,44 @@ impl Connection {
                             self.cm_write_jobs.remove(&block.id);
                             self.send(fs::new_error(block.id, error, block.file_num))
                                 .await;
+                        }
+                    }
+                    Some(file_response::Union::Ahead(ahead)) => {
+                        let Some(generation) = self.active_cm_write_generation(ahead.id, "Ahead") else {
+                            return true;
+                        };
+                        // One more than allowed is enough to be refused.
+                        let files = &ahead.files[..ahead.files.len().min(fs::MAX_FILES_AHEAD + 1)];
+                        let asked = ipc::FS::WriteAhead {
+                            id: ahead.id,
+                            conn_id: self.inner.id(),
+                            generation,
+                            files: ipc::cm_files_ahead(files),
+                            overwrite: ahead.overwrite,
+                            resumes: ahead.resumes,
+                        };
+                        if let Err(error) = self.send_fs(asked).await {
+                            self.cm_write_jobs.remove(&ahead.id);
+                            self.send(fs::new_error(ahead.id, error, -1)).await;
+                        }
+                    }
+                    Some(file_response::Union::Bundle(bundle)) => {
+                        let Some(generation) = self.active_cm_write_generation(bundle.id, "Bundle") else {
+                            return true;
+                        };
+                        let id = bundle.id;
+                        let files = ipc::FS::WriteBundle {
+                            id,
+                            conn_id: self.inner.id(),
+                            generation,
+                            files: bundle.files.into_iter().take(fs::MAX_FILES_AHEAD + 1).collect(),
+                            sizes: bundle.sizes.into_iter().take(fs::MAX_FILES_AHEAD + 1).collect(),
+                            data: bundle.data,
+                            compressed: bundle.compressed,
+                        };
+                        if let Err(error) = self.send_fs(files).await {
+                            self.cm_write_jobs.remove(&id);
+                            self.send(fs::new_error(id, error, -1)).await;
                         }
                     }
                     Some(file_response::Union::Done(d)) => {
@@ -10670,6 +11036,15 @@ impl Connection {
                         }
                         self.update_auto_disconnect_timer();
                     }
+                    // The viewer asks by itself, so this is no sign of its user (`update_auto_disconnect_timer`).
+                    Some(misc::Union::NeedsKeyFrame(display)) => {
+                        let Some(display) = self.validate_peer_display_index(display, "key frame display") else {
+                            return false;
+                        };
+                        if !self.give_key_frame(display) {
+                            return false;
+                        }
+                    }
                     Some(misc::Union::RestartRemoteDevice(_)) => {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         if self.restart {
@@ -10782,7 +11157,7 @@ impl Connection {
                             } else if self.view_camera {
                                 self.try_sub_camera_displays();
                             } else if !self.terminal {
-                                self.try_sub_monitor_services();
+                                self.begin_monitor_services().await;
                             }
                         }
                     }
@@ -10983,7 +11358,7 @@ impl Connection {
 
     #[cfg(target_os = "windows")]
     fn select_terminal_launch_authority(
-        &self,
+        &mut self,
     ) -> ResultType<terminal_service::TerminalLaunchAuthority> {
         match windows_terminal_process_authority(
             crate::common::is_service_owned_server_process(),
@@ -11001,7 +11376,7 @@ impl Connection {
 
     #[cfg(target_os = "windows")]
     fn windows_service_session_launch_authority(
-        &self,
+        &mut self,
     ) -> ResultType<terminal_service::TerminalLaunchAuthority> {
         let session_id = crate::platform::get_current_process_session_id().ok_or_else(|| {
             hbb_common::anyhow::anyhow!("Failed to get server process session ID")
@@ -11009,14 +11384,21 @@ impl Connection {
         if session_id == 0 {
             bail!("Service-owned terminal server is not in a user session");
         }
-        let token = crate::platform::get_user_token(session_id, true);
-        if token.is_null() {
-            bail!(
-                "Failed to get terminal user token for the served session: {}",
-                std::io::Error::last_os_error()
-            );
+        use crate::platform::SessionRights;
+        if self.wants_administrator {
+            let authority = self.administrator.clone().and_then(|_| {
+                terminal_service::windows_session_launch_authority(session_id, SessionRights::Administrator)
+                    .map_err(|err| err.to_string())
+            });
+            match authority {
+                Ok(authority) => {
+                    self.administrator = Ok(());
+                    return Ok(authority);
+                }
+                Err(reason) => self.administrator = Err(reason),
+            }
         }
-        terminal_service::windows_session_launch_authority(session_id, token as usize)
+        terminal_service::windows_session_launch_authority(session_id, SessionRights::User)
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -11108,6 +11490,29 @@ impl Connection {
         self.send(msg_out).await;
     }
 
+    /// Whoever has updated this computer from afar has to know. Once for each start of the server.
+    #[cfg(target_os = "linux")]
+    async fn explain_failed_update(&mut self) {
+        static IS_SAID: std::sync::Once = std::sync::Once::new();
+        let mut failed = None;
+        IS_SAID.call_once(|| failed = crate::platform::linux::failed_update());
+        let Some(failed) = failed else {
+            return;
+        };
+        let mut msg_out = Message::new();
+        msg_out.set_message_box(MessageBox {
+            msgtype: "nook-nocancel-hasclose".to_owned(),
+            title: "The update did not work".to_owned(),
+            text: format!(
+                "RustDesk {failed} did not work on this computer, so the version before it is back. \
+                 Whatever it was to repair is open again. \
+                 The log says more: sudo journalctl -u rustdesk"
+            ),
+            ..Default::default()
+        });
+        self.send(msg_out).await;
+    }
+
     /// Tells a viewer once that no codec is left for it, so that it does not wait for a picture.
     async fn explain_missing_picture(&mut self) {
         if !self.video_peer_mut().map_or(false, VideoPeer::lost_its_codec) {
@@ -11124,6 +11529,92 @@ impl Connection {
         self.send(msg_out).await;
     }
 
+    /// Tells the viewer which of its displays have no picture and why, because it cannot tell a capture that has failed from a
+    /// screen that rests. Returns false if no picture can be asked for any more.
+    async fn tell_missing_displays(&mut self) -> bool {
+        let Some(server) = self.server.upgrade().filter(|_| self.video_peer().is_some()) else {
+            return true;
+        };
+        let watched = video_service::watched_displays(&server.read().unwrap(), self.video_source(), self.inner.id());
+        self.told_missing.retain(|display, _| watched.contains_key(display));
+        for (display, text) in &watched {
+            let Some(text) = text else { continue };
+            if self.told_missing.get(display).map_or(false, |told| told.text == *text) {
+                continue;
+            }
+            self.told_missing.insert(*display, ToldMissing { text: text.clone(), next_picture: None });
+            let mut message = Message::new();
+            message.set_message_box(MessageBox {
+                msgtype: "custom-nook-nocancel-hasclose".to_owned(),
+                title: crate::client::NO_PICTURE.to_owned(),
+                text: text.clone(),
+                display: u32::try_from(display + 1).unwrap_or(0),
+                ..Default::default()
+            });
+            self.send(message).await;
+        }
+        // It works again, and nothing has changed on the screen meanwhile. Only a picture takes the cover off. None gets through
+        // while the line of this viewer stands still, and each one that is made goes to the others as well.
+        const PAUSE: Duration = Duration::from_secs(10);
+        let now = Instant::now();
+        let mut works = Vec::new();
+        for (display, told) in &mut self.told_missing {
+            if matches!(watched.get(display), Some(None)) && told.next_picture.map_or(true, |next| next <= now) {
+                told.next_picture = Some(now + PAUSE);
+                works.push(*display);
+            }
+        }
+        works.into_iter().all(|display| self.ask_for_key_frame(display))
+    }
+
+    /// The session goes on with another connection, and whatever was on the way to the viewer is lost.
+    fn begin_pictures_anew(&mut self, pictures: &mut VideoDelivery, mailbox: &mut VideoEgressReceiver) -> bool {
+        pictures.begin_anew();
+        mailbox.forget();
+        if let Some(video) = self.video_peer() {
+            video.update_qos(|qos, id| qos.user_moved(id));
+        }
+        if self.video_peer().is_none() {
+            return true;
+        }
+        let Some(server) = self.video_server() else {
+            return false;
+        };
+        let (source, id) = (self.video_source(), self.inner.id());
+        let watched = video_service::watched_displays(&server.read().unwrap(), source, id);
+        watched.into_keys().all(|display| {
+            // First the wish, or the capture could go on without it.
+            let goes_on = self.give_key_frame(display);
+            video_service::go_on_without_the_last_frame(source, display, id);
+            goes_on
+        })
+    }
+
+    /// The viewer has lost a frame of `display` that the next ones depend on, and can take one again.
+    fn go_on_with_a_key_frame(&self, display: usize) -> bool {
+        let goes_on = self.ask_for_key_frame(display);
+        video_service::go_on_without_the_last_frame(self.video_source(), display, self.inner.id());
+        goes_on
+    }
+
+    /// The viewer cannot go on without a key frame of `display`.
+    fn give_key_frame(&mut self, display: usize) -> bool {
+        // Whoever asks does not know why there is none.
+        self.told_missing.remove(&display);
+        if !self.video_peer().map_or(false, VideoPeer::is_served) {
+            // It could not decode that one either, and knows why (`explain_missing_picture`).
+            return true;
+        }
+        let Some(server) = self.video_server() else {
+            return false;
+        };
+        let watched = video_service::watched_displays(&server.read().unwrap(), self.video_source(), self.inner.id());
+        match watched.get(&display) {
+            Some(None) => self.ask_for_key_frame(display),
+            _ => self.request_video_refresh(Some(display)),
+        }
+    }
+
     fn video_server(&self) -> Option<Arc<RwLock<Server>>> {
         let server = self.server.upgrade();
         if server.is_none() {
@@ -11136,7 +11627,7 @@ impl Connection {
     }
 
     /// Restarts the capture of `display`, or of every display, that this session is watching. This and
-    /// the two functions below return false once the server is gone.
+    /// the three functions below return false once the server is gone.
     fn refresh_video_display(&self, display: Option<usize>) -> bool {
         let Some(server) = self.video_server() else {
             return false;
@@ -11145,7 +11636,23 @@ impl Connection {
             &server.read().unwrap(),
             self.video_source(),
             self.inner.id(),
+            video_service::OPTION_REFRESH,
             |watched| display.map_or(true, |display| display == watched),
+        );
+        true
+    }
+
+    /// This viewer was too slow for a frame that the next ones depend on. The others go on as if nothing had happened.
+    fn ask_for_key_frame(&self, display: usize) -> bool {
+        let Some(server) = self.video_server() else {
+            return false;
+        };
+        video_service::refresh_watched(
+            &server.read().unwrap(),
+            self.video_source(),
+            self.inner.id(),
+            video_service::OPTION_KEY_FRAME,
+            |watched| display == watched,
         );
         true
     }
@@ -11156,9 +11663,11 @@ impl Connection {
         let Some(server) = self.video_server() else {
             return false;
         };
+        // Whoever asks does not know why there is none.
+        self.told_missing.retain(|told, _| display.map_or(false, |display| display != *told));
         let (source, id, now) = (self.video_source(), self.inner.id(), Instant::now());
         if let Some(video) = self.video_peer_mut() {
-            video_service::refresh_watched(&server.read().unwrap(), source, id, |watched| {
+            video_service::refresh_watched(&server.read().unwrap(), source, id, video_service::OPTION_REFRESH, |watched| {
                 display.map_or(true, |display| display == watched)
                     && video.request_refresh(watched, now)
             });
@@ -11173,7 +11682,7 @@ impl Connection {
         let (source, id, now) = (self.video_source(), self.inner.id(), Instant::now());
         if let Some(video) = self.video_peer_mut() {
             let due = video.take_due(now);
-            video_service::refresh_watched(&server.read().unwrap(), source, id, |watched| {
+            video_service::refresh_watched(&server.read().unwrap(), source, id, video_service::OPTION_REFRESH, |watched| {
                 due.contains(&watched)
             });
         }
@@ -11680,7 +12189,7 @@ impl Connection {
             // intercepted it here to audit-only); the egress is removed.
             clipboard::ClipboardFile::Files { .. } => {}
             _ => {
-                allow_err!(self.send_clip(clip_2_msg(clip)).await);
+                allow_err!(self.send_file_message(clip).await);
             }
         }
     }
@@ -11688,7 +12197,13 @@ impl Connection {
     /// The connection manager is gone, and with it the window in which a person here could end a call.
     async fn on_cm_lost(&mut self) {
         #[cfg(target_os = "windows")]
-        self.viewer_files.manager_is_lost();
+        {
+            self.viewer_files.manager_is_lost();
+            // It has taken the question with it. Until the next one is there, this waits.
+            if self.wants_clip {
+                self.send_to_cm(ipc::Data::AnnounceCopiedFiles).await;
+            }
+        }
         if self.voice_call_request_timestamp.is_some() {
             self.handle_voice_call(false).await;
         } else if self.close_voice_call().await {
@@ -11810,6 +12325,7 @@ impl Connection {
         #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
         if let Ok(q) = o.enable_file_transfer.enum_value() {
             if q != BoolOption::NotSet {
+                let was_on = self.file_transfer_enabled();
                 self.enable_file_transfer = q == BoolOption::Yes;
                 #[cfg(target_os = "windows")]
                 self.send_to_cm(ipc::Data::ClipboardFileEnabled(
@@ -11827,6 +12343,9 @@ impl Connection {
                         self.inner.clone(),
                         self.can_sub_file_clipboard_service(),
                     );
+                }
+                if !was_on {
+                    self.offer_files_copied_meanwhile().await;
                 }
             }
         }
@@ -12768,7 +13287,7 @@ impl Connection {
                     else { Err("connection manager read job metadata mismatch".to_owned()) }
                 });
                 match admitted {
-                    Ok(list) => self.send_manager_read(fs::new_list(list), generation).await,
+                    Ok(list) => self.send_manager_read(fs::new_list(list), id, generation).await,
                     Err(error) => {
                         self.refuse_manager_read(id, 0, Self::valid_cm_file_error(error)).await;
                     }
@@ -12793,7 +13312,32 @@ impl Connection {
                 block.file_num = file_num;
                 block.data = data;
                 block.compressed = compressed;
-                self.send_manager_read(fs::new_block(block), generation).await;
+                self.send_manager_read(fs::new_block(block), id, generation).await;
+            }
+            ipc::CmFileResponseKind::ReadAhead { id, generation, files } => {
+                if self.cm_read_jobs.get(&id).map_or(true, |job| job.generation != generation) { return; }
+                let mut response = FileResponse::new();
+                response.set_ahead(FileTransferAhead { id, files: ipc::files_ahead(files), ..Default::default() });
+                let mut message = Message::new();
+                message.set_file_response(response);
+                self.send_manager_read(message, id, generation).await;
+            }
+            ipc::CmFileResponseKind::ReadBundle { id, generation, files, sizes, data, compressed } => {
+                let (Some(first), Some(last)) = (files.first().copied(), files.last().copied()) else {
+                    return self.refuse_read_out_of_turn(id, generation, -1).await;
+                };
+                if !self.advance_cm_read(id, generation, first) || !self.advance_cm_read(id, generation, last) {
+                    return self.refuse_read_out_of_turn(id, generation, first).await;
+                }
+                if data.len() > ipc::CM_FILE_BLOCK_MAX_FRAME_BYTES {
+                    let error = "connection manager file block exceeded limit";
+                    return self.refuse_manager_read(id, first, error).await;
+                }
+                let mut response = FileResponse::new();
+                response.set_bundle(FileTransferBundle { id, files, sizes, data, compressed, ..Default::default() });
+                let mut message = Message::new();
+                message.set_file_response(response);
+                self.send_manager_read(message, id, generation).await;
             }
             ipc::CmFileResponseKind::ReadDone {
                 id,
@@ -12821,7 +13365,7 @@ impl Connection {
                     };
                     if known {
                         let message = fs::new_file_error(id, Self::valid_cm_file_error(error), file_num);
-                        self.send_manager_read(message, generation).await;
+                        self.send_manager_read(message, id, generation).await;
                     } else {
                         self.refuse_read_out_of_turn(id, generation, file_num).await;
                     }
@@ -12861,7 +13405,7 @@ impl Connection {
                 response.set_digest(digest);
                 let mut message = Message::new();
                 message.set_file_response(response);
-                self.send_manager_read(message, generation).await;
+                self.send_manager_read(message, id, generation).await;
             }
             ipc::CmFileResponseKind::WriteFailed {
                 id,
@@ -12878,6 +13422,22 @@ impl Connection {
                     file_num,
                 ))
                 .await;
+            }
+            ipc::CmFileResponseKind::WriteAheadAnswers { id, generation, files, answers, saved } => {
+                if self.cm_write_jobs.get(&id).map_or(false, |job| job.generation == generation) {
+                    let mut action = FileAction::new();
+                    action.set_ahead_answers(FileAheadAnswers { saved, ..ipc::answers_ahead(id, files, answers) });
+                    let mut message = Message::new();
+                    message.set_file_action(action);
+                    self.send(message).await;
+                }
+            }
+            ipc::CmFileResponseKind::Start { id, generation, file_num, offset, is_read } => {
+                let known = if is_read { self.cm_read_jobs.get(&id).map(|job| job.generation) }
+                    else { self.cm_write_jobs.get(&id).map(|job| job.generation) };
+                if known == Some(generation) {
+                    self.send(fs::new_start(FileTransferStart { id, file_num, offset, ..Default::default() })).await;
+                }
             }
             ipc::CmFileResponseKind::WriteSkipped { id, generation, file_num, reason } => {
                 if self.cm_write_jobs.get(&id).map_or(false, |job| job.generation == generation) {
@@ -13018,14 +13578,7 @@ impl Connection {
                         authority.phase = CmWritePhase::Cancelling {
                             pending_peer_error: Some((file_num, Self::valid_cm_file_error(error))),
                         };
-                        if let Err(cancel_error) = self
-                            .send_fs(ipc::FS::CancelWrite {
-                                id,
-                                conn_id: self.inner.id(),
-                                generation,
-                            })
-                            .await
-                        {
+                        if let Err(cancel_error) = self.cancel_manager_write(id, generation).await {
                             self.cm_write_jobs.remove(&id);
                             self.send(fs::new_error(id, cancel_error, file_num)).await;
                         }
@@ -13159,6 +13712,7 @@ impl Connection {
                     first_file_num,
                     file_count: None,
                     list_goes_on: false,
+                    ahead: false,
                 },
             )
             .is_some()
@@ -13273,6 +13827,7 @@ impl Connection {
         include_hidden: bool,
         overwrite_detection: bool,
         pieces: Option<fs::Pieces>,
+        ahead: bool,
     ) {
         if let Err(msg) = self.ensure_can_start_read_job(id) {
             self.send(fs::new_error(id, msg, -1)).await;
@@ -13296,7 +13851,8 @@ impl Connection {
             Err(err) => {
                 self.send(fs::new_error(id, fs::explain(&err, fs::Task::Read), 0)).await;
             }
-            Ok(job) => {
+            Ok(mut job) => {
+                if ahead { job.announce_ahead(); }
                 self.process_new_read_job(job).await;
             }
         }
@@ -13358,8 +13914,11 @@ impl Connection {
     }
 
     /// Sends a step of a file that the connection manager reads.
-    async fn send_manager_read(&mut self, msg: Message, generation: u64) {
+    /// Passes a message of a read job on. The manager hears when the line has taken it, and stops after some messages of which
+    /// it hears nothing.
+    async fn send_manager_read(&mut self, msg: Message, id: i32, generation: u64) {
         let Some(mut context) = controlled_file_response_context(&msg) else { return };
+        context.job_id = Some(id);
         context.kind = ControlledFileWriteKind::ManagerRead { generation };
         if let Err(error) = enqueue_controlled_file_message(
             &mut self.file_writes,
@@ -13457,36 +14016,6 @@ impl Connection {
             .map(|t| t.0 = Instant::now());
     }
 
-    #[cfg(feature = "hwcodec")]
-    fn update_supported_encoding(&mut self) {
-        let Some(last) = &self.last_supported_encoding else {
-            return;
-        };
-        let usable = scrap::codec::Encoder::usable_encoding();
-        let Some(usable) = usable else {
-            return;
-        };
-        if usable.vp8 != last.vp8
-            || usable.av1 != last.av1
-            || usable.h264 != last.h264
-            || usable.h265 != last.h265
-        {
-            let mut misc: Misc = Misc::new();
-            let supported_encoding = SupportedEncoding {
-                vp8: usable.vp8,
-                av1: usable.av1,
-                h264: usable.h264,
-                h265: usable.h265,
-                ..last.clone()
-            };
-            log::info!("update supported encoding: {:?}", supported_encoding);
-            self.last_supported_encoding = Some(supported_encoding.clone());
-            misc.set_supported_encoding(supported_encoding);
-            let mut msg = Message::new();
-            msg.set_misc(misc);
-            self.inner.send(msg.into());
-        };
-    }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     async fn handle_cursor_switch_display(&mut self, pos: CursorPosition) {
@@ -13627,7 +14156,7 @@ impl Connection {
         }
         // Maybe we should end the connection, because copy&paste files causes everything to wait.
         allow_err!(
-            self.send_clip(crate::clipboard_file::clip_2_msg(clip))
+            self.send_file_message(clip)
                 .await
         );
     }
@@ -13779,6 +14308,7 @@ mod cm_file_response_authority_tests {
             first_file_num: 1,
             file_count: Some(3),
             list_goes_on: false,
+            ahead: false,
         };
         assert!(!cm_read_progress_authorized(&authority, 1));
 
@@ -13813,6 +14343,7 @@ mod cm_file_response_authority_tests {
             first_file_num: 4,
             file_count: None,
             list_goes_on: false,
+            ahead: false,
         };
         // A transfer that goes on starts in the piece in which it stopped.
         assert!(!authority.admit_list(&list(0, 3, true, "/a")) && !authority.admit_list(&list(-1, 9, true, "/a")));
@@ -14106,10 +14637,15 @@ mod cm_startup_lifecycle_tests {
         type Stream = tokio::net::UnixStream;
         const RETRY_SECONDS: f32 = 0.05;
 
+        fn patience(&self) -> Duration {
+            Duration::from_millis(300)
+        }
+
         async fn open(&mut self, _: &mut CmBacklog) -> ResultType<OpenCm<Self::Stream>> {
             let stream = self.0.try_recv().map_err(|_| anyhow!("no manager"))?;
             Ok(OpenCm {
                 stream: ipc::ConnectionTmpl::new(stream),
+                process: Weak::new(),
                 peer_identity: crate::ipc::current_linux_process_identity()?,
             })
         }
@@ -14125,6 +14661,10 @@ mod cm_startup_lifecycle_tests {
 
     impl Session {
         fn new(conn_id: i32, without_cm: WithoutCm) -> Self {
+            Self::with_manager(conn_id, without_cm, false)
+        }
+
+        fn with_manager(conn_id: i32, without_cm: WithoutCm, only_shows: bool) -> Self {
             let (commands, rx_to_cm) = mpsc::channel(CM_COMMAND_QUEUE_CAPACITY);
             let (terminal, cm_terminal) = oneshot::channel();
             let (tx_from_cm, events) = crate::ui_cm_interface::cm_egress_channel();
@@ -14135,7 +14675,7 @@ mod cm_startup_lifecycle_tests {
                 let token = "token".to_owned();
                 start_ipc(
                     Managers(source), rx_to_cm, cm_terminal, tx_from_cm, None, conn_id, token, bootstrap,
-                    without_cm,
+                    without_cm, only_shows,
                 )
                 .await
             };
@@ -14162,13 +14702,19 @@ mod cm_startup_lifecycle_tests {
         }
     }
 
+    const ONLY_SHOWN: i32 = 6_300_009;
+
     struct Manager(ipc::ConnectionTmpl<tokio::net::UnixStream>);
 
     impl Manager {
         async fn hears(&mut self) -> String {
             let data = time::timeout(Duration::from_secs(10), self.0.next()).await;
             match data.expect("the manager hears nothing").unwrap().unwrap() {
-                ipc::Data::Login { id, .. } => format!("login {id}"),
+                ipc::Data::Login { id, only_shown, .. } => {
+                    self.0.send(&ipc::Data::CmReady).await.unwrap();
+                    assert_eq!(only_shown, id == ONLY_SHOWN);
+                    format!("login {id}")
+                }
                 ipc::Data::ClipboardFileEnabled(enabled) => format!("files {enabled}"),
                 ipc::Data::ChatMessage { text } => text,
                 ipc::Data::VoiceCallEvent(_) => "call".to_owned(),
@@ -14184,6 +14730,7 @@ mod cm_startup_lifecycle_tests {
             is_file_transfer: false,
             is_view_camera: false,
             is_terminal: false,
+            only_shown: id == ONLY_SHOWN,
             peer_id: String::new(),
             name: String::new(),
             authorized: true,
@@ -14202,6 +14749,105 @@ mod cm_startup_lifecycle_tests {
 
     fn chat(text: &str) -> ipc::Data {
         ipc::Data::ChatMessage { text: text.to_owned() }
+    }
+
+    #[tokio::test]
+    async fn a_manager_has_no_say_in_a_session_with_administrator_rights() {
+        const ID: i32 = 6_300_010;
+        let forged = |token: &str| {
+            ipc::Data::CmFileResponse(ipc::CmFileResponse {
+                conn_id: ID,
+                cm_auth_token: token.to_owned(),
+                response: Box::new(ipc::CmFileResponseKind::ReadDone { id: 1, generation: 1, file_num: 0 }),
+            })
+        };
+        for only_shows in [false, true] {
+            let mut session = Session::with_manager(ID, WithoutCm::GoesOn(None), only_shows);
+            let mut manager = session.next_manager().await;
+            session.tell(login(ID)).await;
+            assert_eq!(manager.hears().await, format!("login {ID}"));
+            // Whoever reaches into the manager knows this token.
+            manager.0.send(&forged("token")).await.unwrap();
+            if only_shows {
+                // As the button of the manager does, and an error that only this program itself can have.
+                for data in [ipc::Data::Close, ipc::Data::CmErr("gone".to_owned()), chat("nobody asked")] {
+                    manager.0.send(&data).await.unwrap();
+                }
+                // It is still told what happens.
+                session.tell(chat("shown")).await;
+                assert_eq!(manager.hears().await, "shown");
+                let heard = time::timeout(Duration::from_millis(300), session.events.recv()).await;
+                assert!(heard.is_err(), "{:?}", heard.map(|event| event.is_some()));
+                assert!(!session.bridge.is_finished());
+                continue;
+            }
+            let event = time::timeout(Duration::from_secs(5), session.events.recv()).await.unwrap();
+            assert!(matches!(
+                event,
+                Some(crate::ui_cm_interface::CmEgressItem::Data(ipc::Data::CmFileResponse(_)))
+            ));
+        }
+    }
+
+    /// The manager shows the session, but the programs of the user can reach into it.
+    #[tokio::test]
+    async fn files_with_administrator_rights_never_pass_the_connection_manager() {
+        const ID: i32 = ONLY_SHOWN;
+        let (mut conn, mailboxes, viewer) = session_type_tests::connection(ID).await;
+        conn.file_transfer = Some((String::new(), false));
+        conn.authorized = true;
+        conn.file = true;
+        conn.enter_registry(raii::AuthedConnID::published_for_test(ID, AuthConnType::FileTransfer));
+        let mut manager = conn.start_cm_ipc_para.take().unwrap();
+        let (source, processes) = mpsc::channel(1);
+        let (session, process) = tokio::net::UnixStream::pair().unwrap();
+        source.send(session).await.unwrap();
+        let mut process = Manager(ipc::ConnectionTmpl::new(process));
+        conn.administrator_files = Some(AdministratorFiles::serve(
+            Managers(processes),
+            ID,
+            conn.cm_auth_token.clone(),
+            manager.tx_from_cm.clone(),
+        ));
+
+        conn.try_start_cm("peer".to_owned(), "name".to_owned(), true).await;
+        conn.send_fs(ipc::FS::WriteTick).await.unwrap();
+        assert_eq!(process.hears().await, format!("login {ID}"));
+        let heard = time::timeout(Duration::from_secs(5), process.0.next()).await.unwrap();
+        assert!(matches!(heard, Ok(Some(ipc::Data::AuthorizedFS { fs: ipc::FS::WriteTick, .. }))));
+        assert!(matches!(manager.rx_to_cm.recv().await, Some(ipc::Data::Login { only_shown: true, .. })));
+        assert!(manager.rx_to_cm.try_recv().is_err(), "the manager has got a file command");
+
+        // The process has no window, so the manager shows what it writes.
+        let address = SocketAddr::from(([127, 0, 0, 1], 1));
+        tokio::spawn(conn.serve(mailboxes, address, hbb_common::tokio_util::sync::CancellationToken::new()));
+        process.0.send(&ipc::Data::FileTransferLog(("transfer".to_owned(), "half".to_owned()))).await.unwrap();
+        let shown = time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(ipc::Data::FileTransferLog(log)) = manager.rx_to_cm.recv().await { return log; }
+            }
+        });
+        assert_eq!(shown.await.unwrap(), ("transfer".to_owned(), "half".to_owned()));
+
+        drop(viewer);
+        assert_eq!(process.hears().await, "end");
+    }
+
+    /// The button of the manager works in every session except those in which nothing listens to it.
+    #[tokio::test]
+    async fn the_manager_only_shows_a_terminal_that_was_asked_for_with_administrator_rights() {
+        // Files for which these rights were refused go through the manager, which can end them.
+        for (id, terminal, asked) in [(6_300_011, true, false), (6_300_012, true, true), (6_300_013, false, true)] {
+            let (mut conn, _mailboxes, _viewer) = session_type_tests::connection(id).await;
+            conn.terminal = terminal;
+            conn.file_transfer = (!terminal).then(|| (String::new(), false));
+            conn.wants_administrator = asked;
+            // Whether it has got them does not matter: the answer can come after the login.
+            let mut manager = conn.start_cm_ipc_para.take().unwrap();
+            conn.try_start_cm("peer".to_owned(), "name".to_owned(), true).await;
+            let Some(ipc::Data::Login { only_shown, .. }) = manager.rx_to_cm.recv().await else { panic!("no login") };
+            assert_eq!(only_shown, terminal && asked);
+        }
     }
 
     #[tokio::test]
@@ -14267,6 +14913,93 @@ mod cm_startup_lifecycle_tests {
         let mut manager = session.next_manager().await;
         assert_eq!(manager.hears().await, format!("login {ID}"));
         assert!(manager.hears().await == long, "the message is lost");
+    }
+
+    /// A drive can need longer to save something than a manager may be silent.
+    #[tokio::test]
+    async fn a_manager_that_is_busy_is_not_lost() {
+        const BLOCKS: i32 = 20;
+        let transfer = |id: i32, is_busy: bool| async move {
+            let mut session = Session::new(id, WithoutCm::Ends);
+            let mut manager = session.next_manager().await;
+            session.tell(login(id)).await;
+            assert_eq!(manager.hears().await, format!("login {id}"));
+            let commands = session.commands.clone();
+            // More than the system keeps for a reader.
+            let blocks = tokio::spawn(async move {
+                for file_num in 0..BLOCKS {
+                    let fs = ipc::FS::WriteBlock { id: 1, file_num, conn_id: id, data: vec![7; 100_000].into(),
+                        compressed: false, generation: 1 };
+                    let block = ipc::Data::AuthorizedFS { cm_auth_token: "token".to_owned(), fs };
+                    if commands.send(block).await.is_err() { return; }
+                }
+            });
+            let patience = Duration::from_millis(CM_IPC_COMMAND_SEND_TIMEOUT_MS) + Duration::from_secs(2);
+            let end = Instant::now() + patience;
+            while Instant::now() < end {
+                time::sleep(Duration::from_millis(500)).await;
+                if is_busy { manager.0.send(&ipc::Data::CmIsBusy).await.unwrap(); }
+            }
+            if !is_busy {
+                let error = time::timeout(Duration::from_secs(1), session.bridge).await.unwrap().unwrap().unwrap_err();
+                assert!(error.to_string().contains("says nothing"), "{error}");
+                return;
+            }
+            for expected in 0..BLOCKS {
+                let data = time::timeout(Duration::from_secs(5), manager.0.next()).await.unwrap().unwrap();
+                assert!(matches!(data, Some(ipc::Data::AuthorizedFS { fs: ipc::FS::WriteBlock { file_num, .. }, .. })
+                    if file_num == expected), "{expected}");
+                assert_eq!(manager.0.next_raw().await.unwrap().len(), 100_000);
+            }
+            blocks.await.unwrap();
+            // Nothing of this concerns the session.
+            assert!(time::timeout(Duration::from_millis(50), session.events.recv()).await.is_err());
+            assert!(session.terminal.send(crate::ui_cm_interface::CmConnectionTerminal::Disconnected).is_ok());
+            assert_eq!(manager.hears().await, "end");
+            session.bridge.await.unwrap().unwrap();
+        };
+        tokio::join!(transfer(6_300_014, true), transfer(6_300_015, false));
+    }
+
+    /// The manager was busy when the session was cut, and answers after that. Its window keeps the row of this viewer if it
+    /// hears how the session has ended.
+    #[tokio::test]
+    async fn a_late_answer_does_not_keep_the_end_from_the_manager() {
+        const ID: i32 = 6_300_016;
+        let session = Session::new(ID, WithoutCm::Ends);
+        let mut manager = session.next_manager().await;
+        session.tell(login(ID)).await;
+        assert_eq!(manager.hears().await, format!("login {ID}"));
+        // More than the system keeps for a reader, so the end has to wait behind it.
+        let long = "x".repeat(1 << 20);
+        session.tell(chat(&long)).await;
+        time::sleep(Duration::from_millis(200)).await;
+        let Session { terminal, events, bridge, commands: _commands, managers: _managers } = session;
+        drop(events);
+        for _ in 0..3 { manager.0.send(&chat("late")).await.unwrap(); }
+        time::sleep(Duration::from_millis(200)).await;
+        assert!(terminal.send(crate::ui_cm_interface::CmConnectionTerminal::Disconnected).is_ok());
+        manager.0.send(&chat("later")).await.unwrap();
+        assert!(manager.hears().await == long);
+        assert_eq!(manager.hears().await, "end");
+        bridge.await.unwrap().unwrap();
+    }
+
+    /// The system takes the connection for it, and nobody reads it.
+    #[tokio::test]
+    async fn a_manager_that_does_not_answer_the_login_is_lost() {
+        const ID: i32 = 6_300_004;
+        let mut session = Session::new(ID, WithoutCm::GoesOn(None));
+        let _hanging = session.next_manager().await;
+        session.tell(login(ID)).await;
+        session.hears_that_the_manager_is_lost().await;
+        let mut manager = session.next_manager().await;
+        assert_eq!(manager.hears().await, format!("login {ID}"));
+        // One that has answered may be silent for as long as it likes.
+        let more = time::timeout(Duration::from_secs(1), session.events.recv()).await;
+        assert!(more.is_err(), "the session has left it");
+        session.tell(chat("one")).await;
+        assert_eq!(manager.hears().await, "one");
     }
 
     #[tokio::test]
@@ -14536,7 +15269,10 @@ fn lease_or_launch_platform_cm(
         bail!("unsupported Windows connection-manager role {expected_role}");
     }
     lease_or_launch_cm_process(&OWNED_CM_PROCESS, expected_role, || {
-        crate::platform::run_connection_manager_user_helper()
+        crate::platform::run_connection_manager_user_helper(
+            expected_role,
+            crate::platform::SessionRights::User,
+        )
     })
 }
 
@@ -14564,8 +15300,8 @@ async fn connect_authenticated_cm(
     };
     let generation = lease_existing_cm_process(owned_cm_process(expected_arg), expected_arg);
     let result: ResultType<_> = connect.await;
-    if let Ok(generation) = generation {
-        generation.note_answer(result.is_ok());
+    if let (Ok(generation), Err(_)) = (generation, &result) {
+        generation.note_silence(Instant::now());
     }
     result
 }
@@ -14604,8 +15340,8 @@ pub(crate) async fn connect_authenticated_cm(
 ) -> ResultType<ipc::ConnectionTmpl<parity_tokio_ipc::ConnectionClient>> {
     let generation = lease_existing_cm_process(&OWNED_CM_PROCESS, expected_arg)?;
     let result = connect_authenticated_cm_inner(ms_timeout, expected_arg).await;
-    generation.note_answer(result.is_ok());
     if result.is_err() {
+        generation.note_silence(Instant::now());
         if let Err(err) = retire_failed_cm_process_if_exited(&OWNED_CM_PROCESS, &generation) {
             log::warn!("Failed to retire exited connection-manager generation: {err}");
         }
@@ -14620,6 +15356,7 @@ const CM_RETRY_SECONDS: f32 = 30.;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 struct OpenCm<S = parity_tokio_ipc::ConnectionClient> {
     stream: ipc::ConnectionTmpl<S>,
+    process: Weak<CmProcessGeneration<PlatformCmProcess>>,
     #[cfg(target_os = "linux")]
     peer_identity: crate::ipc::LinuxProcessIdentity,
 }
@@ -14680,7 +15417,15 @@ trait CmSource {
     type Stream;
     const RETRY_SECONDS: f32 = CM_RETRY_SECONDS;
 
-    async fn open(&mut self, rx_to_cm: &mut CmBacklog) -> ResultType<OpenCm<Self::Stream>>;
+    /// How long a manager may take to answer the login. The system can take a connection for one that hangs.
+    fn patience(&self) -> Duration {
+        cm_patience(&CM_REPLACEMENTS)
+    }
+
+    fn open(
+        &mut self,
+        rx_to_cm: &mut CmBacklog,
+    ) -> impl std::future::Future<Output = ResultType<OpenCm<Self::Stream>>> + Send;
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -14740,7 +15485,13 @@ async fn open_cm(
     };
     #[cfg(not(target_os = "linux"))]
     let headless_cm = false;
+    for role in ["--cm", "--cm-no-ui"] {
+        end_hung_cm_process(owned_cm_process(role), &CM_REPLACEMENTS)?;
+    }
     let mut stream = None;
+    #[allow(unused_mut)]
+    #[allow(unused_assignments)]
+    let mut role = "--cm";
     #[cfg(target_os = "linux")]
     let mut cm_peer_identity = None;
     if !headless_cm {
@@ -14780,9 +15531,6 @@ async fn open_cm(
         }
     }
     if stream.is_none() {
-        #[allow(unused_mut)]
-        #[allow(unused_assignments)]
-        let mut role = "--cm";
         #[allow(unused_mut)]
         #[cfg(target_os = "linux")]
         let mut user = None;
@@ -14952,6 +15700,8 @@ async fn open_cm(
     }
     Ok(OpenCm {
         stream: stream.ok_or_else(|| anyhow!("Failed to connect to connection manager"))?,
+        process: lease_existing_cm_process(owned_cm_process(role), role)
+            .map_or_else(|_| Weak::new(), |generation| Arc::downgrade(&generation)),
         #[cfg(target_os = "linux")]
         peer_identity: cm_peer_identity
             .ok_or_else(|| anyhow!("missing authenticated _cm peer identity"))?,
@@ -14964,6 +15714,8 @@ enum CmEnd {
     SessionOver,
     /// Its process has ended or takes nothing any more. The message did not reach it.
     Lost(hbb_common::anyhow::Error, Option<ipc::Data>),
+    /// It has not answered the login of then. A message can have been on its way to it.
+    Silent(Instant, Option<ipc::Data>),
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -14978,6 +15730,7 @@ async fn start_ipc<C: CmSource>(
     cm_auth_token: String,
     bootstrap_complete: oneshot::Sender<()>,
     mut without_cm: WithoutCm,
+    only_shows: bool,
 ) -> ResultType<()>
 where
     C::Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -15018,10 +15771,19 @@ where
             &tx_from_cm,
             conn_id,
             &cm_auth_token,
+            cm_source.patience(),
+            &cm.process,
+            only_shows,
         );
         let (err, undelivered) = match end.await? {
             CmEnd::SessionOver => return Ok(()),
             CmEnd::Lost(err, undelivered) => (err, undelivered),
+            CmEnd::Silent(since, undelivered) => {
+                if let Some(process) = cm.process.upgrade() {
+                    process.note_silence(since);
+                }
+                (anyhow!("the connection manager does not answer the login"), undelivered)
+            }
         };
         if matches!(without_cm, WithoutCm::Ends) {
             return Err(err);
@@ -15046,44 +15808,82 @@ async fn serve_cm<S>(
     tx_from_cm: &crate::ui_cm_interface::CmEgressSender,
     conn_id: i32,
     cm_auth_token: &str,
+    patience: Duration,
+    process: &Weak<CmProcessGeneration<PlatformCmProcess>>,
+    only_shows: bool,
 ) -> ResultType<CmEnd>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     use hbb_common::anyhow::anyhow;
     let mut cm_file_response_enabled = false;
+    // While the manager takes a message, it can say that it is busy, and for how long does not matter.
+    let silence = Duration::from_millis(CM_IPC_COMMAND_SEND_TIMEOUT_MS);
+    let mut heard_at = Instant::now();
+    let mut sending = None;
+    let mut session_is_over = false;
+    // A session that is over takes no answers, and the manager still has to hear that it is.
+    let answer = |data| {
+        if let Err(error) = tx_from_cm.send(data) {
+            log::debug!("#{conn_id}: an answer of the connection manager came too late: {error}");
+        }
+    };
+    // The login that the manager has not answered yet.
+    let mut asked: Option<Instant> = None;
     loop {
         tokio::select! {
             biased;
-            terminal = &mut *cm_terminal => {
+            terminal = &mut *cm_terminal, if !session_is_over => {
                 let terminal = terminal
                     .map_err(|_| anyhow!("connection-manager terminal owner disappeared"))?
                     .into_data();
-                timeout(
-                    CM_IPC_COMMAND_SEND_TIMEOUT_MS,
-                    stream.send(&terminal),
-                )
-                .await??;
-                return Ok(CmEnd::SessionOver);
+                // After the rest of the last message.
+                stream.enqueue(&terminal, None)?;
+                session_is_over = true;
+                heard_at = Instant::now();
+            }
+            _ = time::sleep_until(heard_at + silence), if stream.is_writing() => {
+                let err = anyhow!("the connection manager takes nothing and says nothing");
+                if session_is_over {
+                    return Err(err);
+                }
+                return Ok(CmEnd::Lost(err, sending));
             }
             event = async {
                 tokio::select! {
-                    res = stream.next() => hbb_common::futures::future::Either::Left(res),
-                    res = rx_to_cm.recv() => hbb_common::futures::future::Either::Right(res),
+                    res = stream.exchange() => hbb_common::futures::future::Either::Left(res),
+                    res = rx_to_cm.recv(), if sending.is_none() && !session_is_over => {
+                        hbb_common::futures::future::Either::Right(res)
+                    }
                 }
             } => match event {
             hbb_common::futures::future::Either::Left(res) => {
+                heard_at = Instant::now();
                 match res {
+                    Err(err) if session_is_over => return Err(err),
                     Err(err) => {
-                        return Ok(CmEnd::Lost(err.into(), None));
+                        return Ok(CmEnd::Lost(err, sending));
                     }
-                    Ok(Some(data)) => {
+                    Ok(ipc::Exchange::Written) => {
+                        if session_is_over {
+                            return Ok(CmEnd::SessionOver);
+                        }
+                        sending = None;
+                    }
+                    Ok(ipc::Exchange::Received(Some(ipc::Data::CmReady))) => {
+                        asked = None;
+                        if let Some(process) = process.upgrade() {
+                            process.note_answer();
+                        }
+                    }
+                    // Every program of the user can speak through the manager. It must neither answer for the process
+                    // with administrator rights, nor end the session in which the owner can end that program.
+                    Ok(ipc::Exchange::Received(Some(_))) if only_shows => {}
+                    Ok(ipc::Exchange::Received(Some(ipc::Data::CmIsBusy))) => {}
+                    Ok(ipc::Exchange::Received(Some(data))) => {
                         match data {
                             ipc::Data::CmFileResponse(mut envelope)
-                                if matches!(
-                                    envelope.response.as_ref(),
-                                    ipc::CmFileResponseKind::ReadBlock { .. }
-                                ) =>
+                                if envelope.response.content().is_some() =>
                             {
                                 if !cm_file_response_enabled
                                     || !cm_file_response_matches_connection(
@@ -15102,19 +15902,15 @@ where
                                 )
                                 .await??;
                                 stream.set_max_packet_length(ipc::CM_IPC_MAX_FRAME_BYTES);
-                                if let ipc::CmFileResponseKind::ReadBlock { data, .. } =
-                                    envelope.response.as_mut()
-                                {
-                                    *data = raw_data.into();
+                                if let Some(content) = envelope.response.content_mut() {
+                                    *content = raw_data.into();
                                 }
-                                tx_from_cm.send(ipc::Data::CmFileResponse(envelope))?;
+                                answer(ipc::Data::CmFileResponse(envelope));
                             }
-                            _ => {
-                                tx_from_cm.send(data)?;
-                            }
+                            _ => answer(data),
                         }
                     }
-                    Ok(None) => {
+                    Ok(ipc::Exchange::Received(None)) => {
                         let err = anyhow!("authenticated connection-manager IPC stream ended");
                         return Ok(CmEnd::Lost(err, None));
                     }
@@ -15122,7 +15918,7 @@ where
             }
             hbb_common::futures::future::Either::Right(res) => {
                 match res {
-                    Some(data) => {
+                    Some(mut data) => {
                         if let Data::Login {
                             authorized,
                             conn_type,
@@ -15134,32 +15930,20 @@ where
                                 && *file
                                 && conn_type.allows_file_authority();
                         }
-                        if let Data::AuthorizedFS { cm_auth_token, fs: ipc::FS::WriteBlock{id,
-                            file_num,
-                            conn_id,
-                            data,
-                            compressed,
-                            generation} } = data {
-                                timeout(
-                                    CM_IPC_COMMAND_SEND_TIMEOUT_MS,
-                                    async {
-                                        stream.send(&Data::AuthorizedFS {
-                                            cm_auth_token,
-                                            fs: ipc::FS::WriteBlock{id, file_num, conn_id, data: Bytes::new(), compressed, generation},
-                                        }).await?;
-                                        stream.send_raw(data).await
-                                    },
-                                )
-                                .await??;
-                        } else {
-                            let sent = timeout(
-                                CM_IPC_COMMAND_SEND_TIMEOUT_MS,
-                                stream.send(&data),
-                            );
-                            if let Err(err) = sent.await.map_err(Into::into).and_then(|sent| sent) {
-                                return Ok(CmEnd::Lost(err, Some(data)));
-                            }
+                        let content = match &mut data {
+                            Data::AuthorizedFS { fs, .. } => fs.content_mut().map(std::mem::take),
+                            _ => None,
+                        };
+                        heard_at = Instant::now();
+                        // The answer can be here before the login is known to be written.
+                        if matches!(data, Data::Login { .. }) {
+                            asked = Some(heard_at);
                         }
+                        if let Err(err) = stream.enqueue(&data, content) {
+                            return Ok(CmEnd::Lost(err, Some(data)));
+                        }
+                        // If this manager is lost, the next one gets it.
+                        sending = Some(data);
                     }
                     None => {
                         bail!("expected");
@@ -15167,6 +15951,17 @@ where
                 }
             }
             },
+            since = async {
+                match asked {
+                    Some(since) => time::sleep_until(since + patience).await,
+                    None => std::future::pending().await,
+                }
+                asked
+            } => {
+                if let Some(since) = since {
+                    return Ok(CmEnd::Silent(since, sending));
+                }
+            }
         }
     }
 }

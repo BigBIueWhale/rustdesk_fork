@@ -62,6 +62,9 @@ enum DecoderMemory {
 #[derive(Default)]
 struct FramePool {
     buffers: Vec<FrameBuffer>,
+    /// For those that come with the next frames. Otherwise another display could take their place, and this one would have to end
+    /// again when it needs them.
+    ahead: Held,
     /// Why the last request failed. libvpx passes on only that it did.
     missing: usize,
 }
@@ -73,6 +76,9 @@ struct FrameBuffer {
 }
 
 impl FramePool {
+    /// The new picture and the three that it can refer to.
+    const USUAL: usize = 4;
+
     fn take(&mut self, size: usize) -> Result<&mut FrameBuffer> {
         // Those of another size will not be used again.
         self.buffers.retain(|buffer| buffer.in_use || buffer.data.len() == size);
@@ -81,7 +87,11 @@ impl FramePool {
             None => {
                 let mut held = Held::default();
                 // For each picture libvpx also keeps the motion vectors, and for all together the modes of the blocks.
-                held.resize(size.saturating_add(size / 4))?;
+                let each = size.saturating_add(size / 4);
+                let later = Self::USUAL.saturating_sub(self.buffers.len() + 1);
+                self.ahead.resize(0)?;
+                held.resize(each)?;
+                self.ahead.resize(each.saturating_mul(later))?;
                 let mut data = Vec::new();
                 data.try_reserve_exact(size).map_err(|_| Error::NoMemory { missing: size })?;
                 data.resize(size, 0);
@@ -312,13 +322,13 @@ impl EncoderApi for VpxEncoder {
         }
     }
 
-    fn yuvfmt(&self) -> crate::EncodeYuvFormat {
-        self.yuvfmt
+    fn force_key_frame(&mut self) -> bool {
+        self.needs_keyframe = true;
+        true
     }
 
-    #[cfg(feature = "vram")]
-    fn input_texture(&self) -> bool {
-        false
+    fn yuvfmt(&self) -> crate::EncodeYuvFormat {
+        self.yuvfmt
     }
 
     fn set_quality(&mut self, ratio: f32) -> ResultType<()> {
@@ -333,8 +343,7 @@ impl EncoderApi for VpxEncoder {
             #[cfg(target_os = "android")]
             self.android_scale,
         );
-        call_vpx!(vpx_codec_enc_config_set(&mut self.ctx, &c));
-        Ok(())
+        self.configure(&c)
     }
 
     fn bitrate(&self) -> u32 {
@@ -345,19 +354,19 @@ impl EncoderApi for VpxEncoder {
     fn support_changing_quality(&self) -> bool {
         true
     }
-
-    fn latency_free(&self) -> bool {
-        true
-    }
-
-    fn is_hardware(&self) -> bool {
-        false
-    }
-
-    fn disable(&self) {}
 }
 
 impl VpxEncoder {
+    /// Changes a running encoder, but never its size: a VP9 encoder that grows writes outside of its memory
+    /// (docs/NATIVE-CODEC-WATCH.md). Another size needs a new encoder.
+    fn configure(&mut self, config: &vpx_codec_enc_cfg_t) -> ResultType<()> {
+        if (config.g_w as usize, config.g_h as usize) != (self.width, self.height) {
+            return Err(anyhow!("a running encoder cannot change its size from {}x{} to {}x{}", self.width, self.height, config.g_w, config.g_h));
+        }
+        call_vpx!(vpx_codec_enc_config_set(&mut self.ctx, config));
+        Ok(())
+    }
+
     pub fn encode<'a>(&'a mut self, pts: i64, data: &[u8], stride_align: usize) -> Result<EncodeFrames<'a>> {
         let layout = Self::yuv_layout(self.width, self.height, self.i444, stride_align)?;
         if data.len() < layout.len {
@@ -1006,7 +1015,6 @@ mod tests {
                         keyframe_interval: None,
                     }), i444,
                 ).unwrap();
-                assert!(encoder.latency_free());
                 let initial_lag = unsafe { (*encoder.ctx.config.enc).g_lag_in_frames };
                 let format = encoder.yuvfmt();
                 let chroma_rows = if i444 { format.h } else { format.h / 2 };
@@ -1079,6 +1087,30 @@ mod tests {
         assert!(immediate_cases.into_iter().all(|current| current));
         assert!(sequence_cases.into_iter().all(|exact| exact));
         println!("VIDEO_VPX_REALTIME_NATIVE=pass combinations=6 inputs=48 current=48 tail=0 pixels=checked quality_changes=12");
+    }
+
+    #[test]
+    fn a_running_encoder_refuses_another_size_and_goes_on() {
+        for codec in [VpxVideoCodecId::VP8, VpxVideoCodecId::VP9] {
+            let mut encoder = VpxEncoder::new(
+                crate::codec::EncoderCfg::VPX(VpxEncoderConfig {
+                    width: 160, height: 96, quality: 1.0, codec,
+                    #[cfg(target_os = "android")]
+                    android_scale: 1,
+                    keyframe_interval: None,
+                }), false,
+            ).unwrap();
+            let picture = vec![128; encoder.yuvfmt().buffer_len];
+            for (step, (width, height)) in [(208, 96), (160, 128), (80, 48), (160, 96)].iter().copied().enumerate() {
+                let mut config = unsafe { *encoder.ctx.config.enc };
+                config.g_w = width;
+                config.g_h = height;
+                assert_eq!(encoder.configure(&config).is_ok(), (width, height) == (160, 96), "{}x{}", width, height);
+                let kept = unsafe { *encoder.ctx.config.enc };
+                assert_eq!((kept.g_w, kept.g_h), (160, 96));
+                assert!(encoder.encode(step as i64 * 1000, &picture, STRIDE_ALIGN).unwrap().count() > 0);
+            }
+        }
     }
 
     #[test]

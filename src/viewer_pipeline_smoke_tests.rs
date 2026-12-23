@@ -51,6 +51,7 @@ fn assert_file_absent(path: &str) {
 
 #[derive(Clone, Debug, Default)]
 struct ViewerPipelineState {
+    toasts: Vec<String>,
     voice_events: Vec<String>,
     connects_again: bool,
     connected: bool,
@@ -124,6 +125,9 @@ pub(crate) struct ViewerPipelineUi {
     file_manifest: Option<Arc<Vec<(String, u64)>>>,
     expect_file_refusal: bool,
     expected_display_count: Option<usize>,
+    /// Whether its window has not taken the last picture yet.
+    pub(crate) picture_waits: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) picture_notes: Arc<Mutex<std::collections::BTreeMap<usize, String>>>,
 }
 
 impl ViewerPipelineUi {
@@ -157,6 +161,10 @@ impl ViewerPipelineUi {
 
     /// Whether the window tries again after the last message.
     pub(crate) fn connects_again(&self) -> bool { self.state.0.lock().unwrap().connects_again }
+
+    pub(crate) fn take_toasts(&self) -> Vec<String> {
+        std::mem::take(&mut self.state.0.lock().unwrap().toasts)
+    }
 
     pub(crate) fn take_file_lists(&self) -> Vec<(i32, usize)> {
         std::mem::take(&mut self.state.0.lock().unwrap().file_lists)
@@ -428,6 +436,18 @@ impl InvokeUiSession for ViewerPipelineUi {
 
     fn adapt_size(&self) {}
 
+    fn picture_note(&self, display: usize, note: Option<&str>) {
+        let mut notes = self.picture_notes.lock().unwrap();
+        match note {
+            Some(note) => notes.insert(display, note.to_owned()),
+            None => notes.remove(&display),
+        };
+    }
+
+    fn picture_waits(&self, _display: usize) -> bool {
+        self.picture_waits.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb) -> scrap::Result<()> {
         let digest: [u8; 32] = Sha256::digest(&rgba.raw).into();
         let now = Instant::now();
@@ -485,6 +505,10 @@ impl InvokeUiSession for ViewerPipelineUi {
         if msgtype == "error" || msgtype == "custom-error" || msgtype == "connect-password-prompt" {
             self.update(|state| state.record_error(format!("{msgtype}: {title}: {text}")));
         }
+    }
+
+    fn toast(&self, text: &str) {
+        self.update(|state| state.toasts.push(text.to_owned()));
     }
 
     fn cancel_msgbox(&self, tag: &str) {

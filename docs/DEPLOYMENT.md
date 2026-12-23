@@ -40,8 +40,16 @@ the window of the program.
 
 - The original RustDesk has to be uninstalled first. The two do not install over each other.
 - `hardened.1` to `.6` are replaced only by the setup program, not by the MSI ([what happens then](RELEASE-NOTES.md#windows)).
-- `rustdesk-setup.exe --silent-install` asks nothing and returns 0 for success, 3010 if Windows has to be restarted to finish, and
-  another number for a failure. It never restarts Windows itself.
+- `rustdesk-setup.exe --silent-install` asks nothing and returns 0 for success, 3010 if some old files go only when Windows starts again, and
+  another number for a failure. It does not restart Windows, with one exception: while `hardened.1` to `.6` are replaced, another program
+  deletes the service of RustDesk, and Windows cannot make it again.
+
+### Without a monitor
+
+If no monitor is connected, Windows has no desktop that could be shown. The viewer then says that the other computer has no screen. Files and
+the terminal work all the same. For a picture put a **dummy plug** into a video output of the computer, HDMI or DisplayPort as it has them. It costs
+a few euros, and Windows takes it for a monitor. A monitor that is only switched off is often enough too, but some of them disappear for
+Windows when they are off.
 
 ## On a computer that is not yours
 
@@ -53,8 +61,8 @@ own files and what you had copied in it or on the other computer. It says so if 
 before.
 
 - *Take your computers along:* "Keep settings beside this file" in the settings puts them into a folder on the stick: addresses, names of computers and of
-  users, the addresses of network cards for waking, the paths of unfinished transfers, and how you like the windows. Passwords never get there. Whoever finds
-  the stick can read the rest. If there is such a folder already, for example because somebody else has opened the same file in *Downloads*, the start page
+  users, the addresses of network cards for waking, the paths of unfinished transfers, and how you like the windows. Passwords never get there. The one for a
+  login screen can only be typed, not saved. Whoever finds the stick can read the rest. If there is such a folder already, for example because somebody else has opened the same file in *Downloads*, the start page
   says so, and "Keep nothing this time" leaves it as it was. Opened for one computer, as with `--connect 192.0.2.10`, the viewer only reads the folder.
 - *Windows warns of the file* because nobody known to Microsoft has signed it: *More info*, then *Run anyway*. [Check it](RELEASE-VERIFICATION.md)
   before, on a computer of yours. If the rules of a company allow only installed programs, or *Smart App Control* is on, it does not start.
@@ -125,6 +133,11 @@ other kinds of session.
 prevents that without asking you each time. So do not save the password of an important computer, or use an account of its own for RustDesk. If the
 computer in front of you was infected, set new passwords on all computers that were saved there.
 
+**The login screen.** "Type system password" in the menu of the session types the password of your account there, so that you do not have to do it after
+each restart. The first time it asks for the password, and saves it if you want that; the pencil beside it changes or deletes it. Click into the field for the
+password on the remote computer first, and press Enter yourself: the password goes to wherever the cursor is. It is never typed without that click. What was
+said about saved passwords holds here as well.
+
 ## Wake it from afar
 
 A computer that sleeps can be woken with "Wake up" in its menu. Another of your computers that is awake in the same network sends the
@@ -148,7 +161,13 @@ Logs are in `~/.local/share/logs/RustDesk/` of the account that runs a part, for
 
 Install the new package in the same way, also in the RustDesk terminal over a connection. The old version works until the installation has
 finished; a few seconds later the new one starts and the viewer connects again. If the connection breaks on the way, repeat the command.
-After a power cut, `apt` may ask for `sudo dpkg --configure -a` first.
+
+**After a power cut** during the update the old or the new version runs, but `apt` may refuse every other work. This finishes the update, with the full
+path of the file:
+
+```sh
+sudo sh -c 'dpkg --configure -a; apt install /home/me/rustdesk-1.4.7-hardened.7.deb'
+```
 
 On Ubuntu, a double click on the package only installs RustDesk where it is not there yet. It does not update: the App Center shows the number of
 the new version and "Installed", and the old one stays. Use `apt`.
@@ -158,7 +177,7 @@ the update once more outside of it; `sudo journalctl -u rustdesk-update` shows w
 `apt-utils`, would die halfway, and nobody could connect until a restart. After such an attempt, or to avoid it, with the full path of the file:
 
 ```sh
-sudo systemd-run --collect --unit=rustdesk-update sh -c 'dpkg --configure -a; apt-get install --yes /home/me/rustdesk-1.4.7-hardened.7.deb'
+sudo systemd-run --collect --unit=rustdesk-update --setenv=DEBIAN_FRONTEND=noninteractive sh -c 'dpkg --configure -a; apt-get install --yes /home/me/rustdesk-1.4.7-hardened.7.deb'
 ```
 
 The former password goes on, but it opens less. In these versions it was in the settings of the account that had set it, where all programs of this
@@ -177,6 +196,23 @@ computer has had.
 
 If you removed the old version before you installed this one, all of this is the same. After `apt purge`, nobody can connect until you set a password; choose a
 different one then too.
+
+**If the new version does not serve,** the former one comes back by itself, on systems with systemd. Before the new one serves anybody, it logs
+in to itself with the stored password. If that has not worked after five minutes, it gives its place back, with the settings of before. Once it has
+worked, nothing leads back any more, so nobody can bring an older version with its holes back by crashing the new one.
+
+- *What you see.* For these five minutes nobody can connect. Then the start page of the program, `rustdesk --fork-version` and a message in the viewer name
+  the version that failed, and `sudo journalctl -u rustdesk` says why. `hardened.1` to `.6` cannot show a message; there each terminal of the viewer
+  still begins with the line that the computer has an older version.
+- *What to do.* Install a better version soon, because whatever the new one was to repair is open again. To try the same package once more, write
+  `sudo apt install --reinstall` and the full path of the file; without that word `apt` thinks that it is installed.
+  Do not run `apt autoremove` before that: `apt` counts the libraries of the old version as no longer needed.
+
+**If the desktop ends RustDesk again and again,** or the service crashes, three times in a row, or if the server hangs twice, it goes on without the
+desktop: the terminal and the files work, the picture does not, and the viewer says so. It serves the account whose session is on the screen, with the
+same password as before. After an update from `hardened.6` or older, that is the password of this account until you set a different one. When nobody has
+been connected for ten minutes and no terminal is open, it tries the desktop again. After each failure it waits twice as long, up to a day. To try it at
+once: `sudo systemctl restart rustdesk`. That ends the terminals.
 
 There are no automatic updates. An older version does not install over a newer one; [VERSIONING.md](VERSIONING.md#going-back) says how to
 go back.

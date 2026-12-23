@@ -90,6 +90,14 @@ lazy_static::lazy_static! {
     static ref IS_CM: bool = std::env::args().nth(1) == Some("--cm".to_owned()) || std::env::args().nth(1) == Some("--cm-no-ui".to_owned());
 }
 
+/// The process that works with files with the administrator rights of the user. It speaks like a connection
+/// manager, but serves one session.
+#[cfg(windows)]
+pub const ADMINISTRATOR_FILES_ARG: &str = "--files-as-administrator";
+#[cfg(windows)]
+pub fn is_administrator_files() -> bool {
+    std::env::args().nth(1).as_deref() == Some(ADMINISTRATOR_FILES_ARG)
+}
 pub const SERVICE_OWNED_SERVER_ARG: &str = "--service-owned-server";
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub const CM_LAUNCH_PARENT_ENV: &str = "RUSTDESK_CM_LAUNCH_PARENT";
@@ -1818,9 +1826,14 @@ mod tests {
 
     #[test]
     fn custom_client_config_is_executable_relative() {
+        #[cfg(not(target_os = "windows"))]
         let executable = std::path::Path::new("/opt/rustdesk/bin/rustdesk");
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        let executable = std::path::Path::new(r"C:\Program Files\RustDesk\rustdesk.exe");
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let expected = std::path::Path::new("/opt/rustdesk/bin/custom.txt");
+        #[cfg(target_os = "windows")]
+        let expected = std::path::Path::new(r"C:\Program Files\RustDesk\custom.txt");
         #[cfg(target_os = "macos")]
         let expected = std::path::Path::new("/opt/rustdesk/bin/../Resources/custom.txt");
 

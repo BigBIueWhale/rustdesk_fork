@@ -78,6 +78,11 @@ async fn exchange(
             .handle_msg_from_peer(&bytes, std::time::Instant::now(), viewer, None)
             .await
     );
+    // As the loop does between other messages.
+    while !remote.clips_out.is_empty() {
+        let part = remote.clips_out.next(&viewer.signals()).await.unwrap();
+        remote.clips_out.send(&part, viewer).await.unwrap();
+    }
     let mut barrier = Message::new();
     barrier.set_test_delay(TestDelay {
         time: 371,
@@ -448,6 +453,71 @@ async fn the_pictures_of_an_old_host_are_shown_and_confirmed_as_it_knows_it() {
     }
 }
 
+/// The host lets no more pictures wait for a slow decoder than it takes in a round trip, so it has to know what waits.
+#[tokio::test(flavor = "current_thread")]
+async fn the_host_learns_which_pictures_wait_for_the_decoder() {
+    use crate::viewer_pipeline_smoke_tests::ViewerPipelineUi;
+
+    let (mut viewer, mut host) = keyed_pair().await;
+    let mut handler = Session::<ViewerPipelineUi>::default();
+    handler.ui_handler = ViewerPipelineUi::with_display_count(16);
+    handler.lc.write().unwrap().conn_type = ConnType::DEFAULT_CONN;
+    let (sender, receiver) = client::viewer_command_channel();
+    let (_, refresh) = viewer_video_refresh_channel();
+    let mut remote = Remote::new(handler, receiver, sender, refresh);
+    let now = std::time::Instant::now();
+    let login = login(1).write_to_bytes().unwrap();
+    assert!(remote.handle_msg_from_peer(&login, now, &mut viewer, None).await);
+    // This decoder takes a picture whenever the test says so.
+    assert!(remote.new_video_thread(1, &mut viewer).await);
+    let (video_sender, pictures) = client::video_mailbox();
+    video_sender.tell_progress_to(remote.decoder_progress.clone());
+    let (take, may_take) = std::sync::mpsc::channel::<()>();
+    let decoder = std::thread::spawn(move || {
+        while may_take.recv().is_ok() && pictures.recv().is_some() {}
+    });
+    remote.video_threads.get_mut(&1).unwrap().media_thread = OwnedVideoThread::new("test", video_sender, decoder);
+
+    let (picture, _) = client::video_handler_tests::visible_and_hidden_frames();
+    let frame = |display, generation| {
+        let mut message = Message::new();
+        message.set_video_frame(VideoFrame { display, generation, ..picture.clone() });
+        message.write_to_bytes().unwrap()
+    };
+    async fn told(host: &mut Stream) -> Vec<(i32, u64, u64)> {
+        let mut told = Vec::new();
+        while let Ok(Some(Ok(bytes))) = time::timeout(Duration::from_millis(200), host.next()).await {
+            let message = Message::parse_from_bytes(&bytes).unwrap();
+            if message.has_video_frame_receipt() {
+                let receipt = message.video_frame_receipt();
+                told.push((receipt.display, receipt.generation, receipt.taken));
+            }
+        }
+        told
+    }
+    // Each is a key frame, so the next one replaces it, and the decoder has done with it.
+    for (generation, expected) in [(3, vec![(1, 3, 2)]), (4, vec![(1, 4, 2), (1, 0, 3)])] {
+        assert!(remote.handle_msg_from_peer(&frame(1, generation), now, &mut viewer, None).await);
+        assert_eq!(told(&mut host).await, expected);
+    }
+    // The decoder takes the last one, and waits for the next.
+    take.send(()).unwrap();
+    take.send(()).unwrap();
+    let mut news = Vec::new();
+    while news.is_empty() {
+        remote.decoder_progress.notified().await;
+        assert!(remote.tell_what_decoders_took(&mut viewer).await);
+        news = told(&mut host).await;
+    }
+    assert_eq!(news, [(1, 0, 4)]);
+    assert!(remote.handle_msg_from_peer(&frame(1, 5), now, &mut viewer, None).await);
+    assert_eq!(told(&mut host).await, [(1, 5, 5)], "one message is enough");
+    // Nobody looks at this display.
+    assert!(remote.handle_msg_from_peer(&frame(2, 9), now, &mut viewer, None).await);
+    assert_eq!(told(&mut host).await, [(2, 9, 9)]);
+    drop(take);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn only_the_displays_that_the_viewer_wants_get_a_decoder() {
     use crate::viewer_pipeline_smoke_tests::ViewerPipelineUi;
@@ -504,6 +574,32 @@ async fn only_the_displays_that_the_viewer_wants_get_a_decoder() {
     }
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_computer_without_a_screen_is_told_from_a_fault() {
+    let mut nothing = login(0);
+    let info = nothing.mut_login_response().mut_peer_info();
+    info.displays.clear();
+    info.features.mut_or_insert_default().terminal = true;
+    let bytes = nothing.write_to_bytes().unwrap();
+    for (conn_type, reason) in [
+        (ConnType::DEFAULT_CONN, Some(client::NO_SCREEN)),
+        (ConnType::VIEW_CAMERA, Some("No cameras")),
+        (ConnType::TERMINAL, None),
+        (ConnType::FILE_TRANSFER, None),
+    ] {
+        let (mut viewer, _host) = keyed_pair().await;
+        let mut remote = remote(conn_type);
+        let goes_on = remote.handle_msg_from_peer(&bytes, std::time::Instant::now(), &mut viewer, None).await;
+        assert_eq!(goes_on, reason.is_none(), "{conn_type:?}");
+        // With this title the box offers to connect again.
+        let told: Vec<_> = reason.iter().map(|reason| format!("error: Connection Error: {reason}")).collect();
+        let mut errors = remote.handler.ui_handler.take_errors();
+        // This interface is made for pictures and complains about the other sessions.
+        errors.retain(|error| error.starts_with("error: "));
+        assert_eq!(errors, told);
+    }
+}
+
 /// A host up to hardened.6 names the display that was the main one when its server process began, and begins to capture
 /// it. When it is gone, the viewer has to ask for another one, or every attempt to control that computer ends the same.
 #[tokio::test(flavor = "current_thread")]
@@ -538,20 +634,178 @@ async fn a_display_without_memory_is_asked_for_again_when_there_is_enough() {
         Some(PeerInfo { displays: vec![DisplayInfo::default()], ..Default::default() });
     // Its decoder gets no picture, so only this test changes what it waits for.
     assert!(remote.new_video_thread(0, &mut viewer).await);
-    // Other pictures hold at least this much.
-    let mut others = scrap::picture_memory::Held::default();
-    others.resize(1).unwrap();
-    for (next_try, asks) in [(0, false), (1, false), (usize::MAX, true)] {
-        remote.video_threads[&0].next_try.store(next_try, Ordering::Relaxed);
-        remote.show_what_fits_again();
+    let begun = std::time::Instant::now();
+    // More than there is, and then others give memory back. The one byte is always there. A try that fails makes the next pause longer.
+    for (seconds, needs, asks) in [
+        (0, 0, false),
+        (1, usize::MAX, false),
+        (2, 1, true),
+        (3, 1, false),
+        (4, 1, true),
+        (7, 1, false),
+        (8, 1, true),
+        (15, 1, false),
+        (16, 1, true),
+        (18, 0, false),
+        (19, 1, true),
+    ] {
+        remote.video_threads[&0].picture.needs.store(needs, Ordering::Relaxed);
+        remote.show_what_fits_again(begun + Duration::from_secs(seconds));
         // Without the feature `flutter`, a request is always one for all displays.
         let display = if cfg!(feature = "flutter") {
-            ViewerVideoRefreshRequest::Display(0)
+            ViewerVideoRefreshRequest::KeyFrame(0)
         } else {
             ViewerVideoRefreshRequest::All
         };
-        assert_eq!(requested.try_recv(), asks.then_some(display));
+        assert_eq!(requested.try_recv(), asks.then_some(display), "after {seconds} s");
     }
+
+    // The pause has grown. If other pictures give something back meanwhile, the next try does not wait for its end.
+    let mut others = scrap::picture_memory::Held::default();
+    others.resize(5 << 20).unwrap();
+    let again = begun + Duration::from_secs(1_000);
+    remote.show_what_fits_again(again);
+    while requested.try_recv().is_some() {}
+    remote.show_what_fits_again(again + Duration::from_secs(1));
+    assert_eq!(requested.try_recv(), None);
+    drop(others);
+    remote.show_what_fits_again(again + Duration::from_secs(2));
+    assert!(requested.try_recv().is_some());
+
+    // The new try is no picture yet. If this fails as well, the pause before the next one has to be longer.
+    let picture = remote.video_threads[&0].picture.clone();
+    remote.want_displays(&[0]);
+    assert!(remote.handle_video_refresh(ViewerVideoRefreshRequest::Display(0), &mut viewer).await);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(picture.needs.load(Ordering::Relaxed), 1);
+    // A display that nobody watches needs nothing.
+    remote.want_displays(&[]);
+    for _ in 0..100 {
+        if picture.needs.load(Ordering::Relaxed) == 0 { return; }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the decoder thread did not let go of the display");
+}
+
+/// The host begins its capture anew for the user, and for a decoder only if it is too old to know better.
+#[tokio::test(flavor = "current_thread")]
+async fn a_decoder_asks_for_a_key_frame_and_the_user_for_a_new_capture() {
+    let (mut viewer, mut host) = keyed_pair().await;
+    let mut remote = remote(ConnType::DEFAULT_CONN);
+    let (requests, requested) = viewer_video_refresh_channel();
+    for (request, receipts, is_anew) in [
+        (ViewerVideoRefreshRequest::KeyFrame(1), Some(VideoReceipts::Exact), false),
+        (ViewerVideoRefreshRequest::KeyFrame(1), Some(VideoReceipts::Plain), true),
+        (ViewerVideoRefreshRequest::Display(1), Some(VideoReceipts::Exact), true),
+    ] {
+        requests.request(request).unwrap();
+        remote.video_receipts = receipts;
+        assert!(remote.handle_video_refresh(requested.try_recv().unwrap(), &mut viewer).await);
+        let sent = Message::parse_from_bytes(&host.next().await.unwrap().unwrap()).unwrap();
+        let expected = if is_anew { misc::Union::RefreshVideoDisplay(1) } else { misc::Union::NeedsKeyFrame(1) };
+        assert_eq!(sent.misc().union, Some(expected));
+    }
+    // Both at once are one new capture.
+    use ViewerVideoRefreshRequest::{All, Display, KeyFrame};
+    for (asked, sent) in [
+        (vec![KeyFrame(1), Display(1), KeyFrame(1)], vec![Display(1)]),
+        (vec![KeyFrame(1), KeyFrame(0), KeyFrame(1), Display(2)], vec![Display(2), KeyFrame(1), KeyFrame(0)]),
+        (vec![KeyFrame(1), Display(2), All, KeyFrame(0)], vec![All]),
+    ] {
+        for request in asked { requests.request(request).unwrap(); }
+        assert_eq!(std::iter::from_fn(|| requested.try_recv()).collect::<Vec<_>>(), sent);
+    }
+}
+
+/// An old picture that stands still looks alive.
+#[tokio::test(flavor = "current_thread")]
+async fn a_display_without_a_new_picture_says_so_until_it_has_one() {
+    let (mut viewer, mut host) = keyed_pair().await;
+    let mut remote = remote(ConnType::DEFAULT_CONN);
+    let (requests, mut requested) = viewer_video_refresh_channel();
+    *remote.handler.video_refresh_sender.write().unwrap() = Some(requests);
+    let displays = PeerInfo { displays: vec![DisplayInfo { width: 64, height: 64, ..Default::default() }; 2], ..Default::default() };
+    remote.peer_info.display_count = 2;
+    remote.peer_info.announced_displays = 2;
+    remote.handler.lc.write().unwrap().peer_info = Some(displays);
+    let notes = remote.handler.ui_handler.picture_notes.clone();
+    let noted = || notes.lock().unwrap().clone().into_iter().map(|(display, note)| (display, note.chars().take(20).collect::<String>())).collect::<Vec<_>>();
+    let shows = |remote: &TestRemote, display: usize| {
+        let picture = &remote.video_threads[&display].picture;
+        picture.is_fresh.store(true, Ordering::Relaxed);
+        *picture.last_shown.lock().unwrap() = Some(std::time::Instant::now());
+    };
+    let general = || "There is no new pict".to_owned();
+    let begun = std::time::Instant::now();
+    let after = |seconds: u64| begun + Duration::from_secs(seconds);
+    remote.want_displays(&[0, 1]);
+    // Until the first picture of the session the window waits with a dialog.
+    remote.tell_missing_pictures(after(0));
+    remote.tell_missing_pictures(after(10));
+    assert!(noted().is_empty());
+
+    // Display 0 has a picture. The other one never gets a decoder, because the host sends nothing.
+    assert!(remote.new_video_thread(0, &mut viewer).await);
+    remote.video_threads[&0].media_thread.admit_received_frame(VideoFrame::default(), true, begun);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    shows(&remote, 0);
+    while requested.try_recv().is_some() {}
+    remote.tell_missing_pictures(after(11));
+    assert_eq!(noted(), [(1, general())]);
+    // The request for it can be lost, and then a screen that rests would stay covered. So it is asked for again.
+    let mut asked = Vec::new();
+    for second in 11..200 {
+        remote.tell_missing_pictures(after(second));
+        while let Some(request) = requested.try_recv() {
+            asked.push((second, request));
+        }
+    }
+    // Two questions without an answer: once the host has to begin its capture anew, whatever it thinks of it.
+    use ViewerVideoRefreshRequest::{Display, KeyFrame};
+    let expected = [(11, KeyFrame(1)), (16, KeyFrame(1)), (26, Display(1)), (46, KeyFrame(1)), (86, KeyFrame(1)), (146, KeyFrame(1))];
+    assert_eq!(asked, expected);
+
+    // The host says why, also for a display whose last picture was fine. That is a line on it and no dialog.
+    let says = |display: u32, text: &str| {
+        let mut message = Message::new();
+        message.set_message_box(MessageBox {
+            msgtype: "custom-nook-nocancel-hasclose".into(), title: "No picture".into(), text: text.into(), display, ..Default::default()
+        });
+        message
+    };
+    exchange(&mut remote, &mut viewer, &mut host, &says(2, "There is not enough memory")).await;
+    exchange(&mut remote, &mut viewer, &mut host, &says(1, "The screen cannot be read")).await;
+    assert_eq!(noted(), [(0, "The screen cannot be".to_owned()), (1, "There is not enough ".to_owned())]);
+    assert_eq!(remote.handler.ui_handler.message_boxes(), 0);
+    // One that came before the message and took long to decode says nothing against it.
+    *remote.video_threads[&0].picture.last_shown.lock().unwrap() = Some(begun);
+    remote.tell_missing_pictures(after(12));
+    assert_eq!(noted().len(), 2);
+    // A new picture is the better answer.
+    shows(&remote, 0);
+    remote.tell_missing_pictures(after(12));
+    assert_eq!(noted(), [(1, "There is not enough ".to_owned())]);
+
+    // This computer has no memory for it, and later it has.
+    *remote.video_threads[&0].picture.reason.lock().unwrap() = Some("Not enough of it here".to_owned());
+    remote.tell_missing_pictures(after(13));
+    assert_eq!(noted()[0], (0, "Not enough of it her".to_owned()));
+    *remote.video_threads[&0].picture.reason.lock().unwrap() = None;
+    remote.tell_missing_pictures(after(14));
+    assert_eq!(noted().len(), 1);
+    // Nobody watches the other one any more. And a screen that rests for an hour is no old picture.
+    remote.want_displays(&[0]);
+    remote.tell_missing_pictures(after(3_600));
+    assert!(noted().is_empty());
+
+    // An older host, or a message about all displays.
+    exchange(&mut remote, &mut viewer, &mut host, &says(0, "No format that this")).await;
+    assert_eq!(noted().len(), 1);
+    // A display that does not exist gets nothing.
+    shows(&remote, 0);
+    remote.tell_missing_pictures(after(3_601));
+    exchange(&mut remote, &mut viewer, &mut host, &says(u32::MAX, "x")).await;
+    assert!(remote.no_picture_because.keys().all(|display| matches!(display, None | Some(0 | 1))));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -633,6 +887,88 @@ async fn a_request_for_too_much_of_a_file_has_an_answer() {
         let sent = exchange(&mut remote, &mut viewer, &mut host, &request(100_000_000)).await;
         assert_eq!(sent, answers, "{conn_type:?}");
     }
+}
+
+fn ahead(id: i32, files: &[i32], overwrite: Option<bool>) -> Message {
+    let mut message = Message::new();
+    message.mut_file_response().set_ahead(FileTransferAhead {
+        id,
+        files: files.iter().map(|file_num| AheadFile { file_num: *file_num, size: 1, ..Default::default() }).collect(),
+        overwrite,
+        resumes: true,
+        ..Default::default()
+    });
+    message
+}
+
+fn bundle(id: i32, files: &[i32]) -> Message {
+    let mut message = Message::new();
+    message.mut_file_response().set_bundle(FileTransferBundle {
+        id,
+        files: files.to_vec(),
+        sizes: vec![1; files.len()],
+        data: vec![b'x'; files.len()].into(),
+        ..Default::default()
+    });
+    message
+}
+
+/// What a host says about files before their turn decides nothing here, and concerns only its own job.
+#[tokio::test(flavor = "current_thread")]
+async fn a_host_cannot_abuse_files_that_it_announces() {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.0.join("b"), "mine").unwrap();
+    let (mut viewer, mut host) = keyed_pair().await;
+    let download = |id| {
+        let mut job = fs::TransferJob::new_write(id, fs::JobType::Generic, "/srv".to_owned(), fixture.0.clone(), 0, false,
+            true, true);
+        job.conn_id = -1;
+        job
+    };
+    let mut list = listing(371, &["a", "b", "c"]);
+    list.mut_file_response().mut_dir().piece = Some(FileListPiece::default()).into();
+    let is_cancel = |sent: &[Message], id| matches!(sent, [message]
+        if matches!(&message.file_action().union, Some(file_action::Union::Cancel(cancel)) if cancel.id == id));
+
+    let mut remote = remote(ConnType::FILE_TRANSFER);
+    remote.write_jobs.push(download(371));
+    exchange(&mut remote, &mut viewer, &mut host, &list).await;
+    // Nobody asked for job 9.
+    for message in [ahead(9, &[0], None), bundle(9, &[0])] {
+        assert!(exchange(&mut remote, &mut viewer, &mut host, &message).await.is_empty());
+    }
+    // The host claims that the user replaces everything, and that this is another attempt.
+    let sent = exchange(&mut remote, &mut viewer, &mut host, &ahead(371, &[0, 1], Some(true))).await;
+    let [answer] = sent.as_slice() else { panic!("{sent:?}") };
+    let answers = answer.file_action().ahead_answers();
+    assert_eq!((answers.files.as_slice(), answers.answers.iter().map(|answer| answer.value()).collect::<Vec<_>>()),
+        (&[0, 1][..], vec![file_ahead_answers::Answer::Send as i32, file_ahead_answers::Answer::AtItsTurn as i32]));
+    // It sends the other one nevertheless.
+    let sent = exchange(&mut remote, &mut viewer, &mut host, &bundle(371, &[0, 1])).await;
+    assert!(is_cancel(&sent, 371) && remote.write_jobs.is_empty(), "{sent:?}");
+    assert_eq!(std::fs::read(fixture.0.join("b")).unwrap(), b"mine");
+    assert!(!fixture.0.join("a").exists());
+    // The job is over, and what still comes for it changes nothing.
+    for message in [bundle(371, &[2]), ahead(371, &[2], None)] {
+        assert!(exchange(&mut remote, &mut viewer, &mut host, &message).await.is_empty());
+    }
+
+    // Answers for files that nobody announced end that upload, and not the other one.
+    for id in [5, 6] {
+        use hbb_common::path_style::PathStyle::Unix;
+        let pieces = fs::Pieces { styles: (Unix, Unix), start_at: String::new() };
+        let mut job = fs::TransferJob::new_read_in_pieces(id, fs::JobType::Generic, "/srv".to_owned(), fixture.0.clone(), 0,
+            true, false, true, pieces).unwrap();
+        job.announce_ahead();
+        remote.read_jobs.push(job);
+    }
+    let mut message = Message::new();
+    message.mut_file_action().set_ahead_answers(FileAheadAnswers { id: 5, files: vec![0], answers: vec![
+        file_ahead_answers::Answer::Send.into()], ..Default::default() });
+    let sent = exchange(&mut remote, &mut viewer, &mut host, &message).await;
+    assert!(is_cancel(&sent, 5), "{sent:?}");
+    assert_eq!(remote.read_jobs.iter().map(|job| job.id()).collect::<Vec<_>>(), [6]);
+    remote.read_jobs.clear();
 }
 
 fn asks(action: file_action::Union) -> Data {
@@ -917,6 +1253,310 @@ async fn an_upload_uses_names_that_the_host_can_store() {
     assert!(note.starts_with("2 names changed, e.g. "), "{note}");
     remote.handle_job_status(1, 0, None);
     assert!(remote.changed_names.is_empty(), "the user is told once");
+}
+
+/// A session that has just begun, with a host whose clip is that old. Returns the session and whether it has
+/// asked for that clip. If it has not, it sends its own one.
+async fn begun_with(age: Option<ClipAge>, change: impl FnOnce(&mut TestRemote)) -> (TestRemote, Stream, Stream, bool) {
+    let (mut viewer, mut host) = keyed_pair().await;
+    let mut remote = remote(ConnType::DEFAULT_CONN);
+    change(&mut remote);
+    remote.is_connected = false;
+    let mut message = login(0);
+    message.mut_login_response().mut_peer_info().clipboard_age = age.into();
+    let sent = exchange(&mut remote, &mut viewer, &mut host, &message).await;
+    let is_wanted = |message: &&Message| matches!(&message.union,
+        Some(message::Union::ClipboardNews(news)) if news.kind.enum_value() == Ok(clipboard_news::Kind::Wanted));
+    let asked = sent.iter().filter(is_wanted).count();
+    assert!(asked <= 1 && remote.asked_clip.is_some() == (asked == 1));
+    (remote, viewer, host, asked == 1)
+}
+
+/// What the session was told to send of the clipboard here. There is none where this runs, so nothing follows
+/// the announcement of a copy.
+async fn own_clip(remote: &mut TestRemote) -> Option<Option<ClipAge>> {
+    let mut announced = None;
+    while let Ok(Some(Ok(data))) = timeout(500, remote.receiver.recv()).await {
+        let Data::Message(message) = data else { continue };
+        if wire::is_nothing(&message) { return announced; }
+        announced = announced.or(wire::age_of_copy(&message));
+    }
+    announced
+}
+
+fn age(at_least: u64, at_most: impl Into<Option<u64>>) -> Option<ClipAge> {
+    Some(ClipAge { at_least, at_most: at_most.into(), ..Default::default() })
+}
+
+fn host_clip() -> Message {
+    let mut message = Message::new();
+    message.set_multi_clipboards(MultiClipboards { clipboards: vec![Clipboard { content: b"office".to_vec().into(),
+        ..Default::default() }], ..Default::default() });
+    message
+}
+
+const MINUTE: u64 = 60_000;
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_newest_of_two_clips_wins_when_a_session_begins() {
+    use crate::clipboard::age::testing;
+    let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
+    type Own = fn();
+    let hours_ago: Own = || testing::copied(120 * MINUTE as i64);
+    let just_now: Own = || testing::copied(1_000);
+    let before_start: Own = || testing::there_for(MINUTE as i64);
+    for (host, own, asks) in [
+        (age(40 * MINUTE, 40 * MINUTE), hours_ago, true),
+        (age(40 * MINUTE, 40 * MINUTE), just_now, false),
+        (age(40 * MINUTE, 40 * MINUTE), before_start, false),
+        (age(1_000, 1_000), before_start, true),
+        // Somebody at the host may have copied it long ago.
+        (age(0, None), hours_ago, false),
+        (age(0, None), testing::nothing, true),
+        // A host without a clip, with an earlier version, or with the clipboard off.
+        (None, hours_ago, false),
+        (None, testing::nothing, false),
+        (age(40 * MINUTE, 40 * MINUTE), testing::unknown, false),
+    ] {
+        own();
+        let (mut remote, _viewer, _host, asked) = begun_with(host.clone(), |_| {}).await;
+        assert_eq!(asked, asks, "{host:?}");
+        // Never both, and never none.
+        assert_eq!(own_clip(&mut remote).await.is_none(), asks, "{host:?}");
+    }
+    // The own clip tells its age, so that it does not get younger over there.
+    testing::copied(5 * MINUTE as i64);
+    let (mut remote, ..) = begun_with(None, |_| {}).await;
+    let told = own_clip(&mut remote).await.unwrap().unwrap();
+    assert!((5 * MINUTE..6 * MINUTE).contains(&told.at_least) && told.at_most == Some(told.at_least));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_session_without_a_clipboard_asks_for_nothing() {
+    use crate::clipboard::age::testing;
+    let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
+    testing::nothing();
+    let view_only = |remote: &mut TestRemote| remote.handler.lc.write().unwrap().get_config().view_only.v = true;
+    let switched_off = |remote: &mut TestRemote| {
+        let mut lc = remote.handler.lc.write().unwrap();
+        lc.get_config().disable_clipboard.v = true;
+        lc.get_config().enable_file_copy_paste.v = false;
+    };
+    let refused = |remote: &mut TestRemote| {
+        *remote.handler.server_clipboard_enabled.write().unwrap() = false;
+        *remote.handler.server_file_transfer_enabled.write().unwrap() = false;
+    };
+    for closed in [&view_only as &dyn Fn(&mut TestRemote), &switched_off, &refused] {
+        let (mut remote, _viewer, _host, asked) = begun_with(age(1, 1), closed).await;
+        assert!(!asked && own_clip(&mut remote).await.is_none());
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_clip_of_the_host_comes_only_if_it_is_still_the_newest() {
+    use crate::clipboard::age::{self, testing};
+    let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
+    let nothing = wire::news(clipboard_news::Kind::Nothing);
+    let files = clip(crate::clipboard_file::unix_file_clip::get_format_list());
+    for (answer, copied_meanwhile) in [(host_clip(), false), (host_clip(), true), (files.clone(), false), (files, true),
+        (nothing, false)] {
+        testing::copied(120 * MINUTE as i64);
+        let (mut remote, mut viewer, mut host, asked) = begun_with(age(40 * MINUTE, 40 * MINUTE), |remote| {
+            // Each clip is one that the user has not been told of.
+            remote.handler.lc.write().unwrap().id = format!("host-{:016x}", hbb_common::rand::random::<u64>());
+        }).await;
+        assert!(asked);
+        if copied_meanwhile { testing::copied(0); }
+        let sent = exchange(&mut remote, &mut viewer, &mut host, &answer).await;
+        assert!(remote.asked_clip.is_none());
+        let here = age::of_clip().unwrap().at_most.unwrap();
+        let toasts = remote.handler.ui_handler.take_toasts();
+        if wire::is_nothing(&answer) {
+            // Then the host gets what is here, although it is older.
+            assert!(own_clip(&mut remote).await.is_some() && toasts.is_empty() && here >= 120 * MINUTE);
+        } else if copied_meanwhile {
+            assert!(sent.is_empty() && toasts.is_empty() && here < MINUTE, "{sent:?}");
+        } else {
+            assert_eq!(toasts, ["What was copied on the remote computer 40 minutes ago can be pasted here now."]);
+            assert!((40 * MINUTE..41 * MINUTE).contains(&here), "it has become younger or older");
+            assert!(own_clip(&mut remote).await.is_none());
+            // The next one is new, and needs no words.
+            let _ = exchange(&mut remote, &mut viewer, &mut host, &host_clip()).await;
+            assert!(age::of_clip().unwrap().at_most.unwrap() < MINUTE && remote.handler.ui_handler.take_toasts().is_empty());
+        }
+    }
+}
+
+/// It may list a large folder for minutes, or a stalled line holds up a large picture. The older clip from here
+/// must not replace the newer one meanwhile.
+#[tokio::test(flavor = "current_thread")]
+async fn only_a_host_with_nothing_gets_the_older_clip() {
+    use crate::clipboard::age::testing;
+    let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
+    let files = crate::clipboard_file::unix_file_clip::get_format_list();
+    let mut part = Message::new();
+    part.set_clipboard_part(ClipboardPart { clip: 1, size: 100, data: vec![0; 10].into(), ..Default::default() });
+    testing::copied(120 * MINUTE as i64);
+    let (mut remote, mut viewer, mut host, asked) = begun_with(age(40 * MINUTE, 40 * MINUTE), |_| {}).await;
+    assert!(asked);
+    for heard in [wire::news_of_copy(age(40 * MINUTE, 40 * MINUTE).unwrap()), part] {
+        assert!(exchange(&mut remote, &mut viewer, &mut host, &heard).await.is_empty());
+        remote.handle_local_clipboard_msg(&mut viewer, files.clone()).await;
+        remote.announce_waiting_files(&mut viewer).await;
+        assert!(remote.asked_clip.is_some() && own_clip(&mut remote).await.is_none());
+    }
+    let nothing = wire::news(clipboard_news::Kind::Nothing);
+    assert!(exchange(&mut remote, &mut viewer, &mut host, &nothing).await.is_empty());
+    assert!(remote.asked_clip.is_none() && own_clip(&mut remote).await.is_some());
+}
+
+/// A large clip of the host is on its way when the user copies something here, and then something else there.
+#[tokio::test(flavor = "current_thread")]
+async fn a_new_copy_of_the_host_is_not_as_old_as_the_one_before() {
+    use crate::clipboard::age::{self as ages, testing};
+    let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
+    let files = clip(crate::clipboard_file::unix_file_clip::get_format_list());
+    for (copy, is_announced) in [(host_clip(), true), (files, true), (host_clip(), false)] {
+        testing::copied(120 * MINUTE as i64);
+        let (mut remote, mut viewer, mut host, asked) = begun_with(age(40 * MINUTE, 40 * MINUTE), |_| {}).await;
+        assert!(asked);
+        let told = wire::news_of_copy(age(40 * MINUTE, 40 * MINUTE).unwrap());
+        let _ = exchange(&mut remote, &mut viewer, &mut host, &told).await;
+        testing::copied(10_000);
+        if is_announced {
+            let _ = exchange(&mut remote, &mut viewer, &mut host, &wire::news(clipboard_news::Kind::Copied)).await;
+        }
+        let _ = exchange(&mut remote, &mut viewer, &mut host, &copy).await;
+        // Without the announcement it is the earlier one.
+        assert_eq!(ages::of_clip().unwrap().at_most.unwrap() < 5_000, is_announced);
+    }
+}
+
+/// Something else can have been copied at the host since it has named the age of its clip.
+#[tokio::test(flavor = "current_thread")]
+async fn what_the_host_has_said_last_counts() {
+    use crate::clipboard::age::{self as ages, testing};
+    let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
+    let files = crate::clipboard_file::unix_file_clip::get_format_list();
+    for (told, expected) in [(age(5 * MINUTE, 5 * MINUTE), 5 * MINUTE), (None, 0)] {
+        testing::copied(120 * MINUTE as i64);
+        let (mut remote, mut viewer, mut host, asked) = begun_with(age(40 * MINUTE, 40 * MINUTE), |remote| {
+            remote.handler.lc.write().unwrap().id = format!("host-{:016x}", hbb_common::rand::random::<u64>());
+        }).await;
+        assert!(asked);
+        remote.handle_local_clipboard_msg(&mut viewer, files.clone()).await;
+        let news = told.clone().map_or_else(|| wire::news(clipboard_news::Kind::Copied), wire::news_of_copy);
+        assert!(exchange(&mut remote, &mut viewer, &mut host, &news).await.is_empty());
+        // The files here are older than a copy that was just made there.
+        assert_eq!(remote.unannounced_files.is_some(), told.is_some());
+        let _ = exchange(&mut remote, &mut viewer, &mut host, &host_clip()).await;
+        let here = ages::of_clip().unwrap().at_most.unwrap();
+        assert!((expected..expected + MINUTE).contains(&here), "{here}");
+        assert_eq!(remote.handler.ui_handler.take_toasts().len(), usize::from(told.is_some()));
+        assert!(own_clip(&mut remote).await.is_none());
+    }
+}
+
+/// It has copied a drawing, for example, in a form that no session carries. The older clip from here would
+/// destroy it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_newer_clip_that_the_host_cannot_send_stays_there() {
+    use crate::clipboard::age::testing;
+    let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
+    let files = crate::clipboard_file::unix_file_clip::get_format_list();
+    let answer = wire::nothing_to_give(age(40 * MINUTE, 40 * MINUTE));
+    for copied_meanwhile in [false, true] {
+        testing::copied(120 * MINUTE as i64);
+        let (mut remote, mut viewer, mut host, asked) = begun_with(age(40 * MINUTE, 40 * MINUTE), |_| {}).await;
+        assert!(asked);
+        remote.handle_local_clipboard_msg(&mut viewer, files.clone()).await;
+        if copied_meanwhile { testing::copied(0); }
+        assert!(exchange(&mut remote, &mut viewer, &mut host, &answer).await.is_empty());
+        assert!(remote.asked_clip.is_none() && own_clip(&mut remote).await.is_none());
+        // Only the files that were copied before that are given up.
+        assert_eq!(remote.unannounced_files.is_some(), copied_meanwhile);
+        // The host has only said that no files are there, and the answer to an earlier question still comes.
+        let _ = exchange(&mut remote, &mut viewer, &mut host, &host_clip()).await;
+        let here = crate::clipboard::age::of_clip().unwrap().at_most.unwrap();
+        let expected = if copied_meanwhile { 0 } else { 40 * MINUTE };
+        assert!((expected..expected + MINUTE).contains(&here), "{here}");
+    }
+}
+
+/// The connection manager of a Windows host makes a Windows viewer announce its files when a session begins.
+#[tokio::test(flavor = "current_thread")]
+async fn older_files_wait_for_the_clip_of_the_host() {
+    use crate::clipboard::age::testing;
+    let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
+    let files = crate::clipboard_file::unix_file_clip::get_format_list();
+    for host_has_clip in [true, false] {
+        testing::copied(120 * MINUTE as i64);
+        let (mut remote, mut viewer, mut host, asked) = begun_with(age(40 * MINUTE, 40 * MINUTE), |_| {}).await;
+        assert!(asked);
+        remote.handle_local_clipboard_msg(&mut viewer, files.clone()).await;
+        remote.announce_waiting_files(&mut viewer).await;
+        let answer = if host_has_clip { host_clip() } else { wire::news(clipboard_news::Kind::Nothing) };
+        assert!(exchange(&mut remote, &mut viewer, &mut host, &answer).await.is_empty());
+        remote.announce_waiting_files(&mut viewer).await;
+        time::sleep(Duration::from_millis(600)).await;
+        remote.announce_waiting_files(&mut viewer).await;
+        let sent = exchange(&mut remote, &mut viewer, &mut host, &wire::news(clipboard_news::Kind::Nothing)).await;
+        assert_eq!(sent, if host_has_clip { vec![] } else { vec![clip(files.clone())] });
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_user_hears_of_a_clip_once_and_not_after_each_reconnect() {
+    use crate::clipboard::age::testing;
+    let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
+    for (host, told) in [("office", 1), ("office", 0), ("server", 1), ("office", 0)] {
+        // The clip was taken from the clipboard when the network was gone.
+        testing::nothing();
+        let (mut remote, mut viewer, mut host_side, asked) = begun_with(age(40 * MINUTE, 40 * MINUTE), |remote| {
+            remote.handler.lc.write().unwrap().id = format!("told-once-{host}");
+        }).await;
+        assert!(asked);
+        let _ = exchange(&mut remote, &mut viewer, &mut host_side, &host_clip()).await;
+        assert_eq!(remote.handler.ui_handler.take_toasts().len(), told, "{host}");
+    }
+}
+
+/// What the user copies while the host is asked goes there at once, and a paste there waits for nothing else.
+#[tokio::test(flavor = "current_thread")]
+async fn files_copied_while_the_host_is_asked_go_at_once() {
+    use crate::clipboard::age::testing;
+    let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
+    testing::copied(120 * MINUTE as i64);
+    let (mut remote, mut viewer, mut host, asked) = begun_with(age(40 * MINUTE, 40 * MINUTE), |_| {}).await;
+    assert!(asked);
+    testing::copied(0);
+    let files = crate::clipboard_file::unix_file_clip::get_format_list();
+    remote.handle_local_clipboard_msg(&mut viewer, files.clone()).await;
+    let unrelated = clip(clipboard::ClipboardFile::FormatListResponse { msg_flags: 1 });
+    assert_eq!(exchange(&mut remote, &mut viewer, &mut host, &unrelated).await, [clip(files)]);
+}
+
+/// The host brings files that were copied there while this session could not have them.
+#[tokio::test(flavor = "current_thread")]
+async fn files_that_come_late_do_not_replace_a_newer_copy() {
+    use crate::clipboard::age::{self as ages, testing};
+    let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
+    let files = clip(crate::clipboard_file::unix_file_clip::get_format_list());
+    for (own_age, taken) in [(120 * MINUTE, true), (MINUTE, false)] {
+        testing::copied(own_age as i64);
+        let (mut remote, mut viewer, mut host, asked) = begun_with(None, |_| {}).await;
+        assert!(!asked && own_clip(&mut remote).await.is_some());
+        let news = wire::news_of_copy(age(40 * MINUTE, 40 * MINUTE).unwrap());
+        assert!(exchange(&mut remote, &mut viewer, &mut host, &news).await.is_empty());
+        let _ = exchange(&mut remote, &mut viewer, &mut host, &files).await;
+        let here = ages::of_clip().unwrap().at_most.unwrap();
+        let expected = if taken { 40 * MINUTE } else { own_age };
+        assert!((expected..expected + MINUTE).contains(&here), "{here}");
+        // Nobody has asked, so nobody is told, and what comes next is new.
+        assert!(remote.handler.ui_handler.take_toasts().is_empty() && remote.told_clip.is_none());
+        let _ = exchange(&mut remote, &mut viewer, &mut host, &host_clip()).await;
+        assert!(ages::of_clip().unwrap().at_most.unwrap() < MINUTE);
+    }
 }
 
 #[tokio::test]

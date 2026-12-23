@@ -22,8 +22,13 @@ use std::{
 const FOLDER: &str = "RustDesk Viewer settings";
 const LOCK: &str = "in use";
 const UNFINISHED: &str = "new";
-/// In the settings of a computer the password in two forms, and in the local ones the tickets.
-const SECRETS: [&str; 3] = ["password_prs", "password", "tickets"];
+/// In the settings of a computer the password in two forms and the one for its login screen, and in the local ones the tickets.
+const SECRETS: [&str; 4] = ["password_prs", "password", "system_password", "tickets"];
+/// Which proxy the viewer uses. Its file has a password as well.
+const PROXY: &str = "_proxy";
+/// In place of the password of the proxy. Nothing can open this, so the viewer says that the password has to be entered again.
+/// Without it, the user name would go to the proxy with an empty one, and a few of these lock an account.
+const NOT_KEPT: &str = "not kept";
 const NOT_FROM_HERE: [&str; 3] =
     [keys::OPTION_ALLOW_AUTO_RECORD_OUTGOING, keys::OPTION_ALLOW_AUTO_RECORD_INCOMING, keys::OPTION_VIDEO_SAVE_DIRECTORY];
 const MAX_BYTES: u64 = 1 << 20;
@@ -190,16 +195,21 @@ pub(super) fn follow(path: &Path) {
 /// The name in the folder for a file of the settings. Whatever is not known here does not leave the memory.
 fn name_of(path: &Path) -> Option<PathBuf> {
     let name = path.strip_prefix(Config::path("")).ok()?;
-    let is_known = [Config::file_("_local"), Config::file_("_default"), Config2::file()].iter().any(|file| file == path);
+    let known = [Config::file_("_local"), Config::file_("_default"), Config::file_(PROXY), Config2::file()];
+    let is_known = known.iter().any(|file| file == path);
     let is_computer = name.parent() == Some(Path::new(PEERS)) && name.extension().map_or(false, |end| end == "toml");
     (is_known || is_computer).then(|| name.to_owned())
 }
 
 /// What may go there, and come from there.
-fn allowed(settings: &[u8]) -> Option<String> {
+fn allowed(name: &Path, settings: &[u8]) -> Option<String> {
     let mut settings: toml::Table = toml::from_str(std::str::from_utf8(settings).ok()?).ok()?;
+    let had_password = settings.get("password").map_or(false, |password| password.as_str() != Some(""));
     for secret in SECRETS {
         settings.remove(secret);
+    }
+    if had_password && Config::path(name) == Config::file_(PROXY) {
+        settings.insert("password".to_owned(), NOT_KEPT.into());
     }
     if let Some(options) = settings.get_mut("options").and_then(|options| options.as_table_mut()) {
         for option in NOT_FROM_HERE {
@@ -303,7 +313,7 @@ impl Place {
 
     fn read(&self) {
         for file in &self.before {
-            let text = file.bytes.as_ref().and_then(|bytes| allowed(bytes));
+            let text = file.bytes.as_ref().and_then(|bytes| allowed(&file.name, bytes));
             match (text, memory::instead_of_files()) {
                 (Some(text), Some(mut files)) => files.write_at(&Config::path(&file.name), text.as_bytes(), file.changed),
                 _ => log::error!("One of the settings beside the viewer cannot be read"),
@@ -338,7 +348,7 @@ impl Place {
         let Some(settings) = settings else {
             return remove_file(&self.folder.join(name));
         };
-        self.replace(name, allowed(&settings).ok_or(io::ErrorKind::InvalidData)?.as_bytes(), None)
+        self.replace(name, allowed(name, &settings).ok_or(io::ErrorKind::InvalidData)?.as_bytes(), None)
     }
 
     /// Whenever the stick is pulled out, there is the old one or the new one. The folder itself has to be there.

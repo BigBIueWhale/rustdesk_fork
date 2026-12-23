@@ -338,9 +338,15 @@ for test in $(cd test/kotlin; find . -name '*Test.kt' -printf '%P\n' | sort); do
 done
 """
 
-# Messages between two windows of the program: every answer and every refusal, and that nothing of them stays in memory.
-WINDOW_CHANNEL = r"""plugin=flutter/third_party/desktop_multi_window/linux
+# Messages between two windows of the program: every answer and every refusal, and that nothing of them stays in memory. Before that,
+# a call for a window that is gone, and that it waits for its turn.
+WINDOW_CHANNEL = r"""plugin=flutter/third_party/window_manager/linux
 engine=/opt/flutter/bin/cache/artifacts/engine/linux-x64
+g++ -std=c++14 -Wall -Wextra -Wno-unused-parameter -I$engine -I$plugin/include $plugin/test/window_manager_shutdown_test.cc \
+    $plugin/window_manager_plugin.cc -L$engine -Wl,-rpath,$engine -lflutter_linux_gtk $(pkg-config --cflags --libs gtk+-3.0) \
+    -o /tmp/window-manager
+timeout 60 /tmp/window-manager
+plugin=flutter/third_party/desktop_multi_window/linux
 g++ -std=c++14 -Wall -Wextra -fsanitize=address -fno-omit-frame-pointer -I$engine -I$plugin \
     scripts/test-linux-window-channel.cc $plugin/window_channel.cc -L$engine -Wl,-rpath,$engine -lflutter_linux_gtk \
     -Wl,--wrap=fl_method_channel_invoke_method_finish -Wl,--wrap=fl_method_channel_invoke_method \
@@ -466,6 +472,20 @@ def features_of(tree):
     return re.findall(r"^([a-z_-]+) = \[", "".join(re.findall(r"^\[features\]\n(.*?)(?=^\[|\Z)", text, re.M | re.S)), re.M)
 
 
+def bridge_digest(tree, lane, image):
+    """What the bridge in `lane` depends on: also the files with the types that it names."""
+    digest = hashlib.sha256(image.name.encode())
+    names = ["src/flutter_ffi.rs", "flutter/pubspec.lock"]
+    bridge = lane / "bridge/src/bridge_generated.rs"
+    if bridge.exists():
+        modules = {tuple(path.split("::")[1:-1]) for path in re.findall(r"^use (crate::[\w:]+);", bridge.read_text(), re.M)}
+        places = [place for module in sorted(modules) for place in (f"src/{'/'.join(module)}.rs", f"src/{'/'.join(module)}/mod.rs")]
+        names += [place for place in places if (tree / place).is_file()]
+    for name in names:
+        digest.update((tree / name).read_bytes())
+    return digest.hexdigest()
+
+
 def main():
     arguments, tree = sys.argv[1:], SCRIPTS.parent
     if arguments[:1] == ["-C"]:
@@ -529,13 +549,10 @@ def main():
             sys.exit(f"fast: failed with status {status}")
 
     if kind in ("bridge", "flutter", "test") or set(checks) - {"linux"} or testing and "flutter" in rest[1].split(","):
-        digest = hashlib.sha256(image.name.encode())
-        for name in ("src/flutter_ffi.rs", "flutter/pubspec.lock"):
-            digest.update((tree / name).read_bytes())
         made = lane / "bridge-made-from"
-        if kind == "bridge" or not made.exists() or made.read_text() != digest.hexdigest():
+        if kind == "bridge" or not made.exists() or made.read_text() != bridge_digest(tree, lane, image):
             run(BRIDGE)
-            made.write_text(digest.hexdigest())
+            made.write_text(bridge_digest(tree, lane, image))
     failed = []
     for name in checks:
         print(f"fast: check {name}", flush=True)

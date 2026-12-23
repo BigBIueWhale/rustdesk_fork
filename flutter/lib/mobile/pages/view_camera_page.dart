@@ -414,6 +414,7 @@ class _ViewCameraPageState extends State<ViewCameraPage>
               right: 10,
               child: QualityMonitor(gFFI.qualityMonitorModel),
             ),
+            PictureNotice(gFFI),
             SilenceNotice(gFFI),
             SizedBox(
               width: 0,

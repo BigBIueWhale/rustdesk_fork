@@ -480,7 +480,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "Háttérkép eltávolítása bejövő munkameneteknél"),
         ("Test", "Teszt"),
         ("display_is_plugged_out_msg", "A képernyő nincs csatlakoztatva, váltson az első képernyőre."),
-        ("No displays", "Nincsenek kijelzők"),
         ("Open in new window", "Megnyitás új ablakban"),
         ("Show displays as individual windows", "Kijelzők megjelenítése egyedi ablakokként"),
         ("Use all my displays for the remote session", "Összes kijelző használata a távoli munkamenethez"),

@@ -46,6 +46,7 @@ DEBIAN_CONTROL_MODES = {
 }
 DEBIAN_DATA_EXECUTABLES = {
     "etc/init.d/rustdesk",
+    "usr/lib/rustdesk-fork/way-back",
     "usr/share/rustdesk/files/manual/rustdesk-service",
     "usr/share/rustdesk/files/openrc/rustdesk",
     "usr/share/rustdesk/files/runit/run",
@@ -105,6 +106,7 @@ DEBIAN_DATA_REQUIRED_FILES = {
     "usr/lib/systemd/system/rustdesk.service",
     "usr/lib/udev/rules.d/60-rustdesk.rules",
     "usr/lib/rustdesk-fork/libxdo.so.3",
+    "usr/lib/rustdesk-fork/way-back",
     "usr/share/applications/rustdesk-link.desktop",
     "usr/share/applications/rustdesk.desktop",
     "usr/share/icons/hicolor/256x256/apps/rustdesk.png",
@@ -582,6 +584,7 @@ def package_flutter_deb(version, bundle, staging, destination):
     for source, target in (
             ('rustdesk.service', 'usr/lib/systemd/system/rustdesk.service'),
             ('rustdesk.init', 'etc/init.d/rustdesk'),
+            ('way-back', 'usr/lib/rustdesk-fork/way-back'),
             ('128x128@2x.png', 'usr/share/icons/hicolor/256x256/apps/rustdesk.png'),
             ('scalable.svg', 'usr/share/icons/hicolor/scalable/apps/rustdesk.svg'),
             ('rustdesk.desktop', 'usr/share/applications/rustdesk.desktop'),
@@ -628,7 +631,9 @@ def build_flutter_windows(features):
         system2('cargo build --locked --release --manifest-path libs/privacy_cover/Cargo.toml --target-dir target')
     licences('windows', 'x64-windows-static')
     os.chdir('flutter')
-    system2('flutter build windows --release')
+    # The packages are resolved before, from the archive that the build brings. Without this, Flutter asks the network once
+    # more, and waits for it without end on a computer that has none.
+    system2('flutter build windows --release --no-pub')
     licences('check', flutter_build_dir + 'data/flutter_assets/NOTICES.Z')
     os.chdir('..')
     shutil.copy2('target/release/rustdesk-privacy-cover.exe', flutter_build_dir_2)

@@ -1,0 +1,33 @@
+vpx_calloc: let the system supply the zeros
+
+Not from upstream. Both encoders reserve room for every token that a picture could have: 16 bytes for each, 199 MB in VP8 and
+400 MB in VP9 for a 4K display. Only a small part is ever written. vpx_calloc cleared all of it by hand, so the system had to
+hand out every page, for each display, and again whenever an encoder starts anew. calloc takes pages that are zero already,
+and they cost nothing before they are used.
+
+diff --git a/vpx_mem/vpx_mem.c b/vpx_mem/vpx_mem.c
+--- a/vpx_mem/vpx_mem.c
++++ b/vpx_mem/vpx_mem.c
+@@ -70,11 +70,19 @@
+ void *vpx_malloc(size_t size) { return vpx_memalign(DEFAULT_ALIGNMENT, size); }
+ 
+ void *vpx_calloc(size_t num, size_t size) {
+-  void *x;
++  void *x = NULL, *addr;
++  uint64_t aligned_size;
+   if (!check_size_argument_overflow(num, size)) return NULL;
++  aligned_size = get_aligned_malloc_size(num * size, DEFAULT_ALIGNMENT);
++  if (!check_size_argument_overflow(1, aligned_size)) return NULL;
+ 
+-  x = vpx_malloc(num * size);
+-  if (x) memset(x, 0, num * size);
++  // The system hands out zeroed pages, and none before it is used.
++  addr = calloc(1, (size_t)aligned_size);
++  if (addr) {
++    x = align_addr((unsigned char *)addr + ADDRESS_STORAGE_SIZE,
++                   DEFAULT_ALIGNMENT);
++    set_actual_malloc_address(x, addr);
++  }
+   return x;
+ }
+ 

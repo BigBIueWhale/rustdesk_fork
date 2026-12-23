@@ -204,10 +204,20 @@ static void desktop_multi_window_plugin_class_init(DesktopMultiWindowPluginClass
 
 static void desktop_multi_window_plugin_init(DesktopMultiWindowPlugin *self) {}
 
+static gboolean handle_in_main_loop(gpointer data) {
+  auto* call = FL_METHOD_CALL(data);
+  desktop_multi_window_plugin_handle_method_call(
+      DESKTOP_MULTI_WINDOW_PLUGIN(g_object_get_data(G_OBJECT(call), "plugin")), call);
+  return G_SOURCE_REMOVE;
+}
+
+// Flutter also calls this in the middle of drawing: while it waits for a picture of the right size, it does what else is due
+// (fl_compositor_opengl_render in 3.47.9). A window that is hidden or made just then takes the GL context away from it, and the
+// program aborts. So every call waits for its turn in the main loop, which does not run meanwhile. Their order stays.
 static void method_call_cb(FlMethodChannel *channel, FlMethodCall *method_call,
                            gpointer user_data) {
-  DesktopMultiWindowPlugin *plugin = DESKTOP_MULTI_WINDOW_PLUGIN(user_data);
-  desktop_multi_window_plugin_handle_method_call(plugin, method_call);
+  g_object_set_data_full(G_OBJECT(method_call), "plugin", g_object_ref(user_data), g_object_unref);
+  g_idle_add_full(G_PRIORITY_DEFAULT, handle_in_main_loop, g_object_ref(method_call), g_object_unref);
 }
 
 void desktop_multi_window_plugin_register_with_registrar_internal(

@@ -113,6 +113,9 @@ fn is_small(data: &Data) -> bool {
         | Data::ClipboardFileEnabled(_)
         | Data::ChatMessage { .. }
         | Data::VoiceCallEvent(_) => true,
+        // The viewer waits for the files. The manager looks for itself what is on the clipboard then.
+        #[cfg(target_os = "windows")]
+        Data::AnnounceCopiedFiles => true,
         _ => false,
     }
 }
@@ -121,7 +124,7 @@ fn is_small(data: &Data) -> bool {
 /// questions and answers about files that only the lost one knew.
 fn is_about_copied_files(_data: &Data) -> bool {
     #[cfg(target_os = "windows")]
-    if let Data::ClipboardFile(_) = _data {
+    if let Data::ClipboardFile(_) | Data::ClipboardAnswerComes = _data {
         return true;
     }
     false
@@ -129,7 +132,12 @@ fn is_about_copied_files(_data: &Data) -> bool {
 
 /// Of a state only the last one counts.
 fn is_outdated_by(earlier: &Data, later: &Data) -> bool {
-    matches!((earlier, later), (Data::ClipboardFileEnabled(_), Data::ClipboardFileEnabled(_)))
+    match (earlier, later) {
+        (Data::ClipboardFileEnabled(_), Data::ClipboardFileEnabled(_)) => true,
+        #[cfg(target_os = "windows")]
+        (Data::AnnounceCopiedFiles, Data::AnnounceCopiedFiles) => true,
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -226,6 +234,25 @@ mod tests {
         drop(sender);
         timeout_at(Instant::now() + Duration::from_secs(5), backlog.sleep(60.0)).await.unwrap();
         assert!(backlog.is_closed());
+    }
+
+    /// The manager may still be starting when the viewer asks for them.
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn the_wish_for_copied_files_waits_once_and_holds_up_nothing() {
+        let (sender, receiver) = mpsc::channel(9);
+        let mut backlog = CmBacklog::new(receiver);
+        for data in [Data::AnnounceCopiedFiles, chat(0), Data::AnnounceCopiedFiles] {
+            sender.send(data).await.unwrap();
+        }
+        backlog.sleep(0.1).await;
+        sender.send(chat(1)).await.unwrap();
+        backlog.sleep(0.1).await;
+        backlog.begin_again(None);
+        drop(sender);
+        let mut told = Vec::new();
+        while let Some(data) = backlog.recv().await { told.push(matches!(data, Data::AnnounceCopiedFiles)); }
+        assert_eq!(told, [false, true, false]);
     }
 
     /// The viewer sends `TryEmpty` to all its other sessions whenever files are copied in one of them.

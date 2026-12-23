@@ -12,6 +12,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter_hbb/common/widgets/administrator_rights.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
@@ -22,6 +23,7 @@ import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/models/desktop_render_texture.dart';
+import 'package:flutter_hbb/models/taken_rgba.dart';
 import 'package:flutter_hbb/models/terminal_model.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
@@ -418,6 +420,9 @@ class FfiModel with ChangeNotifier {
 
   /// For how many seconds the remote computer has not answered, or 0.
   final silentSeconds = 0.obs;
+
+  /// Why these displays get no new picture.
+  final pictureNotes = <int, String>{}.obs;
   bool isRefreshing = false;
 
   Timer? timerScreenshot;
@@ -448,6 +453,14 @@ class FfiModel with ChangeNotifier {
   bool get isPeerLinux => _pi.platform == kPeerPlatformLinux;
 
   bool get viewOnly => _viewOnly;
+
+  /// Whether what is typed and clicked here goes to the remote computer. It is
+  /// not sent while that does not answer, see [SilenceNotice].
+  bool takesInput() =>
+      silentSeconds.value == 0 &&
+      parent.target?.connType == ConnType.defaultConn &&
+      keyboard &&
+      !viewOnly;
   bool get showMyCursor => _showMyCursor;
 
   set inputBlocked(v) {
@@ -593,6 +606,7 @@ class FfiModel with ChangeNotifier {
     waitForImageDialogShow.value = true;
     waitForFirstImage.value = true;
     silentSeconds.value = 0;
+    pictureNotes.clear();
     isRefreshing = false;
     timerScreenshot?.cancel();
     timerScreenshot = null;
@@ -830,6 +844,14 @@ class FfiModel with ChangeNotifier {
       await updatePrivacyMode(evt, sessionId, peerId);
     } else if (name == 'silence') {
       silentSeconds.value = int.parse(evt['seconds']);
+    } else if (name == 'picture_note') {
+      final display = int.parse(evt['display']);
+      final String note = evt['text'];
+      if (note.isEmpty) {
+        pictureNotes.remove(display);
+      } else if (pictureNotes[display] != note) {
+        pictureNotes[display] = note;
+      }
     } else if (name == 'cancel_msgbox') {
       cancelMsgBox(evt, sessionId);
     } else if (name == 'on_url_scheme_received') {
@@ -1323,7 +1345,13 @@ class FfiModel with ChangeNotifier {
                 owner.connType == ConnType.portForward
             ? null
             : owner.viewCloseCallback(sessionId),
-        reconnect: retryGeneration == null ? null : retry,
+        // If nothing tries again by itself, the owner still can, for example
+        // after somebody there has ended the session.
+        reconnect: retryGeneration != null
+            ? retry
+            : title == 'Connection Error'
+                ? (_, id) => connectAgain(id)
+                : null,
         reconnectTimeout: retryGeneration == null ? null : _reconnects);
     if (retryGeneration != null) {
       _timer = Timer(Duration(seconds: _reconnects), () {
@@ -1334,6 +1362,19 @@ class FfiModel with ChangeNotifier {
     } else {
       _reconnects = 1;
     }
+  }
+
+  /// Connects this session again, because the owner has changed what he asks the computer for.
+  void connectAgain(SessionID sessionId) {
+    final owner = parent.target;
+    if (owner == null || !owner.isCurrentSession(sessionId)) return;
+    if (owner.connType == ConnType.fileTransfer) {
+      owner.fileModel.jobController.pauseTransfers(sessionId);
+    }
+    _timer?.cancel();
+    _timer = null;
+    _reconnectScheduleAuthority.replaceAutomaticRetry(requested: false);
+    _performReconnect(owner.dialogManager, sessionId);
   }
 
   void _performReconnect(
@@ -1362,7 +1403,7 @@ class FfiModel with ChangeNotifier {
     waitForImageTimer = Timer(Duration(milliseconds: 1500), () {
       if (!_isCurrentSession(sessionId)) return;
       if (waitForFirstImage.isTrue && !isRefreshing) {
-        bind.sessionInputOsPassword(sessionId: sessionId, value: '');
+        bind.sessionClickForPicture(sessionId: sessionId);
       }
     });
     bind.sessionOnWaitingForImageDialogShow(sessionId: sessionId);
@@ -1571,7 +1612,19 @@ class FfiModel with ChangeNotifier {
     if (isMobile) {
       virtualMouseMode.loadOptions();
     }
+    Map<String, dynamic> features = json.decode(evt['features']);
+    _pi.features.privacyMode = features['privacy_mode'] == true;
+    _pi.features.fileListPieces = features['file_list_pieces'] == true;
+    _pi.features.isAdministrator = features['is_administrator'] == true;
+    void tellMissingRights() {
+      final text = evt['no_administrator'] as String? ?? '';
+      if (isCache || text.isEmpty) return;
+      showMsgBox(expectedSessionId, 'custom-nook-nocancel-hasclose',
+          AdministratorRights.label, text, '', false, parent.target!.dialogManager);
+    }
+
     if (connType == ConnType.fileTransfer) {
+      tellMissingRights();
       await parent.target?.fileModel.onReady(expectedSessionId);
       if (!isCurrentDisplayTopology(
           expectedSessionId, topologyRevision)) return;
@@ -1581,6 +1634,7 @@ class FfiModel with ChangeNotifier {
       for (final model in models) {
         model.onReady();
       }
+      tellMissingRights();
     } else if (connType == ConnType.defaultConn ||
         connType == ConnType.viewCamera) {
       List<Display> newDisplays = [];
@@ -1623,9 +1677,6 @@ class FfiModel with ChangeNotifier {
         waitForFirstImage.value = true;
         isRefreshing = false;
       }
-      Map<String, dynamic> features = json.decode(evt['features']);
-      _pi.features.privacyMode = features['privacy_mode'] == true;
-      _pi.features.fileListPieces = features['file_list_pieces'] == true;
       if (!isCache) {
         _pi.setResolutions(evt['resolutions']);
       }
@@ -4864,7 +4915,7 @@ class RgbaPresenter<Owner> {
     required this.sessionId,
     required this.clientOwnerId,
     required SessionEventQueue<Owner> sessionEvents,
-    required Uint8List? Function(int display, int publication) takeLatest,
+    required TakenRgba? Function(int display, int publication) takeLatest,
     required Future<void> Function() requestFrame,
   })  : _ffi = ffi,
         _sessionEvents = sessionEvents,
@@ -4879,7 +4930,7 @@ class RgbaPresenter<Owner> {
   final SessionID clientOwnerId;
   final FFI _ffi;
   final SessionEventQueue<Owner> _sessionEvents;
-  final Uint8List? Function(int display, int publication) _takeLatest;
+  final TakenRgba? Function(int display, int publication) _takeLatest;
   final Future<void> Function() _requestFrame;
   int _replacements = 0;
   int _requests = 0;
@@ -4898,9 +4949,24 @@ class RgbaPresenter<Owner> {
     final handlerEntryUs = stageClock?.elapsedMicroseconds;
     _traceSoftwareRgbaStage(
         'dart-drain-started', sessionId, display, publication, stageClock);
-    final bytes = _takeLatest(display, publication);
+    final taken = _takeLatest(display, publication);
     // The mailbox was re-armed, replaced or retired since this announcement.
-    if (bytes == null) return;
+    if (taken == null) return;
+    try {
+      await _presentTaken(display, publication, taken.bytes,
+          ownsLane: ownsLane,
+          stageClock: stageClock,
+          handlerEntryUs: handlerEntryUs);
+    } finally {
+      // The engine has a copy of its own by now, or nobody wants the picture.
+      taken.release();
+    }
+  }
+
+  Future<void> _presentTaken(int display, int publication, Uint8List bytes,
+      {required bool Function() ownsLane,
+      required Stopwatch? stageClock,
+      required int? handlerEntryUs}) async {
     _traceSoftwareRgbaStage(
         'native-mailbox-taken', sessionId, display, publication, stageClock);
     final takeCompleteUs = stageClock?.elapsedMicroseconds;
@@ -6395,6 +6461,8 @@ class Features {
   bool privacyMode = false;
   // Transfers list their files in pieces, which also have the empty folders.
   bool fileListPieces = false;
+  // The files or the terminal of this session have the administrator rights of the user there.
+  bool isAdministrator = false;
 }
 
 const kInvalidDisplayIndex = -1;

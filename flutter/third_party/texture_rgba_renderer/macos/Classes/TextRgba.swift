@@ -173,6 +173,10 @@ import Foundation
         }
     }
 
+    @objc public func isFramePending() -> Bool {
+        queue.sync { framePending }
+    }
+
     @objc public func markFrameAvaliable(
         data: Data,
         width: Int,

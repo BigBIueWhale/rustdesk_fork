@@ -10,7 +10,7 @@ import 'package:flutter_hbb/desktop/widgets/material_mod_popup_menu.dart' as mod
 import 'package:flutter_hbb/desktop/widgets/menu_button.dart' as menu_button;
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/file_model.dart';
-import 'package:flutter_hbb/models/model.dart' show FFI;
+import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/native_model.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -35,7 +35,16 @@ class _Binding implements RustdeskImpl {
   }
 }
 
+class _Model extends ChangeNotifier implements FfiModel {
+  @override
+  final pi = PeerInfo();
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class _Session implements FFI {
+  @override
+  final FfiModel ffiModel = _Model();
   @override
   final SessionID sessionId = const Uuid().v4obj();
   bool current = true;

@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/desktop/widgets/unasked_window.dart';
 import 'package:flutter_hbb/main.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/cm_file_model.dart';
@@ -42,12 +43,14 @@ class _DesktopServerPageState extends State<DesktopServerPage>
   @override
   void initState() {
     windowManager.addListener(this);
+    windowManager.addListener(unaskedWindow);
     super.initState();
   }
 
   @override
   void dispose() {
     windowManager.removeListener(this);
+    windowManager.removeListener(unaskedWindow);
     super.dispose();
   }
 
@@ -93,7 +96,7 @@ class _DesktopServerPageState extends State<DesktopServerPage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    return MultiProvider(
+    return unaskedWindow.around(MultiProvider(
       providers: [
         ChangeNotifierProvider.value(value: gFFI.serverModel),
         ChangeNotifierProvider.value(value: gFFI.chatModel),
@@ -102,7 +105,10 @@ class _DesktopServerPageState extends State<DesktopServerPage>
         builder: (context, serverModel, child) {
           final body = Scaffold(
             backgroundColor: Theme.of(context).colorScheme.background,
-            body: ConnectionManager(),
+            body: Column(children: [
+              Expanded(child: ConnectionManager()),
+              unaskedWindow.line(onTap: gFFI.chatModel.requestChatInputFocus),
+            ]),
           );
           return isLinux
               ? buildVirtualWindowFrame(context, body)
@@ -116,7 +122,7 @@ class _DesktopServerPageState extends State<DesktopServerPage>
                   ));
         },
       ),
-    );
+    ));
   }
 
   @override
@@ -140,7 +146,9 @@ class ConnectionManagerState extends State<ConnectionManager> {
           if (client.unreadChatMessageCount.value > 0) {
             WidgetsBinding.instance.addPostFrameCallback((_) {
               client.unreadChatMessageCount.value = 0;
-              gFFI.chatModel.showChatPage(MessageKey(client.peerId, client.id));
+              // A call can change to this tab too, while the owner types.
+              gFFI.chatModel.showChatPage(MessageKey(client.peerId, client.id),
+                  takeFocus: false);
             });
           }
           windowManager.setTitle(getWindowNameWithId(client.peerId));
@@ -215,39 +223,45 @@ class ConnectionManagerState extends State<ConnectionManager> {
                         borderWidth;
                 final realChatPageWidth =
                     constrains.maxWidth - realClosedWidth;
-                final row = Row(children: [
-                  if (constrains.maxWidth >
-                      kConnectionManagerWindowSizeClosedChat.width)
-                    Consumer<ChatModel>(
-                        builder: (_, model, child) => SizedBox(
-                              width: realChatPageWidth,
-                              child: buildSidePage(),
-                            )),
-                  SizedBox(
-                      width: realClosedWidth,
-                      child: SizedBox(
-                          width: realClosedWidth,
-                          child: pageView)),
-                ]);
                 return Container(
                   color: Theme.of(context).scaffoldBackgroundColor,
-                  child: row,
+                  child: Consumer<ChatModel>(builder: (_, model, child) {
+                    final sidePage = constrains.maxWidth >
+                            kConnectionManagerWindowSizeClosedChat.width
+                        ? buildSidePage()
+                        : null;
+                    return Row(children: [
+                      if (sidePage != null)
+                        SizedBox(width: realChatPageWidth, child: sidePage),
+                      SizedBox(
+                          key: const ValueKey('page'),
+                          width: sidePage == null
+                              ? constrains.maxWidth
+                              : realClosedWidth,
+                          child: pageView),
+                    ]);
+                  }),
                 );
               },
             ),
           );
   }
 
-  Widget buildSidePage() {
+  /// A terminal or a tunnel has none: the viewer has no chat there, and nobody would read what the owner writes.
+  Widget? buildSidePage() {
     final selected = gFFI.serverModel.tabController.state.value.selected;
     if (selected < 0 || selected >= gFFI.serverModel.clients.length) {
-      return Offstage();
+      return null;
     }
-    final clientType = gFFI.serverModel.clients[selected].type_();
-    if (clientType == ClientType.file) {
-      return _FileTransferLogPage();
-    } else {
-      return ChatPage(type: ChatPageType.desktopCM);
+    switch (gFFI.serverModel.clients[selected].type_()) {
+      case ClientType.file:
+        return _FileTransferLogPage();
+      case ClientType.remote:
+      case ClientType.camera:
+        return ChatPage(type: ChatPageType.desktopCM);
+      case ClientType.terminal:
+      case ClientType.portForward:
+        return null;
     }
   }
 
@@ -829,22 +843,29 @@ class CmControlPanel extends StatelessWidget {
             ],
           ),
         ),
-        Row(
-          children: [
-            Expanded(
-              child: buildButton(context,
-                  color: Colors.redAccent,
-                  onClick: handleDisconnect,
-                  text: 'Disconnect',
-                  icon: Icon(
-                    Icons.link_off_rounded,
-                    color: Colors.white,
-                    size: 14,
-                  ),
-                  textColor: Colors.white),
-            ),
-          ],
-        )
+        if (client.onlyShown)
+          Text(
+            translate(
+                'The other computer asked for administrator rights. Only it can end this session.'),
+            textAlign: TextAlign.center,
+          ).marginSymmetric(horizontal: 8)
+        else
+          Row(
+            children: [
+              Expanded(
+                child: buildButton(context,
+                    color: Colors.redAccent,
+                    onClick: handleDisconnect,
+                    text: 'Disconnect',
+                    icon: Icon(
+                      Icons.link_off_rounded,
+                      color: Colors.white,
+                      size: 14,
+                    ),
+                    textColor: Colors.white),
+              ),
+            ],
+          )
       ],
     ).marginOnly(bottom: buttonBottomMargin);
   }

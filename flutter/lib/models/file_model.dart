@@ -839,7 +839,14 @@ class FileController {
 
   Future<void> close(SessionID expectedSessionId) async {
     if (sessionId != expectedSessionId) return;
-    // save config
+    // Every kind of session closes this. One that has shown no folder must not forget the last ones.
+    if (directory.value.path.isNotEmpty) await _saveView(expectedSessionId);
+    if (sessionId != expectedSessionId) return;
+    directory.value.clear();
+    options.value.clear();
+  }
+
+  Future<void> _saveView(SessionID expectedSessionId) async {
     Map<String, String> msgMap = {};
     msgMap[isLocal ? "local_dir" : "remote_dir"] = directory.value.path;
     msgMap[isLocal ? "local_show_hidden" : "remote_show_hidden"] =
@@ -849,8 +856,6 @@ class FileController {
           sessionId: expectedSessionId, name: msg.key, value: msg.value);
       if (sessionId != expectedSessionId) return;
     }
-    directory.value.clear();
-    options.value.clear();
   }
 
   void toggleShowHidden(
@@ -998,17 +1003,8 @@ class FileController {
     }
   }
 
-  String _openingFailure(Object error) {
-    final reason = switch (error) {
-      TimeoutException() => 'Timeout',
-      FfiException(:final message) => message,
-      StateError(:final message) => message,
-      FormatException(:final message) => message,
-      _ => 'Failed',
-    };
-    // The text comes from the other computer.
-    return "${_translate('Error')}: ${_translate(reason.characters.take(200).string)}";
-  }
+  String _openingFailure(Object error) =>
+      "${_translate('Error')}: ${fileErrorText(error, translateText: _translate)}";
 
   void pushHistory() {
     if (history.isNotEmpty && history.last == directory.value.path) {
@@ -1257,14 +1253,9 @@ class FileController {
         if (jobID == null) return;
         title = _translate("Not an empty directory");
         manager?.showLoading(_translate("Waiting"));
-        final fd = await fileFetcher.fetchDirectoryRecursiveToRemove(
-            jobID, item.path, items.isLocal, true,
-            expectedSessionId: selectedSessionId);
+        final fd = await _listToRemove(
+            jobID, item.path, isWindows, selectedSessionId);
         if (!_isCurrentSession(selectedSessionId)) return;
-        if (fd.path.isEmpty) {
-          fd.path = item.path;
-        }
-        fd.format(isWindows);
         manager?.dismissAll();
         if (fd.entries.isEmpty) {
           final deleteJobId = jobController.addDeleteDirJob(
@@ -1388,12 +1379,9 @@ class FileController {
         before += entries.length;
         final listId = jobController.allocateJobId(selectedSessionId);
         if (listId == null) return;
-        final next = await fileFetcher.fetchDirectoryRecursiveToRemove(
-            listId, item.path, items.isLocal, true,
-            expectedSessionId: selectedSessionId);
+        final next = await _listToRemove(
+            listId, item.path, isWindows, selectedSessionId);
         if (!_isCurrentSession(selectedSessionId)) return;
-        if (next.path.isEmpty) next.path = item.path;
-        next.format(isWindows);
         entries = next.entries
             .map(_FileOperationEntry.fromEntry)
             .toList(growable: false);
@@ -1411,6 +1399,20 @@ class FileController {
     if (_isCurrentSession(selectedSessionId)) {
       await refresh(expectedSessionId: selectedSessionId);
     }
+  }
+
+  /// What is in [folder], to be deleted there. The list comes from the other
+  /// computer, but nothing outside of the folder that the user has chosen is
+  /// deleted.
+  Future<FileDirectory> _listToRemove(
+      int id, String folder, bool isWindows, SessionID session) async {
+    final fd = await fileFetcher.fetchDirectoryRecursiveToRemove(
+        id, folder, isLocal, true,
+        expectedSessionId: session);
+    fd.path = folder;
+    if (!isLocal) fd.checkPathsBelow(isWindows);
+    fd.format(isWindows);
+    return fd;
   }
 
   Future<bool?> _showRemoveDialog(
@@ -1550,8 +1552,13 @@ class FileController {
 
   Future<bool> createDir(String path, {SessionID? expectedSessionId}) async {
     final selectedSessionId = expectedSessionId ?? sessionId;
-    return await createDirWithRemote(path, !isLocal,
+    final created = await createDirWithRemote(path, !isLocal,
         expectedSessionId: selectedSessionId);
+    // This is no transfer, whose end would refresh the list.
+    if (created) {
+      unawaited(refresh(expectedSessionId: selectedSessionId, quiet: true));
+    }
+    return created;
   }
 
   Future<void> renameAction(Entry item, bool isLocal,
@@ -1621,13 +1628,15 @@ class FileController {
                 fileNum: 0,
                 dispatch: () => _requests.renameFile(selectedSessionId,
                     actionId, ownedItem.path, newName, renameRemotely));
+            unawaited(
+                refresh(expectedSessionId: selectedSessionId, quiet: true));
           } catch (error) {
             if (!current()) {
               debugPrint("Rename failed after dialog retirement: $error");
               return;
             }
             setState(() {
-              errorText = error.toString();
+              errorText = fileErrorText(error, translateText: _translate);
             });
             return;
           } finally {
@@ -1672,6 +1681,19 @@ class FileController {
       textEditingController.dispose();
     }
   }
+}
+
+/// Why something with files has failed, for the user.
+String fileErrorText(Object error, {String Function(String) translateText = translate}) {
+  final reason = switch (error) {
+    TimeoutException() => 'Timeout',
+    FfiException(:final message) => message,
+    StateError(:final message) => message,
+    FormatException(:final message) => message,
+    _ => 'Failed',
+  };
+  // The text comes from the other computer.
+  return translateText(reason.characters.take(200).string);
 }
 
 const _kOneWayFileTransferError = 'one-way-file-transfer-tip';
@@ -2838,6 +2860,20 @@ class FileDirectory {
       if (!PathUtil.isSingleName(entry.name, isWindows)) {
         throw FormatException(
             'The other computer listed an invalid file name', entry.name);
+      }
+    }
+  }
+
+  // The list of a whole folder names what is below it, for example `sub\a.txt`.
+  void checkPathsBelow(bool isWindows) {
+    for (final entry in entries) {
+      final names = entry.name.split(isWindows ? RegExp(r'[/\\]') : '/');
+      if (!names.every((name) =>
+          PathUtil.isSingleName(name, isWindows) &&
+          !(isWindows && name.contains(':')))) {
+        throw FormatException(
+            'The other computer listed a file outside of the folder',
+            entry.name);
       }
     }
   }

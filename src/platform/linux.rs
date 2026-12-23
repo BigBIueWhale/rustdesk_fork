@@ -1,5 +1,6 @@
 use super::{CursorData, ResultType};
 pub(crate) mod connections;
+pub(crate) mod crashes;
 mod descriptors;
 mod native_context;
 pub(crate) mod own_child;
@@ -11,6 +12,7 @@ mod plasma;
 mod service_child_account;
 mod screen;
 mod systemd;
+mod trial;
 mod wallpaper;
 mod xrandr_query;
 #[cfg(test)]
@@ -28,11 +30,13 @@ pub(crate) use connections::Passed;
 pub(crate) use descriptors::{block_on_without_waits, refuse_descriptors};
 pub use screen::{inherited_links, take_links};
 pub use systemd::stored_ports;
+pub use trial::failed_update;
 pub use wishes::{ask_restart, forget_restart, is_updating, LIMIT_OF_UPDATE};
 pub use service_child::take_supervisor_link;
 pub(crate) use service_child::{follow_supervisor, is_current_child, update_service_child, ServiceChildState};
 pub use wallpaper::WallPaperRemover;
 pub use hbb_common::platform::linux::*;
+use crate::{direct_service::door::DoorState, ipc::SensitivePassword};
 use hbb_common::{
     anyhow::anyhow,
     bail,
@@ -856,10 +860,20 @@ fn is_system_environment(key: &OsStr) -> bool {
     })
 }
 
+/// Whom a new server child serves.
+#[derive(Clone, Copy)]
+enum Visitors<'a> {
+    /// Whoever comes to the public port.
+    Of(&'a PublicPort),
+    /// Only the service itself, with this password. See `trial`.
+    Trial(&'a SensitivePassword),
+}
+
 fn try_start_server_(
     desktop: &Desktop,
     principal: ServiceChildPrincipal,
-    public_port: &PublicPort,
+    visitors: Visitors,
+    pause_without_desktop: Option<Duration>,
 ) -> ResultType<Arc<ServiceChild>> {
     let parent_pid = hbb_common::libc::pid_t::try_from(std::process::id())
         .map_err(|_| anyhow!("Service supervisor pid does not fit pid_t"))?;
@@ -911,6 +925,9 @@ fn try_start_server_(
         .env("TERM", service_child_terminal_type());
     service_child_account::pass(&mut command, parent_pid, credentials.as_ref(), &of_the_user);
     configure_service_child_pre_exec(&mut command, parent_pid)?;
+    if let Some(pause) = pause_without_desktop {
+        crashes::tell_child(&mut command, pause);
+    }
     let own_ends = wishes::begin()?;
     own_ends.pass(&mut command);
     let screen = if desktop.is_wayland() {
@@ -924,14 +941,24 @@ fn try_start_server_(
     let child = ServiceChild::launch(
         &mut command,
         uid,
-        desktop.is_wayland() && matches!(desktop.username.as_str(), "gdm" | "sddm"),
+        desktop.was_of_root(),
         crate::direct_service::guesses::server_secret(),
-        public_port.door.state(),
-        crate::ipc::read_linux_service_child_state,
+        match visitors {
+            Visitors::Of(port) => port.door.state(),
+            Visitors::Trial(_) => DoorState::Open,
+        },
+        |was_of_root| match visitors {
+            Visitors::Of(_) => crate::ipc::read_linux_service_child_state(was_of_root),
+            Visitors::Trial(password) => Ok(ServiceChildState::with(password)),
+        },
     );
     drop((own_ends, screen));
     match &child {
-        Ok(child) => public_port.serve_with(child),
+        Ok(child) => {
+            if let Visitors::Of(public_port) = visitors {
+                public_port.serve_with(child);
+            }
+        }
         Err(_) => {
             wishes::end();
             screen::end();
@@ -963,6 +990,7 @@ fn start_server(
     principal: ServiceChildPrincipal,
     server: &mut Option<Arc<ServiceChild>>,
     public_port: &PublicPort,
+    pause_without_desktop: Option<Duration>,
 ) {
     let account = match principal {
         ServiceChildPrincipal::RootService => 0,
@@ -971,7 +999,7 @@ fn start_server(
     if !service_child::may_start(account) {
         return;
     }
-    match try_start_server_(desktop, principal, public_port) {
+    match try_start_server_(desktop, principal, Visitors::Of(public_port), pause_without_desktop) {
         Ok(child) => *server = Some(child),
         Err(err) => {
             log::error!("Failed to start server: {}", err);
@@ -1208,6 +1236,45 @@ pub fn start_os_service() -> ResultType<()> {
     // Before any program is started, which would inherit it.
     let stored_ports = systemd::take_stored_ports();
 
+    let mut public_port = PublicPort::new(stored_ports)
+        .map_err(|err| anyhow!("Failed to start the reception: {err}"))?;
+    let nobody = Desktop::default();
+    let is_on_trial = trial::is_due();
+    if is_on_trial && running.load(Ordering::SeqCst) {
+        // It is new after each start of the computer.
+        crate::ipc::make_folder_of_service()
+            .map_err(|err| anyhow!("The service gets no folder for its sockets: {err}"))?;
+        public_port.open_first(&mut notification);
+        // When the computer starts, the logins wait for this service.
+        notification.ready()
+            .map_err(|err| anyhow!("Failed to notify systemd of service readiness: {err}"))?;
+        let is_ready = || {
+            if let Err(err) = notification.alive() {
+                log::debug!("systemd took no sign of life: {err}");
+            }
+            public_port.look_after(None, &mut notification);
+            if trial::has_lost_password() {
+                bail!("it does not find the password that the former version had");
+            }
+            if let Some(err) = public_port.door.failure() {
+                bail!("it cannot open its port: {err}");
+            }
+            Ok(())
+        };
+        let start = |password: &SensitivePassword| {
+            try_start_server_(&nobody, ServiceChildPrincipal::RootService, Visitors::Trial(password), None)
+        };
+        if let Err(err) = trial::serves(trial::LIMIT, &running, is_ready, start, trial::lets_owner_in) {
+            trial::go_back(&err);
+            bail!("Nobody can log in to this version: {err}");
+        }
+        if !running.load(Ordering::SeqCst) {
+            return Ok(notification.stopping()?);
+        }
+    }
+
+    // Until here nobody has reached this service, not even root. So no other account could make the trial
+    // fail, and no setting has changed that the former version would not know.
     let (ipc_startup_tx, ipc_startup_rx) = mpsc::sync_channel(1);
     let mut ipc_thread = Some(
         std::thread::Builder::new()
@@ -1236,6 +1303,9 @@ pub fn start_os_service() -> ResultType<()> {
         }
         return result;
     }
+    if is_on_trial {
+        trial::passed();
+    }
 
     let mut desktop = Desktop::default();
     let mut sid = "".to_owned();
@@ -1245,11 +1315,11 @@ pub fn start_os_service() -> ResultType<()> {
     let mut root_server_desktop = ServiceChildDesktopIdentity::default();
     let mut user_server_desktop = ServiceChildDesktopIdentity::default();
     let mut monitor = monitor::Monitor::new();
-    let mut public_port = PublicPort::new(stored_ports)
-        .map_err(|err| anyhow!("Failed to start the reception: {err}"))?;
-    let nobody = Desktop::default();
     let mut without_desktop = None;
     let mut service_user = None;
+    let mut crashes = crashes::Crashes::default();
+    let mut crashes_of = String::new();
+    let mut service_crashes = crashes::ServiceCrashes::begin();
     let mut next_sign_of_life = Instant::now();
     let mut result = (|| -> ResultType<()> {
         if running.load(Ordering::SeqCst) {
@@ -1269,7 +1339,16 @@ pub fn start_os_service() -> ResultType<()> {
                 }
                 service_child::stuck_children(0);
             }
-            desktop.refresh();
+            service_crashes.look_after(Instant::now());
+            let child = user_server.as_deref().or(server.as_deref());
+            if service_crashes.pause().is_some() && child.is_some_and(|child| !matches!(child.try_wait(), Ok(None))) {
+                service_crashes.try_desktop_again(Instant::now());
+            }
+            if service_crashes.pause().is_some() {
+                desktop.refresh_account();
+            } else {
+                desktop.refresh();
+            }
             update_active_user_lookup_cache(&desktop);
             let user = desktop.uid.parse().unwrap_or(0);
             if service_user != Some(user) {
@@ -1280,6 +1359,7 @@ pub fn start_os_service() -> ResultType<()> {
             }
             let child = user_server.as_deref().or(server.as_deref());
             if public_port.look_after(child, &mut notification) {
+                crashes.ended(Instant::now(), crashes::End::Hung { has_answered: public_port.has_answered() });
                 stop_server(&mut user_server)?;
                 stop_server(&mut server)?;
             }
@@ -1316,13 +1396,26 @@ pub fn start_os_service() -> ResultType<()> {
                         served,
                         &mut server,
                     )? {
-                        start_server(served, principal, &mut server, &public_port);
+                        start_server(served, principal, &mut server, &public_port, service_crashes.pause());
                     }
                 }
                 Some(principal @ ServiceChildPrincipal::ActiveDesktopUser) => {
                     // try kill subprocess "--server"
                     stop_server(&mut server)?;
 
+                    if crashes_of != served.sid {
+                        // After a crash of the service, this is the first one that it sees.
+                        if !crashes_of.is_empty() {
+                            service_crashes.session_changed();
+                        }
+                        crashes_of = served.sid.clone();
+                        crashes = Default::default();
+                    }
+                    if let Some(Ok(Some(_))) = user_server.as_ref().map(|child| child.try_wait()) {
+                        crashes.ended(Instant::now(), crashes::End::ByItself);
+                    }
+                    let without_screen = served.without_screen();
+                    let served = if crashes.pause().is_some() { &without_screen } else { served };
                     let desktop_identity_changed =
                         update_service_child_desktop_identity(&mut user_server_desktop, served);
 
@@ -1333,7 +1426,9 @@ pub fn start_os_service() -> ResultType<()> {
                         served,
                         &mut user_server,
                     )? {
-                        start_server(served, principal, &mut user_server, &public_port);
+                        let pause = service_crashes.pause().or(crashes.pause());
+                        start_server(served, principal, &mut user_server, &public_port, pause);
+                        crashes.started(Instant::now());
                     }
                 }
                 None => {
@@ -1360,6 +1455,7 @@ pub fn start_os_service() -> ResultType<()> {
                 sid = desktop.sid.clone();
             }
         }
+        service_crashes.end();
         Ok(())
     })();
 
@@ -1531,6 +1627,18 @@ pub fn is_prelogin() -> bool {
     get_user_by_name(&name)
         .map(|user| is_non_login_shell(user.shell()))
         .unwrap_or(false)
+}
+
+pub(super) fn is_login_screen() -> bool {
+    hbb_common::users::get_user_by_uid(hbb_common::users::get_effective_uid()).map_or(false, |user| {
+        is_account_of_login_screen(crate::common::is_service_owned_server_process(), user.shell())
+    })
+}
+
+/// Nobody can log in with the account of a login screen. That also holds for the user of many containers, whose
+/// desktop starts this program itself. At a login screen only the service does that.
+fn is_account_of_login_screen(is_started_by_service: bool, shell: &Path) -> bool {
+    is_started_by_service && is_non_login_shell(shell)
 }
 
 fn is_non_login_shell(shell: &Path) -> bool {
@@ -3242,6 +3350,10 @@ mod desktop {
         pub home: String,
         pub dbus: String,
         pub wl_display: String,
+        /// See `was_of_root()`. What it depends on is unknown without the desktop.
+        pub was_of_root: bool,
+        /// The server child does without it, see `crashes`.
+        pub is_left_alone: bool,
         /// The last reason why no desktop was found, so that the log names each one once.
         pub unknown_because: String,
     }
@@ -3250,6 +3362,24 @@ mod desktop {
         #[inline]
         pub fn is_wayland(&self) -> bool {
             self.protocol == DISPLAY_SERVER_WAYLAND
+        }
+
+        /// Up to hardened.6, root itself served it, with the password in the settings of root.
+        pub fn was_of_root(&self) -> bool {
+            self.was_of_root || self.is_wayland() && matches!(self.username.as_str(), "gdm" | "sddm")
+        }
+
+        /// The same session for a server child that uses nothing of its desktop.
+        pub fn without_screen(&self) -> Self {
+            Self {
+                sid: self.sid.clone(),
+                uid: self.uid.clone(),
+                username: self.username.clone(),
+                home: self.home.clone(),
+                was_of_root: self.was_of_root(),
+                is_left_alone: true,
+                ..Self::default()
+            }
         }
 
         /// Somebody has logged in on a text console, and has started no desktop from there.
@@ -3385,10 +3515,29 @@ mod desktop {
             }
         }
 
+        /// Only whose session is on the screen, for a server child that does without its desktop.
+        pub fn refresh_account(&mut self) {
+            if !self.sid.is_empty() && session_on_screen(&self.sid).is_some() {
+                return;
+            }
+            match controlled_session(&self.sid) {
+                Ok([sid, uid, username, protocol, _]) => {
+                    *self = Self { sid, uid, username, protocol, ..Self::default() }.without_screen();
+                }
+                Err(err) if !self.is_headless() && session_has_ended(&self.sid) => {
+                    log::warn!("The session is gone, and no other can be found yet: {err}");
+                    *self = Self::default().without_screen();
+                }
+                Err(err) => log::debug!("The account at the screen stays as it was: {err}"),
+            }
+        }
+
         fn observe(&self) -> ResultType<Self> {
             let mut desktop = self.clone();
             let on_screen = match self.sid.as_str() {
                 "" => None,
+                // Nothing but its account is known, so everything has to be found anew.
+                _ if self.is_left_alone => None,
                 sid => session_on_screen(sid),
             };
             if on_screen.is_none() {
@@ -3396,7 +3545,7 @@ mod desktop {
                 if sid.is_empty() {
                     return Ok(Self::default());
                 }
-                if desktop.sid != sid {
+                if desktop.sid != sid || desktop.is_left_alone {
                     desktop = Self::default();
                 }
                 desktop.sid = sid;
@@ -3421,6 +3570,20 @@ mod desktop {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// Else nobody gets in at such a login screen with the password of hardened.1.
+        #[test]
+        fn without_its_screen_a_login_screen_keeps_the_password_that_opens_it() {
+            for (username, protocol, is_of_root) in
+                [("gdm", "wayland", true), ("sddm", "wayland", true), ("gdm", "x11", false), ("owner", "wayland", false)]
+            {
+                let desktop = Desktop { username: username.into(), protocol: protocol.into(), ..Default::default() };
+                let without = desktop.without_screen();
+                assert_eq!((desktop.was_of_root(), without.was_of_root()), (is_of_root, is_of_root), "{username}");
+                assert!(!without.is_wayland() && without.is_left_alone && !desktop.is_left_alone);
+                assert_eq!(without.without_screen().was_of_root(), is_of_root);
+            }
+        }
 
         #[test]
         fn r_s11hs_x11_socket_names_and_ambiguity_fail_closed() {
@@ -3666,6 +3829,19 @@ mod desktop {
             assert!(is_non_login_shell(Path::new("/usr/sbin/nologin")));
             assert!(is_non_login_shell(Path::new("/sbin/nologin")));
             assert!(!is_non_login_shell(Path::new("/bin/bash")));
+        }
+
+        /// In many containers the user of the desktop has such a shell, too.
+        #[test]
+        fn a_desktop_that_starts_this_program_itself_is_no_login_screen() {
+            for (is_started_by_service, shell, expected) in [
+                (true, "/bin/false", true),
+                (true, "/bin/bash", false),
+                (false, "/bin/false", false),
+                (false, "/usr/sbin/nologin", false),
+            ] {
+                assert_eq!(is_account_of_login_screen(is_started_by_service, Path::new(shell)), expected, "{shell}");
+            }
         }
     }
 }

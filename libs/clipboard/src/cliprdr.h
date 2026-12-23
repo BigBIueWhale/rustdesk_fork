@@ -18,6 +18,8 @@ extern "C"
 
     /* Copies an answer to a request for a piece of a file, unless its length does not fit (pasted_range.rs). */
     extern int cliprdr_take_range(const void *answer, UINT32 length, void *room, UINT32 space, unsigned long long rest_of_file);
+    /* Whether another piece of an answer has come from this connection since the last call (pasted_range.rs). */
+    extern int cliprdr_answer_is_coming(UINT32 connID);
     /* Gets `length` bytes of a file from `offset` on, or fewer at its end. False: there was no fitting answer. */
     typedef int (*pcReadPiece)(void *paste, unsigned long long offset, UINT32 length, void *room, UINT32 *taken);
     /* Fills `room` with as many pieces as it needs, none longer than what a peer serves (pasted_range.rs). */

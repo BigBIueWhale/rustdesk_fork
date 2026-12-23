@@ -142,7 +142,7 @@ fn a_stick_gets_the_settings_but_no_password() {
         fs::create_dir_all(folder.join(PEERS)).unwrap();
         let known = PeerConfig::path(ID);
         let on_stick = folder.join(PEERS).join(known.file_name().unwrap());
-        fs::write(&on_stick, "password_prs = [1, 2, 3]\n[options]\nalias = 'mine'\n[info]\nplatform = 'Linux'\n").unwrap();
+        fs::write(&on_stick, "password_prs = [1, 2, 3]\nsystem_password = [4, 5, 6]\n[options]\nalias = 'mine'\n[info]\nplatform = 'Linux'\n").unwrap();
         fs::write(folder.join(PEERS).join("broken.toml"), "= = =").unwrap();
         fs::write(folder.join("letter.txt"), "to my aunt").unwrap();
         fs::write(folder.join("OtherApp.toml"), "id = 'x'").unwrap();
@@ -155,6 +155,8 @@ fn a_stick_gets_the_settings_but_no_password() {
         assert_eq!(PeerConfig::peers(None).len(), 1);
         assert_eq!(PeerConfig::read_option(ID, "alias").unwrap(), "mine");
         assert!(!PeerConfig::credential_status(ID).unwrap().has_saved_prs);
+        assert!(!PeerConfig::has_system_password(ID).unwrap());
+        assert!(PeerConfig::save_system_password(ID, "of the login screen").is_err());
 
         // From here on it follows, and what is secret stays in memory.
         let secret = b"a very secret value".to_vec();
@@ -174,6 +176,15 @@ fn a_stick_gets_the_settings_but_no_password() {
         assert_eq!(PeerConfig::load(ID).unwrap().password_prs, secret);
         assert_eq!(LocalConfig::get_ticket(ID), Some(ticket));
         assert!(!texts().contains("password") && !texts().contains("ticket"));
+
+        // The proxy is known at the next computer. Its password is not, and the viewer asks for it there.
+        let proxy = Config::file_("_proxy");
+        store_path(proxy.clone(), toml::from_str::<toml::Table>("address = 'socks5://gate.example:1'\nuser = 'me'\npassword = 'sealed'").unwrap()).unwrap();
+        assert!(fs::read_to_string(folder.join(proxy.file_name().unwrap())).unwrap().contains("gate.example"));
+        assert!(texts().contains("not kept") && !texts().contains("sealed"));
+        assert!(read_config_file::<toml::Table>(&proxy).ok().flatten().unwrap()["password"].as_str() == Some("sealed"));
+        store_path(proxy.clone(), toml::from_str::<toml::Table>("address = 'socks5://gate.example:1'\npassword = ''").unwrap()).unwrap();
+        assert!(!texts().contains("password"));
 
         // Another copy with the same stick reads them, but does not write. Only one of the two can hold the lock.
         let lock = fs::File::open(folder.join("in use")).unwrap();
@@ -250,6 +261,8 @@ fn a_prepared_folder_records_nothing_and_can_be_left_as_it_was() {
         fs::write(&local, format!("[options]\n{options}")).unwrap();
         let theirs = folder.join(PEERS).join("192.0.2.99.toml");
         fs::write(&theirs, "[options]\nalias = 'theirs'\n[info]\nplatform = 'Linux'\n").unwrap();
+        let proxy = folder.join(Config::file_("_proxy").file_name().unwrap());
+        fs::write(proxy, "address = 'http://gate.example:1'\nuser = 'me'\npassword = '00theirs'\n").unwrap();
         let old = SystemTime::now() - Duration::from_secs(86400);
         fs::File::options().write(true).open(&theirs).unwrap().set_modified(old).unwrap();
         let before = texts(&folder);
@@ -259,6 +272,8 @@ fn a_prepared_folder_records_nothing_and_can_be_left_as_it_was() {
         assert_eq!(LocalConfig::get_option("lang"), "de");
         assert_eq!(LocalConfig::get_option(keys::OPTION_ALLOW_AUTO_RECORD_OUTGOING), "");
         assert_eq!(LocalConfig::get_option(keys::OPTION_VIDEO_SAVE_DIRECTORY), "");
+        let proxy = read_config_file::<toml::Table>(&Config::file_("_proxy")).ok().flatten().unwrap();
+        assert_eq!((proxy["address"].as_str(), proxy["password"].as_str()), (Some("http://gate.example:1"), Some("not kept")));
         // What the user chooses himself is in force, and does not get there either.
         LocalConfig::set_option(keys::OPTION_VIDEO_SAVE_DIRECTORY.into(), "/srv/mine".into()).unwrap();
         assert_eq!(LocalConfig::get_option(keys::OPTION_VIDEO_SAVE_DIRECTORY), "/srv/mine");

@@ -19,6 +19,12 @@ pub(crate) type AnnouncedFiles = ();
 
 pub(crate) const FILE_GROUP_DESCRIPTOR_FORMAT: &str = "FileGroupDescriptorW";
 pub(crate) const FILE_CONTENTS_FORMAT: &str = "FileContents";
+/// The list of the descriptors, and after it the paths that have no room in them. Only RustDesk knows it: whoever
+/// has copied something offers it beside the usual list, and Linux and macOS ask for it. The Explorer of Windows
+/// cannot paste such paths.
+pub(crate) const LONG_PATHS_FORMAT: &str = "RustDeskFilePaths";
+/// Windows gives no format an ID of more than 16 bits.
+pub(crate) const LONG_PATHS_FORMAT_ID: i32 = 0x1_5244;
 
 const RESPONSE_OK: i32 = 1;
 const FILE_CONTENTS_SIZE: i32 = 1;
@@ -26,6 +32,8 @@ const FILE_CONTENTS_SIZE_BYTES: usize = std::mem::size_of::<u64>();
 
 /// The longest any local paste waits for its answer.
 const RESPONSE_DEADLINE: Duration = Duration::from_secs(30);
+/// An answer that comes in pieces may take longer, but not for ever: it holds up the program that pastes, and what waits behind it.
+const LONGEST_ANSWER: Duration = Duration::from_secs(600);
 /// How long the late answer to an abandoned file list request is still expected.
 const LATE_ANSWER_WINDOW: Duration = Duration::from_secs(30);
 /// Local pastes read one block at a time, so more than this only accumulates after timeouts.
@@ -37,6 +45,7 @@ struct Announcement {
 }
 
 struct ListRequest {
+    asked: Instant,
     deadline: Instant,
     /// Which of the peer's announcements it asks for.
     announcement: u64,
@@ -46,6 +55,7 @@ struct ContentsRequest {
     stream_id: i32,
     max_bytes: usize,
     exact: bool,
+    asked: Instant,
     deadline: Instant,
 }
 
@@ -74,6 +84,30 @@ pub(crate) fn descriptor_format_id(format_list: &[(i32, String)]) -> Option<i32>
         .map(|(id, _)| *id)
 }
 
+pub fn long_paths_format() -> (i32, String) { (LONG_PATHS_FORMAT_ID, LONG_PATHS_FORMAT.to_owned()) }
+
+/// Which list to ask for, if the paste here can have paths of any length.
+pub fn best_list_format_id(format_list: &[(i32, String)]) -> Option<i32> {
+    let has_long_paths = format_list.contains(&long_paths_format());
+    descriptor_format_id(format_list).map(|usual| if has_long_paths { LONG_PATHS_FORMAT_ID } else { usual })
+}
+
+/// What stands after the descriptors: how many paths, and each with the index of its file and its length.
+pub(crate) fn write_long_paths<'a>(
+    list: &mut Vec<u8>,
+    paths: impl ExactSizeIterator<Item = (usize, &'a [u16])> + Clone,
+) {
+    if paths.len() == 0 { return; }
+    // Growing by itself, it would take twice the memory, and the queue to the connection counts that.
+    list.reserve_exact(4 + paths.clone().map(|(_, path)| 8 + 2 * path.len()).sum::<usize>());
+    list.extend((paths.len() as u32).to_le_bytes());
+    for (index, path) in paths {
+        list.extend((index as u32).to_le_bytes());
+        list.extend((path.len() as u32).to_le_bytes());
+        list.extend(path.iter().flat_map(|unit| unit.to_le_bytes()));
+    }
+}
+
 fn refused(description: &str) -> CliprdrError {
     CliprdrError::InvalidRequest {
         description: description.to_owned(),
@@ -93,6 +127,12 @@ impl FileClipboardExchange {
             descriptor_format_id,
             files,
         });
+    }
+
+    /// The format that the C code knows the announced list by.
+    #[cfg(target_os = "windows")]
+    pub(crate) fn announced_format_id(&self) -> Option<i32> {
+        self.announced.as_ref().map(|announced| announced.descriptor_format_id)
     }
 
     /// The announced list is being sent, so from now on the peer may read the files in it.
@@ -174,6 +214,7 @@ impl FileClipboardExchange {
                 push_bounded(
                     &mut self.list_requests,
                     ListRequest {
+                        asked: now,
                         deadline: now + RESPONSE_DEADLINE,
                         announcement: self.peer_announcements,
                     },
@@ -196,11 +237,24 @@ impl FileClipboardExchange {
                             usize::try_from(*cb_requested).unwrap_or(0)
                         },
                         exact,
+                        asked: Instant::now(),
                         deadline: Instant::now() + RESPONSE_DEADLINE,
                     },
                 );
             }
             _ => {}
+        }
+    }
+
+    /// A piece of an answer has come, so nobody has to give up waiting for it. A large one takes longer than the deadline on a slow
+    /// line.
+    pub(crate) fn answer_is_coming(&mut self) { self.answer_comes_at(Instant::now()) }
+
+    fn answer_comes_at(&mut self, now: Instant) {
+        let requests = self.contents_requests.iter_mut().map(|request| (request.asked, &mut request.deadline))
+            .chain(self.list_requests.iter_mut().map(|request| (request.asked, &mut request.deadline)));
+        for (asked, deadline) in requests.filter(|(_, deadline)| **deadline > now) {
+            *deadline = (now + RESPONSE_DEADLINE).min(asked + LONGEST_ANSWER).max(*deadline);
         }
     }
 
@@ -221,7 +275,9 @@ impl FileClipboardExchange {
                 self.served = None;
                 self.announced
                     .as_ref()
-                    .filter(|announced| announced.descriptor_format_id == *requested_format_id)
+                    .filter(|announced| {
+                        [announced.descriptor_format_id, LONG_PATHS_FORMAT_ID].contains(requested_format_id)
+                    })
                     .map(|_| ())
                     .ok_or_else(|| refused("no such file list was announced to this connection"))
             }
@@ -566,5 +622,31 @@ mod tests {
                 text: String::new(),
             })
             .is_err());
+    }
+    #[test]
+    fn an_answer_that_comes_in_pieces_may_take_longer() {
+        let mut exchange = FileClipboardExchange::default();
+        for stream_id in [1, 2] {
+            exchange.record_local(&contents_request(stream_id, 2, 100));
+        }
+        exchange.record_local(&ClipboardFile::FormatDataRequest { requested_format_id: 1 });
+        let now = Instant::now();
+        // The first one is over, and the second has a moment left.
+        exchange.contents_requests[0].deadline = now;
+        exchange.contents_requests[1].deadline = now + Duration::from_secs(1);
+        exchange.list_requests[0].deadline = now + Duration::from_secs(1);
+        exchange.answer_is_coming();
+        assert!(exchange.contents_requests[1].deadline >= now + RESPONSE_DEADLINE);
+        assert!(exchange.list_requests[0].deadline >= now + RESPONSE_DEADLINE);
+        assert!(exchange.admit(&contents(1, 100)).is_err(), "nobody waits for it any more");
+        // A peer that sends a little now and then holds nobody for ever.
+        // A computer that has just been started knows no moment ten minutes ago, so this one is later.
+        exchange.record_local(&contents_request(3, 2, 100));
+        let asked = exchange.contents_requests[1].asked;
+        let later = asked + LONGEST_ANSWER - Duration::from_secs(5);
+        exchange.contents_requests[1].deadline = later + Duration::from_secs(1);
+        exchange.answer_comes_at(later);
+        assert_eq!(exchange.contents_requests[1].deadline, asked + LONGEST_ANSWER);
+        assert!(exchange.admit(&contents(2, 100)).is_ok());
     }
 }

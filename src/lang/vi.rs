@@ -480,7 +480,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "Xóa hình nền khi có kết nối đến"),
         ("Test", "Kiểm tra"),
         ("display_is_plugged_out_msg", "Màn hình đã bị rút."),
-        ("No displays", "Không có màn hình"),
         ("Open in new window", "Mở trong cửa sổ mới"),
         ("Show displays as individual windows", "Hiển thị mỗi màn hình một cửa sổ"),
         ("Use all my displays for the remote session", "Sử dụng tất cả màn hình của tôi"),

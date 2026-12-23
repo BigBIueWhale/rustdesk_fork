@@ -7,6 +7,7 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/session_event_queue.dart';
+import 'package:flutter_hbb/models/taken_rgba.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:uuid/uuid.dart';
@@ -84,7 +85,10 @@ class _Session implements FFI {
     sessionId: sessionId,
     clientOwnerId: clientOwnerId,
     sessionEvents: events,
-    takeLatest: (display, publication) => frames.remove(publication),
+    takeLatest: (display, publication) {
+      final bytes = frames.remove(publication);
+      return bytes == null ? null : TakenRgba(bytes);
+    },
     requestFrame: () async {},
   );
 

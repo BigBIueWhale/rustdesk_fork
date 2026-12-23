@@ -21,7 +21,6 @@ use ringbuf::{ring_buffer::RbBase, Rb};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    ffi::c_void,
     net::SocketAddr,
     ops::Deref,
     sync::{
@@ -71,7 +70,7 @@ use hbb_common::{
 pub use helper::*;
 use scrap::{
     codec::Decoder,
-    CodecFormat, ImageFormat, ImageRgb, ImageTexture,
+    CodecFormat, ImageFormat, ImageRgb,
 };
 
 #[cfg(not(target_os = "ios"))]
@@ -1017,7 +1016,6 @@ impl ClientClipboardHandler {
         #[cfg(feature = "unix-file-copy-paste")]
         if let Some(urls) = check_clipboard_files(&mut self.ctx, ClipboardSide::Client, false) {
             if !urls.is_empty() {
-                #[cfg(target_os = "macos")]
                 if crate::clipboard::is_file_url_set_by_rustdesk(&urls) {
                     return false;
                 }
@@ -1449,7 +1447,6 @@ impl AudioHandler {
 pub struct VideoHandler {
     decoder: Decoder,
     pub rgb: ImageRgb,
-    pub texture: ImageTexture,
     _display: usize, // useful for debug
 }
 
@@ -1464,9 +1461,8 @@ impl VideoHandler {
                 ImageFormat::ARGB
             };
         VideoHandler {
-            decoder: Decoder::new(format, None),
+            decoder: Decoder::new(format),
             rgb: ImageRgb::new(rgba_format, crate::get_dst_align_rgba()),
-            texture: Default::default(),
             _display,
         }
     }
@@ -1476,7 +1472,6 @@ impl VideoHandler {
     pub fn handle_frame(
         &mut self,
         vf: &VideoFrame,
-        pixelbuffer: &mut bool,
         chroma: &mut Option<Chroma>,
     ) -> ResultType<bool> {
         let format = CodecFormat::from(vf);
@@ -1484,15 +1479,7 @@ impl VideoHandler {
             self.reset(Some(format));
         }
         match &vf.union {
-            Some(frame) => {
-                self.decoder.handle_video_frame(
-                    frame,
-                    &mut self.rgb,
-                    &mut self.texture,
-                    pixelbuffer,
-                    chroma,
-                )
-            }
+            Some(frame) => self.decoder.handle_video_frame(frame, &mut self.rgb, chroma),
             _ => Ok(false),
         }
     }
@@ -1506,7 +1493,7 @@ impl VideoHandler {
         #[cfg(target_os = "macos")]
         self.rgb.set_align(crate::get_dst_align_rgba());
         let format = format.unwrap_or(self.decoder.format());
-        self.decoder = Decoder::new(format, None);
+        self.decoder = Decoder::new(format);
         // The next picture makes it anew. The display may have been left for good.
         self.rgb.clear();
     }
@@ -1818,9 +1805,8 @@ impl LoginConfigHandler {
         self.record_permission = true;
     }
 
-    // R-S18 / Appendix C #22: `should_auto_login` is removed. It returned the PERSISTED os-password
-    // (deleted now) to auto-type into the remote OS on connect — a stored second OS credential. The
-    // manual input_os_password path (operator types a fresh password) is unaffected.
+    // R-S18: nothing here types a password of the system by itself. Only a click does, see
+    // `session_type_saved_system_password`.
 
     fn load_saved_config(&mut self) {
         debug_assert!(self.id.len() > 0);
@@ -2401,12 +2387,7 @@ impl LoginConfigHandler {
     }
 
     pub fn get_supported_decoding(&self) -> SupportedDecoding {
-        Decoder::supported_decodings(
-            Some(&self.id),
-            use_texture_render(),
-            None,
-            &self.mark_unsupported,
-        )
+        Decoder::supported_decodings(Some(&self.id), &self.mark_unsupported)
     }
 
     /// Parse the image quality option.
@@ -2483,6 +2464,11 @@ impl LoginConfigHandler {
         self.features.as_ref().map_or(false, |features| features.file_list_pieces)
     }
 
+    /// Whether the peer answers for files that are announced before their turn.
+    pub fn takes_files_ahead(&self) -> bool {
+        self.features.as_ref().map_or(false, |features| features.files_ahead)
+    }
+
     pub fn is_privacy_mode_supported(&self) -> bool {
         if let Some(features) = &self.features {
             features.privacy_mode
@@ -2504,6 +2490,15 @@ impl LoginConfigHandler {
     pub fn refresh_display(display: usize) -> Message {
         let mut misc = Misc::new();
         misc.set_refresh_video_display(display as _);
+        let mut msg_out = Message::new();
+        msg_out.set_misc(misc);
+        msg_out
+    }
+
+    /// Asks for a key frame, which costs the other viewers less than `refresh_display`.
+    pub fn needs_key_frame(display: usize) -> Message {
+        let mut misc = Misc::new();
+        misc.set_needs_key_frame(display as _);
         let mut msg_out = Message::new();
         msg_out.set_misc(misc);
         msg_out
@@ -2762,6 +2757,7 @@ impl LoginConfigHandler {
             ConnType::FILE_TRANSFER => lr.set_file_transfer(FileTransfer {
                 dir: self.get_remote_dir(),
                 show_hidden: !self.get_option("remote_show_hidden").is_empty(),
+                as_administrator: self.wants_administrator(),
                 ..Default::default()
             }),
             ConnType::VIEW_CAMERA => lr.set_view_camera(Default::default()),
@@ -2774,6 +2770,7 @@ impl LoginConfigHandler {
             ConnType::TERMINAL => {
                 let mut terminal = Terminal::new();
                 terminal.service_id = self.get_option(self.get_key_terminal_service_id());
+                terminal.as_administrator = self.wants_administrator();
                 lr.set_terminal(terminal);
             }
             _ => {}
@@ -2785,12 +2782,7 @@ impl LoginConfigHandler {
     }
 
     pub fn update_supported_decodings(&self) -> Message {
-        let decoding = Decoder::supported_decodings(
-            Some(&self.id),
-            use_texture_render(),
-            None,
-            &self.mark_unsupported,
-        );
+        let decoding = Decoder::supported_decodings(Some(&self.id), &self.mark_unsupported);
         let mut misc = Misc::new();
         misc.set_option(OptionMessage {
             supported_decoding: hbb_common::protobuf::MessageField::some(decoding),
@@ -2810,16 +2802,45 @@ impl LoginConfigHandler {
         &self.id
     }
 
+    /// Terminals with administrator rights are others than those without.
     pub fn get_key_terminal_service_id(&self) -> &'static str {
-        // R-X8/R-X6: the terminal-admin (run-as-administrator) viewer mode is excised, so the terminal
-        // service-id key is always the plain one (the is_terminal_admin distinction is gone).
-        "terminal-service-id"
+        if self.wants_administrator() {
+            "terminal-service-id-administrator"
+        } else {
+            "terminal-service-id"
+        }
+    }
+
+    /// Whether the owner has chosen the administrator rights of a Windows computer for its files, or for its
+    /// terminal. No password goes there for that.
+    pub fn wants_administrator(&self) -> bool {
+        let option = match self.conn_type {
+            ConnType::FILE_TRANSFER => "files-as-administrator",
+            ConnType::TERMINAL => "terminal-as-administrator",
+            _ => return false,
+        };
+        self.get_option(option) == "Y"
+    }
+
+    /// Why this session has only ordinary rights, if it has asked for others.
+    pub fn missing_administrator_rights(&self, pi: &PeerInfo) -> Option<String> {
+        if !self.wants_administrator() || pi.features.is_administrator {
+            return None;
+        }
+        let reason = match pi.features.no_administrator.as_str() {
+            "" => "The RustDesk there is too old for that.".to_owned(),
+            reason => config::bound_peer_config_string(reason),
+        };
+        Some(format!("This session has ordinary rights. {reason}"))
     }
 }
 
 
 pub(crate) enum VideoControl {
+    /// Decode from the next key frame on.
     Reset,
+    /// The same, and nobody waits for that frame.
+    Release,
     RecordScreen(Option<recording::RecordingWriter>),
 }
 
@@ -2858,6 +2879,12 @@ struct VideoMailboxState {
     awaiting_keyframe: bool,
     refresh_requested: bool,
     closed: bool,
+    /// The decoder has nothing to do, so it takes the next frame at once.
+    decoder_is_idle: bool,
+    /// When it took the last one.
+    last_taken: Option<std::time::Instant>,
+    /// Whoever tells the host how far the decoder is.
+    progress: Option<Arc<hbb_common::tokio::sync::Notify>>,
 }
 
 impl Default for VideoMailboxState {
@@ -2869,6 +2896,9 @@ impl Default for VideoMailboxState {
             awaiting_keyframe: true,
             refresh_requested: false,
             closed: false,
+            decoder_is_idle: false,
+            last_taken: None,
+            progress: None,
         }
     }
 }
@@ -2897,6 +2927,13 @@ impl VideoMailboxState {
         self.work
             .retain(|work| matches!(work, VideoWork::Control(_)));
         self.frame_count = 0;
+        self.tell_progress();
+    }
+
+    fn tell_progress(&self) {
+        if let Some(progress) = &self.progress {
+            progress.notify_one();
+        }
     }
 
     fn advance_generation(&mut self) -> bool {
@@ -3040,6 +3077,15 @@ impl VideoMailboxSender {
     }
 
     pub(crate) fn begin_refresh(&self) -> bool {
+        self.begin_anew(VideoControl::Reset)
+    }
+
+    /// Nobody watches this display any more.
+    pub(crate) fn release(&self) -> bool {
+        self.begin_anew(VideoControl::Release)
+    }
+
+    fn begin_anew(&self, control: VideoControl) -> bool {
         let mut state = self.shared.state.lock().unwrap();
         if state.closed {
             return false;
@@ -3052,10 +3098,12 @@ impl VideoMailboxSender {
             state.invalidate_frames()
         };
         if open {
-            state.work.retain(|work| {
-                !matches!(work, VideoWork::Control(VideoControl::Reset))
+            state.work.retain(|work| match work {
+                VideoWork::Control(VideoControl::Reset) => false,
+                VideoWork::Control(VideoControl::Release) => matches!(control, VideoControl::Reset),
+                _ => true,
             });
-            state.work.push_back(VideoWork::Control(VideoControl::Reset));
+            state.work.push_back(VideoWork::Control(control));
         }
         drop(state);
         if open {
@@ -3073,7 +3121,7 @@ impl VideoMailboxSender {
         }
 
         let refresh_required = match &control {
-            VideoControl::Reset => {
+            VideoControl::Reset | VideoControl::Release => {
                 let refresh_required = !state.refresh_requested;
                 if !state.invalidate_frames() {
                     drop(state);
@@ -3109,6 +3157,45 @@ impl VideoMailboxSender {
         (!state.closed).then_some(state.frame_count)
     }
 
+    /// Notifies `progress` whenever a frame does not wait here any longer.
+    pub(crate) fn tell_progress_to(&self, progress: Arc<hbb_common::tokio::sync::Notify>) {
+        self.shared.state.lock().unwrap().progress = Some(progress);
+    }
+
+    /// Whether the decoder would take a frame that arrives now at once.
+    fn takes_at_once(&self) -> bool {
+        let state = self.shared.state.lock().unwrap();
+        state.decoder_is_idle && state.work.is_empty()
+    }
+
+    /// How long frames have been waiting here without the decoder taking one.
+    fn stuck_for(&self, now: std::time::Instant) -> Duration {
+        let state = self.shared.state.lock().unwrap();
+        let oldest = state.work.iter().find_map(|work| match work {
+            VideoWork::Frame(queued) => Some(queued.admitted_at),
+            VideoWork::Control(_) => None,
+        });
+        // A viewer that slept has waited as well, but takes the frame at once.
+        oldest.max(state.last_taken).filter(|_| oldest.is_some()).map_or(Duration::ZERO, |since| {
+            now.saturating_duration_since(since)
+        })
+    }
+
+    /// Whatever comes now cannot be decoded, until a key frame does.
+    fn awaits_key_frame(&self) -> bool { self.shared.state.lock().unwrap().awaiting_keyframe }
+
+    /// The host's number of the oldest frame that the decoder has not taken yet.
+    fn oldest_waiting(&self) -> Option<u64> {
+        let state = self.shared.state.lock().unwrap();
+        if state.decoder_is_idle && state.frame_count == 1 {
+            return None;
+        }
+        state.work.iter().find_map(|work| match work {
+            VideoWork::Frame(queued) => Some(queued.frame.generation),
+            VideoWork::Control(_) => None,
+        })
+    }
+
     pub(crate) fn close(&self) {
         self.shared.close();
     }
@@ -3125,8 +3212,10 @@ impl VideoMailboxReceiver {
         loop {
             let mut state = self.shared.state.lock().unwrap();
             while state.work.is_empty() && !state.closed {
+                state.decoder_is_idle = true;
                 state = self.shared.ready.wait(state).unwrap();
             }
+            let was_idle = std::mem::take(&mut state.decoder_is_idle);
             if state.closed {
                 return None;
             }
@@ -3143,6 +3232,10 @@ impl VideoMailboxReceiver {
                         return None;
                     };
                     state.frame_count = frame_count;
+                    state.last_taken = Some(std::time::Instant::now());
+                    if !was_idle {
+                        state.tell_progress();
+                    }
                     if state.awaiting_keyframe || frame.generation != state.generation {
                         continue;
                     }
@@ -3159,6 +3252,25 @@ impl VideoMailboxReceiver {
                 }
             }
         }
+    }
+
+    /// Waits until the window has taken the picture, as `is_taken` tells. A window that is hidden never does, so this returns
+    /// false after a while. Whoever ends the session, or wants something else from the decoder, does not wait for that.
+    fn wait_for_window(&self, is_taken: impl Fn() -> bool) -> bool {
+        const LONGEST: Duration = Duration::from_millis(500);
+        const LOOK_EVERY: Duration = Duration::from_millis(4);
+        let begun = std::time::Instant::now();
+        while !is_taken() {
+            if begun.elapsed() > LONGEST {
+                return false;
+            }
+            let state = self.shared.state.lock().unwrap();
+            if state.closed || state.work.iter().any(|work| matches!(work, VideoWork::Control(_))) {
+                return true;
+            }
+            drop(self.shared.ready.wait_timeout(state, LOOK_EVERY));
+        }
+        true
     }
 
     fn generation_is_current(&self, generation: u64) -> bool {
@@ -3446,6 +3558,10 @@ impl OwnedVideoThread {
             .map_or(false, VideoMailboxSender::begin_refresh)
     }
 
+    pub(crate) fn release(&self) -> bool {
+        self.mailbox.as_ref().map_or(false, VideoMailboxSender::release)
+    }
+
     pub(crate) fn admit_control(&self, control: VideoControl) -> VideoControlAdmission {
         match self.mailbox.as_ref() {
             Some(mailbox) => mailbox.admit_control(control),
@@ -3457,6 +3573,29 @@ impl OwnedVideoThread {
         self.mailbox
             .as_ref()
             .and_then(VideoMailboxSender::pending_frames)
+    }
+
+    pub(crate) fn takes_at_once(&self) -> bool {
+        self.mailbox.as_ref().map_or(false, VideoMailboxSender::takes_at_once)
+    }
+
+    pub(crate) fn awaits_key_frame(&self) -> bool {
+        self.mailbox.as_ref().map_or(true, VideoMailboxSender::awaits_key_frame)
+    }
+
+    pub(crate) fn oldest_waiting(&self) -> Option<u64> {
+        self.mailbox.as_ref().and_then(VideoMailboxSender::oldest_waiting)
+    }
+
+    pub(crate) fn stuck_for(&self, now: std::time::Instant) -> Duration {
+        self.mailbox.as_ref().map_or(Duration::ZERO, |mailbox| mailbox.stuck_for(now))
+    }
+
+    /// Lets go of a worker that hangs. Whoever waited for its end would hang as well.
+    pub(crate) fn abandon(mut self) {
+        if let Some((role, _)) = self.close() {
+            log::error!("A {role} hangs, and is left alone");
+        }
     }
 
     pub(crate) fn close(&mut self) -> Option<(&'static str, std::thread::JoinHandle<()>)> {
@@ -3475,24 +3614,54 @@ impl Drop for OwnedVideoThread {
     }
 }
 
-/// The sentence that stands for the picture of a display that cannot be shown.
-struct NoPicture<'a, T: InvokeUiSession> {
-    session: &'a Session<T>,
-    display: usize,
-    text: Option<String>,
-    /// The display is worth another try when `scrap::picture_memory::taken` is below this. Zero: it needs none.
-    /// The viewer's loop then asks for a new frame.
-    next_try: Arc<AtomicUsize>,
+/// Displays begin one after the other. When all of them are chosen at once and there is memory for one, each would take a part
+/// of it, and none would be shown.
+struct Beginning;
+
+static BEGINS: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+impl Beginning {
+    /// `None` if another one does not come to its end. A decoder that hangs must not hold up all displays.
+    fn wait() -> Option<Self> {
+        const LONGEST: Duration = Duration::from_millis(500);
+        let begins = BEGINS.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (mut begins, _) = BEGINS.1.wait_timeout_while(begins, LONGEST, |begins| *begins).unwrap_or_else(|poisoned| poisoned.into_inner());
+        if std::mem::replace(&mut *begins, true) {
+            return None;
+        }
+        Some(Self)
+    }
 }
 
-impl<T: InvokeUiSession> NoPicture<'_, T> {
-    const TYPE: &'static str = "custom-nook-nocancel-hasclose";
-    const TITLE: &'static str = "No picture";
+impl Drop for Beginning {
+    fn drop(&mut self) {
+        *BEGINS.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
+        BEGINS.1.notify_one();
+    }
+}
 
+/// The title of a message about a display without a picture. It becomes a line on the display (`MessageBox.display`).
+pub(crate) const NO_PICTURE: &str = "No picture";
+
+/// What the thread of a decoder knows of the picture of its display, for the loop of the session.
+#[derive(Default)]
+pub(crate) struct PictureState {
+    /// The display is worth another try when so many bytes are free. Zero: it needs none.
+    /// The viewer's loop then asks for a new frame.
+    pub(crate) needs: AtomicUsize,
+    /// The last frame that came was shown. On a screen that rests this stays true.
+    pub(crate) is_fresh: AtomicBool,
+    /// When the last one that was shown had been received. What is said of the display later is newer.
+    pub(crate) last_shown: Mutex<Option<std::time::Instant>>,
+    /// Why this computer cannot show any.
+    pub(crate) reason: Mutex<Option<String>>,
+}
+
+impl PictureState {
     /// Says that a picture of this size cannot be shown, if that is what `error` means, and frees what it had taken.
     /// The next one would fail in the same way, so the caller does not ask for it.
-    fn explain(&mut self, error: &hbb_common::anyhow::Error, handler: &mut VideoHandler) -> bool {
-        let display = self.display + 1;
+    fn explain(&self, display: usize, error: &hbb_common::anyhow::Error, handler: &mut VideoHandler) -> bool {
+        let display = display + 1;
         let (text, missing) = match error.downcast_ref::<scrap::Error>() {
             // The host sends a key frame by itself when the resolution changes.
             Some(scrap::Error::FrameTooLarge) => {
@@ -3503,24 +3672,39 @@ impl<T: InvokeUiSession> NoPicture<'_, T> {
             }
             _ => return false,
         };
+        log::warn!("{text} {error} {}", if missing.is_some() { scrap::picture_memory::describe() } else { String::new() });
         handler.reset(None);
-        if self.text.as_ref() != Some(&text) {
-            self.end();
-            log::warn!("{text} {error}");
-            self.session.msgbox(Self::TYPE, Self::TITLE, &text, "");
-            self.text = Some(text);
-        }
-        let wanted = missing.map_or(0, scrap::picture_memory::next_try_below);
-        self.next_try.store(wanted, Ordering::Relaxed);
+        // The next display that begins looks at what the system says is free.
+        hbb_common::give_back::give_back_to_the_system();
+        self.is_fresh.store(false, Ordering::Relaxed);
+        *self.reason.lock().unwrap() = Some(text);
+        self.needs.store(missing.map_or(0, scrap::picture_memory::need_of), Ordering::Relaxed);
         true
     }
 
-    /// There is a picture again, or the display starts anew.
-    fn end(&mut self) {
-        self.next_try.store(0, Ordering::Relaxed);
-        if let Some(text) = self.text.take() {
-            self.session.ui_handler.cancel_msgbox(&format!("{}-{}-{text}-", Self::TYPE, Self::TITLE));
-        }
+    /// The decoder begins anew. That is no picture yet, so what is known of the last try stays.
+    fn begins_anew(&self) { self.is_fresh.store(false, Ordering::Relaxed); }
+
+    /// Returns whether there was none before.
+    fn is_shown(&self, received_at: std::time::Instant) -> bool {
+        self.needs.store(0, Ordering::Relaxed);
+        *self.reason.lock().unwrap() = None;
+        *self.last_shown.lock().unwrap() = Some(received_at);
+        !self.is_fresh.swap(true, Ordering::Relaxed)
+    }
+
+    /// Another picture of this kind would not help.
+    fn lacks_codec(&self) {
+        const TEXT: &str = "The remote computer is not sending video in a format that this device can decode.";
+        self.begins_anew();
+        *self.reason.lock().unwrap() = Some(TEXT.to_owned());
+    }
+
+    /// Nobody watches the display any more.
+    fn is_released(&self) {
+        self.begins_anew();
+        self.needs.store(0, Ordering::Relaxed);
+        *self.reason.lock().unwrap() = None;
     }
 }
 
@@ -3528,6 +3712,8 @@ impl<T: InvokeUiSession> NoPicture<'_, T> {
 ///
 /// # Arguments
 ///
+/// * `waits_for_window` - Whether the decoder waits until a window has taken the last picture. For a host that knows how far the
+///   decoder is.
 /// * `video_callback` - The callback for video frame. Being called when a video frame is ready. It fails if there is no
 ///   memory to show it.
 pub(crate) fn start_video_thread<F, T>(
@@ -3536,11 +3722,12 @@ pub(crate) fn start_video_thread<F, T>(
     video_receiver: VideoMailboxReceiver,
     fps: Arc<RwLock<Option<usize>>>,
     chroma: Arc<RwLock<Option<Chroma>>>,
-    next_try: Arc<AtomicUsize>,
+    picture: Arc<PictureState>,
+    waits_for_window: bool,
     video_callback: F,
 ) -> std::thread::JoinHandle<()>
 where
-    F: 'static + FnMut(usize, &mut scrap::ImageRgb, *mut c_void, bool) -> scrap::Result<()> + Send,
+    F: 'static + FnMut(usize, &mut scrap::ImageRgb) -> scrap::Result<()> + Send,
     T: InvokeUiSession,
 {
     let mut video_callback = video_callback;
@@ -3552,13 +3739,13 @@ where
         let mut decode_rate = DecodeRate::default();
         let mut decoder_generation = None;
         let mut independent_stage_reported = false;
-        let mut no_picture = NoPicture { session: &session, display, text: None, next_try };
+        let mut window_takes_pictures = true;
         loop {
             if let Some(data) = video_receiver.recv() {
                 match data {
                     VideoMailboxItem::RefreshRequired => {
                         decoder_generation = None;
-                        if let Err(err) = session.refresh_video(display as _) {
+                        if let Err(err) = session.request_key_frame(display) {
                             log::error!(
                                 "failed to admit decoder recovery for display {display}: {err}"
                             );
@@ -3571,7 +3758,7 @@ where
                             decoder_generation = Some(queued.generation);
                         } else if decoder_generation != Some(queued.generation) {
                             if video_receiver.invalidate_generation(queued.generation) {
-                                if let Err(err) = session.refresh_video(display as _) {
+                                if let Err(err) = session.request_key_frame(display) {
                                     log::error!(
                                         "failed to admit decoder generation recovery for display {display}: {err}"
                                     );
@@ -3598,19 +3785,21 @@ where
                             log::warn!(
                                 "dropping peer {format:?} video frame; local decoder is marked unsupported"
                             );
+                            picture.lacks_codec();
                             continue;
                         }
                         if video_handler.is_none() {
                             video_handler = Some(VideoHandler::new(format, display));
                         }
                         if let Some(handler) = video_handler.as_mut() {
-                            let mut pixelbuffer = true;
                             let mut tmp_chroma = None;
                             let format_changed = handler.decoder.format() != format;
-                            let decoded = handler.handle_frame(&vf, &mut pixelbuffer, &mut tmp_chroma);
+                            let begins = if picture.is_fresh.load(Ordering::Relaxed) { None } else { Beginning::wait() };
+                            let decoded = handler.handle_frame(&vf, &mut tmp_chroma);
                             if !video_receiver.generation_is_current(generation) {
                                 handler.reset(None);
                                 decoder_generation = None;
+                                picture.begins_anew();
                                 continue;
                             }
                             match decoded {
@@ -3620,11 +3809,7 @@ where
                                         continue;
                                     }
                                     if let (Some(writer), Some(frame)) = (recording.as_mut(), &vf.union) {
-                                        let (width, height) = if pixelbuffer {
-                                            (handler.rgb.w, handler.rgb.h)
-                                        } else {
-                                            (handler.texture.w, handler.texture.h)
-                                        };
+                                        let (width, height) = (handler.rgb.w, handler.rgb.h);
                                         if width > 0 && height > 0 && !writer.write(frame, width, height) {
                                             drop(recording.take());
                                         }
@@ -3652,18 +3837,18 @@ where
                                                 "RUSTDESK_PRESENTATION_STAGE stage=viewer-independent-decoded display={display} wire_generation={wire_generation} mailbox_generation={generation} wall_ms={wall_ms} receive_to_admit_us={receive_to_admit_us} admit_to_dequeue_us={admit_to_dequeue_us} decode_us={decode_us}"
                                             );
                                         }
-                                        if let Err(error) = video_callback(
-                                            display,
-                                            &mut handler.rgb,
-                                            handler.texture.texture,
-                                            pixelbuffer,
-                                        ) {
-                                            no_picture.explain(&error.into(), handler);
+                                        let window_draws = || !session.ui_handler.picture_waits(display);
+                                        window_takes_pictures |= window_draws();
+                                        if let Err(error) = video_callback(display, &mut handler.rgb) {
+                                            picture.explain(display, &error.into(), handler);
                                             video_receiver.invalidate_generation(generation);
                                             decoder_generation = None;
                                             continue;
                                         }
-                                        no_picture.end();
+                                        if picture.is_shown(received_at) {
+                                            session.ui_handler.picture_note(display, None);
+                                        }
+                                        drop(begins);
 
                                         // chroma
                                         if tmp_chroma.is_some() && last_chroma != tmp_chroma {
@@ -3681,14 +3866,21 @@ where
                                         {
                                             *fps.write().unwrap() = Some(rate);
                                         }
+
+                                        // Decoding what no window would show only takes the time that a slow computer
+                                        // needs for drawing.
+                                        if waits_for_window && window_takes_pictures {
+                                            window_takes_pictures = video_receiver.wait_for_window(window_draws);
+                                        }
                                     }
                                 }
                                 Err(e) => {
                                     log::error!("handle video frame error, {}", e);
-                                    if no_picture.explain(&e, handler) {
+                                    picture.begins_anew();
+                                    if picture.explain(display, &e, handler) {
                                         video_receiver.invalidate_generation(generation);
                                     } else if video_receiver.invalidate_generation(generation) {
-                                        if let Err(err) = session.refresh_video(display as _) {
+                                        if let Err(err) = session.request_key_frame(display) {
                                             log::error!(
                                                 "failed to admit decoder-error recovery for display {display}: {err}"
                                             );
@@ -3719,11 +3911,15 @@ where
                             ));
                         }
                     }
-                    VideoMailboxItem::Control(VideoControl::Reset) => {
+                    VideoMailboxItem::Control(control @ (VideoControl::Reset | VideoControl::Release)) => {
                         decoder_generation = None;
-                        no_picture.end();
+                        picture.begins_anew();
                         if let Some(handler) = video_handler.as_mut() {
                             handler.reset(None);
+                        }
+                        if matches!(control, VideoControl::Release) {
+                            picture.is_released();
+                            hbb_common::give_back::give_back_to_the_system();
                         }
                     }
                     VideoMailboxItem::Control(VideoControl::RecordScreen(next)) => {
@@ -3735,6 +3931,8 @@ where
                 break;
             }
         }
+        drop(video_handler.take());
+        hbb_common::give_back::give_back_to_the_system();
         log::info!("Video decoder loop exits");
     })
 }
@@ -3939,16 +4137,8 @@ pub fn send_pointer_device_event(
     interface.send(Data::Message(msg_out));
 }
 
-fn send_os_password_input(sender: &ViewerCommandSender, message: Message) -> bool {
-    if sender.send(Data::Message(message)).is_ok() {
-        true
-    } else {
-        log::debug!("stopped OS-password input because its connection round retired");
-        false
-    }
-}
-
-struct OsPasswordActivationSequence {
+/// The right click with which the viewer wakes a screen that has sent no picture yet.
+pub(crate) struct WakingClick {
     release_left: Message,
     origin: Message,
     diagonal: Message,
@@ -3956,97 +4146,33 @@ struct OsPasswordActivationSequence {
     click_up: Message,
 }
 
-pub(crate) struct InputOsPasswordSequence {
-    activation: Option<OsPasswordActivationSequence>,
-    password: Option<(Message, Message)>,
-}
-
 /// Prepare every message synchronously while the admitting Remote is current. The delayed task
 /// receives no Session clone or other capability that can resolve a replacement round's sender.
-pub(crate) fn prepare_input_os_password_sequence(
-    p: String,
-    activate: bool,
-    interface: &impl Interface,
-) -> InputOsPasswordSequence {
-    let input_password = !p.is_empty();
-    let activation = activate.then(|| {
-        let left_down = MOUSE_BUTTON_LEFT << 3 | MOUSE_TYPE_DOWN;
-        let left_up = MOUSE_BUTTON_LEFT << 3 | MOUSE_TYPE_UP;
-        let right_down = MOUSE_BUTTON_RIGHT << 3 | MOUSE_TYPE_DOWN;
-        let right_up = MOUSE_BUTTON_RIGHT << 3 | MOUSE_TYPE_UP;
-        let (click_down, click_up) = if input_password {
-            (left_down, left_up)
-        } else {
-            (right_down, right_up)
-        };
-        OsPasswordActivationSequence {
-            release_left: new_mouse_message(left_up, 0, 0, false, false, false, false, interface),
-            origin: new_mouse_message(0, 0, 0, false, false, false, false, interface),
-            diagonal: new_mouse_message(0, 3, 3, false, false, false, false, interface),
-            click_down: new_mouse_message(click_down, 0, 0, false, false, false, false, interface),
-            click_up: new_mouse_message(click_up, 0, 0, false, false, false, false, interface),
-        }
-    });
-    let password = input_password.then(|| {
-        let mut key_event = KeyEvent::new();
-        key_event.mode = KeyboardMode::Legacy.into();
-        key_event.press = true;
-        key_event.set_seq(p);
-        let mut password = Message::new();
-        password.set_key_event(key_event.clone());
-        key_event.set_control_key(ControlKey::Return);
-        let mut enter = Message::new();
-        enter.set_key_event(key_event);
-        (password, enter)
-    });
-    InputOsPasswordSequence {
-        activation,
-        password,
+pub(crate) fn prepare_waking_click(interface: &impl Interface) -> WakingClick {
+    let mouse = |mask, x, y| new_mouse_message(mask, x, y, false, false, false, false, interface);
+    WakingClick {
+        release_left: mouse(MOUSE_BUTTON_LEFT << 3 | MOUSE_TYPE_UP, 0, 0),
+        origin: mouse(0, 0, 0),
+        diagonal: mouse(0, 3, 3),
+        click_down: mouse(MOUSE_BUTTON_RIGHT << 3 | MOUSE_TYPE_DOWN, 0, 0),
+        click_up: mouse(MOUSE_BUTTON_RIGHT << 3 | MOUSE_TYPE_UP, 0, 0),
     }
 }
 
-/// Activate the remote OS through one exact outgoing connection round.
-async fn activate_os(sequence: OsPasswordActivationSequence, sender: &ViewerCommandSender) -> bool {
-    if !send_os_password_input(sender, sequence.release_left) {
-        return false;
-    }
-    hbb_common::tokio::time::sleep(Duration::from_millis(50)).await;
-    if !send_os_password_input(sender, sequence.origin) {
-        return false;
-    }
-    hbb_common::tokio::time::sleep(Duration::from_millis(50)).await;
-    if !send_os_password_input(sender, sequence.diagonal) {
-        return false;
-    }
-    hbb_common::tokio::time::sleep(Duration::from_millis(50)).await;
-    if !send_os_password_input(sender, sequence.click_down) {
-        return false;
-    }
-    send_os_password_input(sender, sequence.click_up)
-}
-
-/// Run one OS-password input sequence against the sender captured from the exact
-/// outgoing connection round that admitted it.
-pub(crate) async fn run_input_os_password_sequence(
-    sequence: InputOsPasswordSequence,
-    sender: ViewerCommandSender,
-) {
-    if let Some(activation) = sequence.activation {
-        // Click event is used to bring up the password input box.
-        if !activate_os(activation, &sender).await {
+/// Runs it against the sender captured from the exact outgoing connection round that admitted it.
+pub(crate) async fn run_waking_click(click: WakingClick, sender: ViewerCommandSender) {
+    let WakingClick { release_left, origin, diagonal, click_down, click_up } = click;
+    for message in [release_left, origin, diagonal, click_down] {
+        let is_down = message.mouse_event().mask & 0b111 == MOUSE_TYPE_DOWN;
+        if sender.send(Data::Message(message)).is_err() {
+            log::debug!("stopped the click for a picture because its connection round retired");
             return;
         }
-        hbb_common::tokio::time::sleep(Duration::from_millis(1200)).await;
+        if !is_down {
+            hbb_common::tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
-    let Some((password, enter)) = sequence.password else {
-        return;
-    };
-    if !send_os_password_input(&sender, password) {
-        return;
-    }
-    if !send_os_password_input(&sender, enter) {
-        return;
-    }
+    sender.send(Data::Message(click_up)).ok();
 }
 
 #[derive(Copy, Clone)]
@@ -4514,10 +4640,7 @@ impl DisplaySelectionCommand {
 pub enum Data {
     Close,
     Login((String, bool)),
-    InputOsPassword {
-        password: String,
-        activate: bool,
-    },
+    WakingClick,
     Message(Message),
     FileMessage(Message),
     SendFiles((i32, JobType, String, String, i32, bool, bool)),
@@ -4782,6 +4905,7 @@ impl Data {
     fn viewer_command_payload_bytes(&self) -> Option<usize> {
         match self {
             Self::Close
+            | Self::WakingClick
             | Self::ConfirmDeleteFiles(_)
             | Self::SetNoConfirm(_)
             | Self::CancelJob(_)
@@ -4798,7 +4922,6 @@ impl Data {
             #[cfg(all(target_os = "windows", not(feature = "flutter")))]
             Self::ToggleClipboardFile => Some(0),
             Self::Login((password, _)) => checked_string_bytes(&[password]),
-            Self::InputOsPassword { password, .. } => checked_string_bytes(&[password]),
             Self::Message(message) | Self::FileMessage(message) => {
                 usize::try_from(message.compute_size()).ok()
             }
@@ -5259,6 +5382,9 @@ lazy_static::lazy_static! {
         ("LOCK_SCREEN", Key::ControlKey(ControlKey::LockScreen)),
     ].iter().cloned().collect();
 }
+
+/// Why a session with a computer without any display shows nothing.
+pub const NO_SCREEN: &str = "The other computer has no screen, so there is no picture. Files and the terminal work. A monitor or a dummy plug at its graphics card gives it a screen.";
 
 /// Reasons of a host to end a session that do not pass by themselves. The host uses these constants.
 pub const CLOSED_BY_HOST: &str = "Closed manually by the peer";
@@ -6076,6 +6202,40 @@ mod tests {
                 panic!("login builder must produce a LoginRequest");
             };
             assert_eq!(login.video_frame_receipt_version, expected);
+        }
+    }
+
+    #[test]
+    fn administrator_rights_are_asked_for_where_the_owner_has_chosen_them() {
+        isolate();
+        let asks = |conn_type, option: Option<&str>| {
+            let mut handler = LoginConfigHandler::default();
+            handler.initialize("192.0.2.61".to_owned(), conn_type, None);
+            handler.config.options.insert("terminal-service-id".to_owned(), "ordinary".to_owned());
+            if let Some(option) = option {
+                handler.config.options.insert(option.to_owned(), "Y".to_owned());
+            }
+            match handler.create_login_msg(None).unwrap().union {
+                Some(message::Union::LoginRequest(login)) => match login.union {
+                    Some(login_request::Union::FileTransfer(files)) => files.as_administrator,
+                    Some(login_request::Union::Terminal(terminal)) => {
+                        // The computer refuses a terminal that was begun with other rights.
+                        assert_eq!(terminal.service_id == "ordinary", !terminal.as_administrator);
+                        terminal.as_administrator
+                    }
+                    other => panic!("{other:?}"),
+                },
+                other => panic!("{other:?}"),
+            }
+        };
+        const FILES: &str = "files-as-administrator";
+        const TERMINAL: &str = "terminal-as-administrator";
+        assert!(asks(ConnType::FILE_TRANSFER, Some(FILES)) && asks(ConnType::TERMINAL, Some(TERMINAL)));
+        for option in [None, Some(TERMINAL)] {
+            assert!(!asks(ConnType::FILE_TRANSFER, option));
+        }
+        for option in [None, Some(FILES)] {
+            assert!(!asks(ConnType::TERMINAL, option));
         }
     }
 

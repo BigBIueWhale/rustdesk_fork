@@ -12,6 +12,7 @@ import '../../consts.dart';
 import '../../common/widgets/overlay.dart';
 import '../../common/widgets/remote_input.dart';
 import '../../common.dart';
+import '../../common/pointer_clock.dart';
 import '../../common/widgets/dialog.dart';
 import '../../models/model.dart';
 import '../../models/input_model.dart';
@@ -110,6 +111,7 @@ class _RemotePageState extends State<RemotePage>
   final _blockableOverlayState = BlockableOverlayState();
 
   final FocusNode _rawKeyFocusNode = FocusNode(debugLabel: "rawkeyFocusNode");
+  final _pointerClock = PointerClock();
 
   // Debounce timer for pointer lock center updates during window events.
   // Uses kDefaultPointerLockCenterThrottleMs from consts.dart for the duration.
@@ -179,6 +181,7 @@ class _RemotePageState extends State<RemotePage>
           sessionId: sessionId, arg: kOptionZoomCursor);
     });
     DesktopMultiWindow.addListener(this);
+    _pointerClock.start();
     // if (!_isCustomCursorInited) {
     //   customCursorController.registerNeedUpdateCursorCallback(
     //       (String? lastKey, String? currentKey) async {
@@ -397,6 +400,7 @@ class _RemotePageState extends State<RemotePage>
       _ffi.inputModel.enterOrLeave(false);
     }
     DesktopMultiWindow.removeListener(this);
+    _pointerClock.stop();
     _ffi.dialogManager.hideMobileActionsOverlay();
     _ffi.imageModel.disposeImage();
     _ffi.cursorModel.retireCursorResources();
@@ -623,7 +627,7 @@ class _RemotePageState extends State<RemotePage>
       if (!_rawKeyFocusNode.hasFocus) {
         _rawKeyFocusNode.requestFocus();
       }
-      _ffi.inputModel.pointerInPicture(evt);
+      _ffi.inputModel.pointerInPicture(evt, since: _pointerClock.timeOf(evt));
       if (!_isWindowBlur) _ffi.inputModel.enterOrLeave(true);
     }
   }
@@ -744,6 +748,7 @@ class _RemotePageState extends State<RemotePage>
             QualityMonitor(_ffi.qualityMonitorModel), null, null),
       ),
     );
+    paints.add(PictureNotice(_ffi));
     paints.add(SilenceNotice(_ffi));
     return Stack(
       children: paints,
@@ -998,11 +1003,16 @@ class _ImagePaintState extends State<ImagePaint> {
           top: (displays[i].y - rect.top) * s + offset.dy,
           width: displays[i].width * sizeScale,
           height: displays[i].height * sizeScale,
-          child: Obx(() => Texture(
-                textureId: textureId.value,
-                filterQuality:
-                    isViewOriginal ? FilterQuality.none : FilterQuality.low,
-              )),
+          child: Stack(fit: StackFit.expand, children: [
+            Obx(() => Texture(
+                  textureId: textureId.value,
+                  filterQuality:
+                      isViewOriginal ? FilterQuality.none : FilterQuality.low,
+                )),
+            if (curDisplay == kAllDisplayValue)
+              PictureNote(ffiModel.pictureNotes, i,
+                  takesInput: ffiModel.takesInput),
+          ]),
         ));
       }
     }

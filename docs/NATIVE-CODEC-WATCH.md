@@ -7,7 +7,7 @@ The program contains four libraries written in C that read data of others: libso
 places below by hand.** A hole that a hostile computer can reach has to be corrected before a release.
 `scripts/native-codec-watch.sh` only checks that recipes, pins and archives fit together.
 
-ffmpeg and the libraries for graphics cards (`mfx-dispatch`, `ffnvcodec`, `amd-amf`) are not in the program, and neither is AV1.
+ffmpeg, AV1 and the coding of video by a graphics card are not in the program.
 
 | Library | Version | Where holes are announced |
 | --- | --- | --- |
@@ -24,7 +24,8 @@ For all of them also NVD, OSV and the security trackers of Debian and Ubuntu.
   minute. `build-windows.ps1` does the same on Windows.
 - The build fails if the finished program does not contain the message of our frame limit, because then it does not contain our libvpx.
 - Builds with the feature `linux-pkg-config`, such as the tests of `scripts/fast`, use the libraries of Debian instead. They say nothing about
-  ours. `scripts/build deb` runs `frame_size_limit.rs`, `size_change.rs` and `picture_memory.rs` with our libvpx before it makes the package.
+  ours. `scripts/build deb` runs `frame_size_limit.rs`, `size_change.rs`, `picture_memory.rs`, `encoder_memory.rs` and `encoder_round_trip.rs`
+  with our libvpx before it makes the package.
 
 ## libsodium
 
@@ -52,8 +53,12 @@ A hostile computer chooses what the decoder reads. The patches on 1.17.0:
 | `0009-decoder-pixel-limit` | ours | More than 41,943,040 pixels in a frame are refused before memory is taken. 7680x4320 and 15360x2160 fit. `libs/scrap/tests/frame_size_limit.rs` tests it. |
 | `0010-vp8-decoder-status` | ours | A failed allocation returned a value that is no error code, which is undefined in Rust. `VP9E_SET_ROI_MAP` can still do that; do not call it. |
 | `0011-vp9-no-scaled-references` | ours | A picture that is predicted from pictures of another size is refused. Our encoder never makes one: each new size starts a new encoder, and that starts with a key frame (`libs/scrap/tests/size_change.rs`). Only a hostile computer could reach the code that scales. |
+| `0012-zeroed-pages-from-the-system` | ours | Both encoders reserve room for every token that a picture could have, and cleared all of it by hand: 199 MB in VP8 and 400 MB in VP9 for a 4K display, for memory that is hardly ever used. `libs/scrap/tests/encoder_memory.rs` tests it. |
+| `0013-small-tokens` | ours | A coefficient waits for the packer in 4 bytes instead of 16: a number for its table of probabilities instead of a pointer. With noise a 4K display took 190 MB more than a calm one, and a host had to keep that back for each. The bits of the result are the same as without it, compared in more than a thousand settings. Three assertions stop the build if a later libvpx has more tables than fit, and `libs/scrap/tests/encoder_round_trip.rs` compares whole pictures with their source. |
+| `0014-zeroed-pages-again` | ours | Goes with 0012. In a gap that an earlier encoder has left, `calloc` clears by hand and so takes everything at once. On Linux and Android the pages are given back first. |
 
-`0003` to `0005` are for building only. Left out on purpose: upstream `7e000a41a` (we never change the size of a running encoder), `a6d2b2afa` (our
+`0003` to `0005` are for building only. Left out on purpose: upstream `7e000a41a` (we never change the size of a running encoder; a VP9 encoder that grows by 30 % while it runs
+damages its heap in this version, with and without our patches, and `VpxEncoder::configure` refuses that), `a6d2b2afa` (our
 two strides are equal) and `ac888d610` (a limit for each side; we limit the area).
 
 *Memory.* A hostile computer can make one VP9 decoder take about 720 MiB, or 1.3 GiB with full color (4:4:4), and it can have sixteen displays.
@@ -110,6 +115,11 @@ for 40 damaged ones of VP8 they differ, as SSE and C do for 23.
 
 *The encoder of 1.17.0* makes other bytes than 1.15: after a change of the scene it raises the quantizer only halfway if its buffer allows it.
 Such pictures look better and are larger. Whether that costs time has not been measured.
+
+*A fault of older encoders.* libvpx 1.12.0, which Debian 12 has, writes outside of its memory when it packs a VP9 picture with all colours (4:4:4)
+in two threads: found with noise in 641x479. Since 1.14.1 the memory for the second tile follows the colour format, and each write is checked. We
+have 1.17.0. The 126 settings of `encoder_round_trip.rs` run there without a finding of AddressSanitizer, with the assembler code, which it does
+not check, and with plain C. So a build with Debian's library must not be given to anybody.
 
 ## libyuv
 

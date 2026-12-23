@@ -88,8 +88,10 @@ int main() {
   passed &= check(registrar.mark_count == 3,
                   "pending-frame re-notification did not reach the registrar");
 
+  passed &= check(texture.IsFramePending(), "a waiting frame was not reported");
   const FlutterDesktopPixelBuffer* copied = registrar.CopyBuffer();
   passed &= check(copied != nullptr, "latest pending frame was not copied");
+  passed &= check(!texture.IsFramePending(), "a copied frame still waits");
   passed &=
       check(copied != nullptr && copied->width == 2 && copied->height == 2,
             "copied frame dimensions were incorrect");

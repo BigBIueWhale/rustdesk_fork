@@ -21,7 +21,12 @@ class _SystemField {
 
   Future<void> _call(MethodCall call) {
     if (call.method == 'TextInput.setClient') {
-      _client = (call.arguments as List)[0] as int;
+      final [client, configuration as Map] = call.arguments as List;
+      // As Windows does.
+      if (configuration['viewId'] == null) {
+        throw PlatformException(code: 'Bad Arguments', message: 'Could not set client, view ID is null.');
+      }
+      _client = client as int;
     } else if (call.method == 'TextInput.setEditingState') {
       final order = Completer<void>();
       _orders.add((

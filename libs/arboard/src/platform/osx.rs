@@ -161,6 +161,10 @@ impl Clipboard {
 		OWN_CHANGE.store(change as isize, Ordering::Relaxed);
 	}
 
+	pub(crate) fn is_empty(&self) -> bool {
+		unsafe { self.pasteboard.types().map_or(true, |types| types.count() == 0) }
+	}
+
 	/// The count stays as it is while we write, and changes when another program takes the pasteboard.
 	pub(crate) fn is_set_by_us(&self, _mark: &str) -> bool {
 		let change = unsafe { self.pasteboard.changeCount() };

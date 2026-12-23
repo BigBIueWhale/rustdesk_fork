@@ -1021,9 +1021,12 @@ pub(crate) fn windows_ipc_listener_sddl(postfix: &str) -> ResultType<String> {
     if !windows_ipc_postfix_uses_restricted_dacl(postfix) {
         bail!("Unsupported Windows IPC endpoint has no explicit DACL policy");
     }
-    Ok(windows_restricted_ipc_sddl(
-        &windows_ipc_dacl_sids_for_postfix(postfix)?,
-    ))
+    let mut sddl = windows_restricted_ipc_sddl(&windows_ipc_dacl_sids_for_postfix(postfix)?);
+    if crate::common::is_administrator_files() {
+        // The other programs of the user belong to the same logon. This keeps them out.
+        sddl.push_str("S:(ML;;NWNR;;;HI)");
+    }
+    Ok(sddl)
 }
 
 #[cfg(windows)]
@@ -1180,7 +1183,10 @@ fn current_process_token() -> ResultType<WindowsHandle> {
 
 #[cfg(windows)]
 fn active_session_user_token(session_id: u32) -> ResultType<WindowsHandle> {
-    let token = crate::platform::windows::get_user_token(session_id, true);
+    let token = crate::platform::windows::get_session_token(
+        session_id,
+        crate::platform::windows::SessionRights::User,
+    );
     if token.is_null() {
         bail!("GetSessionUserTokenWin returned null");
     }
@@ -1233,6 +1239,11 @@ fn token_information_buffer(
     }
     buffer.truncate(len as usize);
     Ok(buffer)
+}
+
+#[cfg(windows)]
+pub(crate) fn session_user_sid(session_id: u32) -> ResultType<String> {
+    token_user_sid_string(active_session_user_token(session_id)?.0)
 }
 
 #[cfg(windows)]
@@ -3282,6 +3293,12 @@ fn paths_refer_to_same_file(left: &Path, right: &Path) -> bool {
         return false;
     };
     left.dev() == right.dev() && left.ino() == right.ino()
+}
+
+/// Whether another process, or this one, runs this program.
+#[cfg(target_os = "windows")]
+pub(crate) fn runs_our_program(process_id: u32) -> bool {
+    ensure_peer_executable_matches_current_by_pid(process_id, "").is_ok()
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common/widgets/administrator_rights.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/peer_credential_badge.dart';
 import 'package:flutter_hbb/common/widgets/popup_menu_position.dart';
@@ -556,6 +557,23 @@ abstract class BasePeerCard extends StatelessWidget {
     );
   }
 
+  /// The terminal of a phone has no menu of its own.
+  @protected
+  MenuEntryBase<String> _administratorTerminalAction() {
+    final key = AdministratorRights.ofTerminal.option;
+    return MenuEntrySwitch<String>(
+      switchType: SwitchType.scheckbox,
+      text:
+          '${translate('Terminal')}: ${translate(AdministratorRights.label)}',
+      getter: () async =>
+          await bind.mainGetPeerOption(id: peer.id, key: key) == 'Y',
+      setter: (bool v) async =>
+          await mainSetPeerOption(peer.id, key, v ? 'Y' : ''),
+      padding: menuPadding,
+      dismissOnClicked: true,
+    );
+  }
+
   @protected
   MenuEntryBase<String> _tcpTunnelingAction(BuildContext context) {
     return _connectCommonAction(
@@ -789,6 +807,8 @@ class RecentPeerCard extends BasePeerCard {
       _transferFileAction(context),
       _viewCameraAction(context),
       _terminalAction(context),
+      if (isMobile && peer.platform == kPeerPlatformWindows)
+        _administratorTerminalAction(),
       ...await _wakeActions(context),
     ];
 
@@ -844,6 +864,8 @@ class FavoritePeerCard extends BasePeerCard {
       _transferFileAction(context),
       _viewCameraAction(context),
       _terminalAction(context),
+      if (isMobile && peer.platform == kPeerPlatformWindows)
+        _administratorTerminalAction(),
       ...await _wakeActions(context),
     ];
 

@@ -302,6 +302,9 @@ mod option_tests;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64", feature = "flutter"))]
 #[path = "ui_interface/keep_nothing_tests.rs"]
 mod keep_nothing_tests;
+#[cfg(all(test, target_os = "linux", feature = "flutter"))]
+#[path = "ui_interface/system_password_tests.rs"]
+mod system_password_tests;
 
 #[inline]
 pub fn set_option(key: String, value: String) -> hbb_common::ResultType<()> {

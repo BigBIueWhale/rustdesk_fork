@@ -315,6 +315,46 @@ async fn a_small_message_can_follow_the_longest_one() {
     assert_eq!(next(&mut viewer, &mut host).await, "small");
 }
 
+/// The program of the host has files enough and still takes everything. The viewer keeps its next files, and can cancel.
+#[tokio::test]
+async fn a_peer_that_hears_of_no_arrival_sends_only_what_cannot_wait() {
+    set_password(7);
+    let (mut viewer, mut host) = session(FILES).await;
+    let has_room = |viewer: &FramedStream| viewer.signals().0.has_room.load(Ordering::Acquire);
+    host.withhold_reports(true);
+    let block = "x".repeat(64 * 1024);
+    for wait in [REPORT_DELAY * 3, Duration::ZERO] {
+        let mut sent = 0;
+        while has_room(&viewer) {
+            viewer.send(&text(&block)).await.unwrap();
+            sent += 1;
+        }
+        // An outage tells the viewer what has arrived, and then there is room once more.
+        assert!(sent * block.len() <= MOST_UNCONFIRMED + block.len(), "{sent}");
+        for _ in 0..sent {
+            assert_eq!(next(&mut host, &mut viewer).await.len(), block.len());
+        }
+        // Neither the time nor the sign of life says it.
+        host.report();
+        let both = async { tokio::join!(viewer.keep_up(), host.keep_up()) };
+        assert!(tokio::time::timeout(wait, both).await.is_err());
+        assert!(!has_room(&viewer));
+        viewer.send(&text("cancel")).await.unwrap();
+        assert_eq!(next(&mut host, &mut viewer).await, "cancel");
+        if !wait.is_zero() {
+            viewer.lose();
+            assert!(matches!(ask(&mut viewer, &mut host).await, Ok(Answer::Moved)));
+        } else {
+            host.withhold_reports(false);
+        }
+        let signals = viewer.signals();
+        tokio::select! {
+            room = tokio::time::timeout(Duration::from_secs(3), signals.room()) => room.expect("no room"),
+            _ = async { tokio::join!(viewer.keep_up(), host.keep_up()) } => unreachable!("the session has ended"),
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_source_waits_for_room_and_goes_on_when_the_peer_has_taken_enough() {
     set_password(7);
@@ -512,7 +552,11 @@ fn only_what_nobody_needs_later_is_not_kept() {
     let mut misc = crate::message_proto::Misc::new();
     misc.set_refresh_video(true);
     refresh.set_misc(misc);
-    for message in [&picture(), &probe, &refresh] {
+    let mut key_frame = Msg::new();
+    let mut misc = crate::message_proto::Misc::new();
+    misc.set_needs_key_frame(1);
+    key_frame.set_misc(misc);
+    for message in [&picture(), &probe, &refresh, &key_frame] {
         assert_eq!(worth_of(message), Worth::Fleeting);
     }
     for message in [&text("typed"), &Msg::new()] {
@@ -577,4 +621,34 @@ fn processor_time() -> Duration {
         Duration::new(time.tv_sec as u64, 0) + Duration::from_micros(time.tv_usec as u64)
     };
     time(usage.ru_utime) + time(usage.ru_stime)
+}
+
+/// A clip goes on when the peer has confirmed what went before, and pictures do not count.
+#[tokio::test]
+async fn what_the_peer_has_not_confirmed_is_known_and_becomes_less() {
+    set_password(7);
+    let (mut viewer, mut host) = session(FILES).await;
+    let signals = host.signals();
+    assert_eq!(signals.unconfirmed(), 0);
+    let block = Bytes::from(vec![1; 64 * 1024]);
+    for blocks in 1..=4 {
+        host.send_bytes(block.clone()).await.unwrap();
+        assert!((blocks * block.len()..blocks * (block.len() + 100)).contains(&signals.unconfirmed()));
+    }
+    let picture = Msg { union: Some(Union::VideoFrame(Default::default())), ..Default::default() };
+    let before = signals.unconfirmed();
+    host.send(&picture).await.unwrap();
+    assert_eq!(signals.unconfirmed(), before);
+    assert!(tokio::time::timeout(Duration::from_millis(20), signals.confirmed_up_to(before - 1)).await.is_err());
+
+    // It confirms so much at once.
+    let reads = async { viewer.next().await.unwrap().unwrap() };
+    tokio::select! {
+        waited = async {
+            let (_, waited) = tokio::join!(reads, tokio::time::timeout(REPORT_DELAY / 2, signals.confirmed_up_to(before - 1)));
+            waited
+        } => waited.unwrap(),
+        _ = host.next() => unreachable!("the viewer sends nothing"),
+    }
+    assert!(signals.unconfirmed() < 3 * (block.len() + 100));
 }

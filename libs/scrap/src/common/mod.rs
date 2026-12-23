@@ -32,14 +32,8 @@ cfg_if! {
 pub mod codec;
 pub mod convert;
 mod frame_compare;
-#[cfg(feature = "hwcodec")]
-pub mod hwcodec;
-#[cfg(feature = "mediacodec")]
-pub mod mediacodec;
 pub mod picture_memory;
 pub mod vpxcodec;
-#[cfg(feature = "vram")]
-pub mod vram;
 pub use self::convert::*;
 pub const STRIDE_ALIGN: usize = 64; // commonly used in libvpx vpx_img_alloc caller
 pub const HW_STRIDE_ALIGN: usize = 0; // recommended by av_frame_get_buffer
@@ -105,22 +99,6 @@ impl ImageRgb {
     }
 }
 
-pub struct ImageTexture {
-    pub texture: *mut c_void,
-    pub w: usize,
-    pub h: usize,
-}
-
-impl Default for ImageTexture {
-    fn default() -> Self {
-        Self {
-            texture: std::ptr::null_mut(),
-            w: 0,
-            h: 0,
-        }
-    }
-}
-
 pub trait TraitCapturer {
     // We doesn't support
     #[cfg(not(any(target_os = "ios")))]
@@ -134,29 +112,6 @@ pub trait TraitCapturer {
     #[cfg(windows)]
     fn leave_gdi(&mut self) -> bool {
         false
-    }
-
-    #[cfg(feature = "vram")]
-    fn device(&self) -> AdapterDevice;
-
-    #[cfg(feature = "vram")]
-    fn set_output_texture(&mut self, texture: bool);
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct AdapterDevice {
-    pub device: *mut c_void,
-    pub vendor_id: ::std::os::raw::c_uint,
-    pub luid: i64,
-}
-
-impl Default for AdapterDevice {
-    fn default() -> Self {
-        Self {
-            device: std::ptr::null_mut(),
-            vendor_id: Default::default(),
-            luid: Default::default(),
-        }
     }
 }
 
@@ -175,7 +130,6 @@ pub trait TraitPixelBuffer {
 #[cfg(not(any(target_os = "ios")))]
 pub enum Frame<'a> {
     PixelBuffer(PixelBuffer<'a>),
-    Texture((*mut c_void, usize)),
 }
 
 #[cfg(not(any(target_os = "ios")))]
@@ -183,7 +137,6 @@ impl Frame<'_> {
     pub fn valid<'a>(&'a self) -> bool {
         match self {
             Frame::PixelBuffer(pixelbuffer) => !pixelbuffer.data().is_empty(),
-            Frame::Texture((texture, _)) => !texture.is_null(),
         }
     }
 
@@ -198,28 +151,18 @@ impl Frame<'_> {
                 convert_to_yuv(&pixelbuffer, yuvfmt, yuv, mid_data)?;
                 Ok(EncodeInput::YUV(yuv))
             }
-            Frame::Texture(texture) => Ok(EncodeInput::Texture(*texture)),
         }
     }
 }
 
 pub enum EncodeInput<'a> {
     YUV(&'a [u8]),
-    Texture((*mut c_void, usize)),
 }
 
 impl<'a> EncodeInput<'a> {
     pub fn yuv(&self) -> ResultType<&'_ [u8]> {
         match self {
             Self::YUV(f) => Ok(f),
-            _ => bail!("not pixelfbuffer frame"),
-        }
-    }
-
-    pub fn texture(&self) -> ResultType<(*mut c_void, usize)> {
-        match self {
-            Self::Texture(f) => Ok(*f),
-            _ => bail!("not texture frame"),
         }
     }
 }
@@ -282,17 +225,6 @@ pub fn is_cursor_embedded() -> bool {
     false
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CodecName {
-    VP8,
-    VP9,
-    AV1,
-    H264RAM(String),
-    H265RAM(String),
-    H264VRAM,
-    H265VRAM,
-}
-
 #[derive(PartialEq, Debug, Clone, Copy)]
 pub enum CodecFormat {
     VP8,
@@ -325,18 +257,6 @@ impl From<&video_frame::Union> for CodecFormat {
             video_frame::Union::H264s(_) => CodecFormat::H264,
             video_frame::Union::H265s(_) => CodecFormat::H265,
             _ => CodecFormat::Unknown,
-        }
-    }
-}
-
-impl From<&CodecName> for CodecFormat {
-    fn from(value: &CodecName) -> Self {
-        match value {
-            CodecName::VP8 => Self::VP8,
-            CodecName::VP9 => Self::VP9,
-            CodecName::AV1 => Self::AV1,
-            CodecName::H264RAM(_) | CodecName::H264VRAM => Self::H264,
-            CodecName::H265RAM(_) | CodecName::H265VRAM => Self::H265,
         }
     }
 }
@@ -459,9 +379,11 @@ pub trait GoogleImage {
             return Err(Error::FrameTooLarge.into());
         }
         rgb.held.resize(decoded_len)?;
-        if rgb.raw.capacity() > decoded_len {
-            // It is from a larger picture and would keep that memory.
+        if rgb.raw.capacity() != decoded_len {
+            // Both pictures at once would take the most memory when there is the least. If there is none for the new one, the
+            // display starts anew anyway.
             rgb.raw = Vec::new();
+            (rgb.w, rgb.h) = (0, 0);
         }
         rgb.raw
             .try_reserve_exact(decoded_len.saturating_sub(rgb.raw.len()))

@@ -1,7 +1,7 @@
 //! All decoders share one budget. This is a process of its own, because the test uses the budget up.
 
 use scrap::codec::{EncoderApi, EncoderCfg};
-use scrap::picture_memory::{next_try_below, room, taken, Held};
+use scrap::picture_memory::{need_of, room, taken, Held, PRETENDED};
 use scrap::vpxcodec::{VpxDecoder, VpxDecoderConfig, VpxEncoder, VpxEncoderConfig, VpxVideoCodecId};
 use scrap::{Error, GoogleImage, ImageFormat, ImageRgb};
 use VpxVideoCodecId::{VP8, VP9};
@@ -37,7 +37,9 @@ fn decode(decoder: &mut VpxDecoder, packets: &[Vec<u8>], rgb: &mut ImageRgb) -> 
 
 #[test]
 fn decoders_stay_inside_of_one_budget_and_give_it_back() {
-    assert!(room() > 1024 * MIB, "the budget of this computer is only {} MiB", room() / MIB);
+    // With so much free, the budget is two fifths of all, whatever the other programs do and however long this takes.
+    *PRETENDED.lock().unwrap() = Some((4096 * MIB, 4096 * MIB));
+    assert_eq!(room(), 4096 * MIB / 5 * 2);
     for codec in [VP8, VP9] {
         let (small, large) = (stream(codec, 640, 480, 3), stream(codec, 3840, 2160, 30));
         let mut first = decoder(codec);
@@ -54,14 +56,16 @@ fn decoders_stay_inside_of_one_budget_and_give_it_back() {
         let error = decode(&mut second, &large, &mut second_rgb).unwrap_err();
         let Error::NoMemory { missing } = error else { panic!("{:?}: {}", codec, error) };
         assert!(missing > 0 && missing < used, "{}", missing);
-        // It asks again when others have given back what it lacks, and not because something else has ended.
-        let next_try = next_try_below(missing);
-        assert!(taken() >= next_try);
+        // It asks again when so much is free.
+        drop((second, second_rgb));
+        let need = need_of(missing);
+        assert!(room() < need && need < used + 30 * MIB, "{} {}", room() / MIB, need / MIB);
+        let (mut second, mut second_rgb) = (decoder(codec), ImageRgb::new(ImageFormat::ABGR, 1));
         // It fits after a smaller resolution was chosen, and the first one never noticed.
         assert_eq!(decode(&mut second, &small, &mut second_rgb).unwrap(), (640, 480));
         assert_eq!(decode(&mut first, &large, &mut rgb).unwrap(), (3840, 2160));
         drop(other);
-        assert!(taken() < next_try);
+        assert!(room() >= need);
         assert_eq!(decode(&mut second, &large, &mut second_rgb).unwrap(), (3840, 2160));
 
         // A smaller picture takes less, not what the largest one took.
@@ -74,9 +78,4 @@ fn decoders_stay_inside_of_one_budget_and_give_it_back() {
     }
     assert!(Held::default().resize(usize::MAX).is_err());
     assert_eq!(taken(), 0);
-    // Nobody can give back what a picture lacks that is too large even alone.
-    assert_eq!(next_try_below(1), 0);
-    let mut other = Held::default();
-    other.resize(5).unwrap();
-    assert_eq!([4, 5, 6].map(next_try_below), [2, 1, 0]);
 }

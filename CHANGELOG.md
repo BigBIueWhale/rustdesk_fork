@@ -17,19 +17,25 @@ awake there. [How](docs/WAKE-ON-LAN.md).
 **When the network goes away.** The window says so within seconds, and nothing that you type meanwhile is carried out later. As soon as the network
 is back, the session goes on where it was: picture, files, terminal, tunnels, a call.
 
-**Files.** Copying works to and from every place that the account may use: FAT, exFAT, NTFS, network drives, linked folders. Folders can have
-any size and depth. One bad file no longer ends the job, an interrupted copy goes on, and nothing is replaced without a question.
+**Files.** Copying works to and from every place that the account may use: FAT, exFAT, NTFS, network drives, linked folders. Folders can have any
+size and depth. One bad file no longer ends the job, an interrupted copy goes on, and nothing is replaced without a question. Thousands of small
+files no longer wait for each other, also over a slow connection. After a power failure on either side the transfer goes on, and a file that has
+its name has its content. On a Windows computer, sticks with FAT and exFAT work now, too.
 
-**Copy and paste.** Clips up to 256 MiB, any number of files, what you had copied on your own computer before connecting, and from one remote
-computer to the next. A large clip no longer ends the session. A paste waits for the copy that belongs to it. Before several lines go to a
-program in the terminal that would run each at once, such as the command prompt of Windows, the viewer shows them and asks. On Windows, programs
-that read a pasted file in very large pieces work.
+**Copy and paste.** Clips up to 256 MiB, any number of files, and from one remote computer to the next. When you connect, the newest copy is on
+both sides, wherever you made it: what you copied at the office can be pasted at home. A large clip no longer ends the session. A paste waits for
+the copy that belongs to it. Before several lines go to a program in the terminal that would run each at once, such as the command prompt of
+Windows, the viewer shows them and asks. On Windows, programs that read a pasted file in very large pieces work.
 
-**Picture and input.** A picture that stayed frozen while input worked is corrected. The keyboard goes only to the window that you look at.
-Touch screens and viewers in virtual machines work.
+**Picture and input.** The picture stays fresh on a slow line, behind a far one, on a slow computer and while you copy something large.
+Four 4K displays no longer end the program or the service of a computer with little memory. A picture that stayed frozen while input worked is
+corrected. The keyboard goes only to the window that you look at. Touch screens and viewers in virtual machines work.
+"Type system password" types the password at the login screen with one click.
+"Send clipboard keystrokes" and whole words from the keyboard of a phone are typed again; hardened.6 lost them.
 
 **Linux.** The service runs on ordinary Ubuntu and Debian desktops, no longer limits what you do in the terminal (`sudo`, network tools, mounts),
-and can be updated from its own terminal. Wayland works with GNOME, the login screen included.
+and can be updated from its own terminal. If nobody could log in after an update, the version before it comes back by itself. Wayland works with
+GNOME, the login screen included.
 
 **Windows.** The service comes back after every fault and keeps its port. Files and pipes of the service are protected against other users.
 Privacy mode is new, and nobody has tried it on a real computer yet. The viewer also comes as a single file that needs no installation and keeps

@@ -124,6 +124,11 @@ impl VideoPeer {
         }
     }
 
+    /// Whether the viewer can decode what the host sends.
+    pub(super) fn is_served(&self) -> bool {
+        self.decoding.is_served()
+    }
+
     /// Whether negotiation has left the viewer without a codec since the last call.
     pub(super) fn lost_its_codec(&mut self) -> bool {
         let served = self.decoding.is_served();

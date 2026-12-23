@@ -145,10 +145,10 @@ void main() {
   }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   // Linux tells about the focus and about "active again" in two messages, in no certain order.
-  for (final isActiveFirst in [true, false]) {
+  for (final (isActiveFirst, hasMessage) in [(true, false), (false, false), (true, true), (false, true)]) {
     testWidgets(
         'the focus of a call is not the return of the owner, however late it comes, '
-        '${isActiveFirst ? 'before' : 'after'} the window is told of it',
+        '${isActiveFirst ? 'after' : 'before'} "active again", ${hasMessage ? 'with' : 'without'} a message in between',
         (tester) async {
       final text = TextEditingController(), field = FocusNode();
       var pressed = 0;
@@ -161,10 +161,10 @@ void main() {
       await tester.pump();
 
       await window.show(mayTakeKeyboard: true);
-      // The desktop takes its time, and a message comes in between.
+      // The desktop takes its time.
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 2200)));
-      await window.show(mayTakeKeyboard: false);
+      if (hasMessage) await window.show(mayTakeKeyboard: false);
       void becomeActive() => tester.binding
           .handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       if (isActiveFirst) becomeActive();

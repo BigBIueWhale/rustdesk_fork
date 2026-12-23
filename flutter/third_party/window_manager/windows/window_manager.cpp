@@ -92,6 +92,7 @@ class WindowManager {
   bool WindowManager::IsMinimized();
   void WindowManager::Minimize();
   void WindowManager::ShowMinimized();
+  void WindowManager::ShowUnasked();
   void WindowManager::Restore();
   bool WindowManager::IsDockable();
   int WindowManager::IsDocked();
@@ -252,7 +253,8 @@ void WindowManager::Blur() {
 }
 
 bool WindowManager::IsFocused() {
-  return GetMainWindow() == GetActiveWindow();
+  // GetActiveWindow() knows only the windows of this thread, also while the user works in another program.
+  return GetMainWindow() == GetForegroundWindow();
 }
 
 void WindowManager::Show() {
@@ -335,6 +337,14 @@ void WindowManager::Minimize() {
 
 void WindowManager::ShowMinimized() {
   ShowWindow(GetMainWindow(), SW_SHOWMINNOACTIVE);
+}
+
+void WindowManager::ShowUnasked() {
+  // The program that the user works in stays active and keeps the keyboard.
+  HWND hWnd = GetMainWindow();
+  ShowWindow(hWnd, SW_SHOWNOACTIVATE);
+  FLASHWINFO flash = {sizeof(FLASHWINFO), hWnd, FLASHW_TRAY, 3, 0};
+  FlashWindowEx(&flash);
 }
 
 void WindowManager::Restore() {
@@ -731,6 +741,11 @@ void WindowManager::SetBounds(const flutter::EncodableMap& args) {
   }
   if (null_or_width == nullptr || null_or_height == nullptr) {
     uFlags = SWP_NOSIZE;
+  }
+
+  // A window that the user does not work in stays like that when it changes its size.
+  if (GetForegroundWindow() != hwnd) {
+    uFlags |= SWP_NOACTIVATE;
   }
 
   SetWindowPos(hwnd, HWND_TOP, x, y, width, height, uFlags);

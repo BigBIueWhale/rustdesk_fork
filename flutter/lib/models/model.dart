@@ -12,6 +12,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter_hbb/common/widgets/administrator_rights.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
@@ -1344,7 +1345,13 @@ class FfiModel with ChangeNotifier {
                 owner.connType == ConnType.portForward
             ? null
             : owner.viewCloseCallback(sessionId),
-        reconnect: retryGeneration == null ? null : retry,
+        // If nothing tries again by itself, the owner still can, for example
+        // after somebody there has ended the session.
+        reconnect: retryGeneration != null
+            ? retry
+            : title == 'Connection Error'
+                ? (_, id) => connectAgain(id)
+                : null,
         reconnectTimeout: retryGeneration == null ? null : _reconnects);
     if (retryGeneration != null) {
       _timer = Timer(Duration(seconds: _reconnects), () {
@@ -1355,6 +1362,19 @@ class FfiModel with ChangeNotifier {
     } else {
       _reconnects = 1;
     }
+  }
+
+  /// Connects this session again, because the owner has changed what he asks the computer for.
+  void connectAgain(SessionID sessionId) {
+    final owner = parent.target;
+    if (owner == null || !owner.isCurrentSession(sessionId)) return;
+    if (owner.connType == ConnType.fileTransfer) {
+      owner.fileModel.jobController.pauseTransfers(sessionId);
+    }
+    _timer?.cancel();
+    _timer = null;
+    _reconnectScheduleAuthority.replaceAutomaticRetry(requested: false);
+    _performReconnect(owner.dialogManager, sessionId);
   }
 
   void _performReconnect(
@@ -1592,7 +1612,19 @@ class FfiModel with ChangeNotifier {
     if (isMobile) {
       virtualMouseMode.loadOptions();
     }
+    Map<String, dynamic> features = json.decode(evt['features']);
+    _pi.features.privacyMode = features['privacy_mode'] == true;
+    _pi.features.fileListPieces = features['file_list_pieces'] == true;
+    _pi.features.isAdministrator = features['is_administrator'] == true;
+    void tellMissingRights() {
+      final text = evt['no_administrator'] as String? ?? '';
+      if (isCache || text.isEmpty) return;
+      showMsgBox(expectedSessionId, 'custom-nook-nocancel-hasclose',
+          AdministratorRights.label, text, '', false, parent.target!.dialogManager);
+    }
+
     if (connType == ConnType.fileTransfer) {
+      tellMissingRights();
       await parent.target?.fileModel.onReady(expectedSessionId);
       if (!isCurrentDisplayTopology(
           expectedSessionId, topologyRevision)) return;
@@ -1602,6 +1634,7 @@ class FfiModel with ChangeNotifier {
       for (final model in models) {
         model.onReady();
       }
+      tellMissingRights();
     } else if (connType == ConnType.defaultConn ||
         connType == ConnType.viewCamera) {
       List<Display> newDisplays = [];
@@ -1644,9 +1677,6 @@ class FfiModel with ChangeNotifier {
         waitForFirstImage.value = true;
         isRefreshing = false;
       }
-      Map<String, dynamic> features = json.decode(evt['features']);
-      _pi.features.privacyMode = features['privacy_mode'] == true;
-      _pi.features.fileListPieces = features['file_list_pieces'] == true;
       if (!isCache) {
         _pi.setResolutions(evt['resolutions']);
       }
@@ -6431,6 +6461,8 @@ class Features {
   bool privacyMode = false;
   // Transfers list their files in pieces, which also have the empty folders.
   bool fileListPieces = false;
+  // The files or the terminal of this session have the administrator rights of the user there.
+  bool isAdministrator = false;
 }
 
 const kInvalidDisplayIndex = -1;

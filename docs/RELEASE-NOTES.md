@@ -36,8 +36,11 @@ SSH or somebody who is there. How to compare a checksum, and with what, is in [R
 - *On Ubuntu, a double click* on the package does not update RustDesk, although the App Center then shows the new number. Use `apt`.
 - *In a container* without systemd, set the password again after the change; the command no longer takes it as an argument.
   [How it runs there](DEPLOYMENT.md#in-a-container).
-- *A power cut* during the update leaves the old or the new version running. `sudo dpkg --configure -a`, and then the same `apt` command, finishes it.
-  Only in the first few tenths of a second of the unpacking can it leave the computer without RustDesk.
+- *If nobody could log in to the new version,* the old one comes back by itself after five minutes. Each terminal of the viewer then still says that the
+  computer has an older version, and `sudo journalctl -u rustdesk` says why the update did not work.
+- *A power cut* during the update leaves the old or the new version running. This finishes the update, with the full path of the file:
+  `sudo sh -c 'dpkg --configure -a; apt install /home/me/rustdesk-1.4.7-hardened.7.deb'`. With `dpkg -i` there is a moment of about 0.1 seconds, on
+  a slow disk 1.5, in which the old release has deleted its service and a power cut leaves none. `apt` puts a guard there before.
 
 ## Windows
 
@@ -106,8 +109,15 @@ These limits come from the former releases, and end when that computer is update
 - **Passwords.** A new one that is easy to guess is refused; the one that you have keeps working. A changed password ends every open session of the
   former one, tunnels included.
 - **Windows, coming from `hardened.1`:** that release also left the password in the settings of the user who had set it, where every program of his
-  could read it. This one removes it there. If you do not trust all programs that have run on that computer, set a new password.
+  could read it. This one removes it there. **Set a new password after the update, a different one.** Copies can remain in the PowerShell history,
+  because `.1` took the password on the command line, and in backups.
 - **Windows: setting the password** opens a small window that asks for administrator rights. `rustdesk --password` needs them too.
+- **Windows: administrator rights** for the far files and the far terminal. In the menu of the file manager, or of the terminal's tab, choose
+  "Administrator rights"; on a phone, in the menu of the computer. Nobody has to answer a question there. It is off until you choose it.
+  The terminal is then Windows PowerShell without your profile, your own modules, `PATH` and history, because every program of yours could change
+  those. What you start in it may load them again. Drive letters that only you have connected are missing, and most files in `System32` belong to
+  Windows itself. If the user there has no such rights, or Windows keeps them for another account ("Administrator protection"), you get the
+  ordinary ones and a message. Such a session cannot be ended in the window that shows the connections on that computer, and the window says so.
 - **Windows: `rustdesk-setup.exe` installs.** The former one also ran the program without installing it when you just opened it. That is gone for now.
 - **Linux without a desktop and without a login screen,** for example after a failed update of a graphics driver: after 30 seconds the terminal and
   the files are there, with the rights of **root**.
@@ -125,13 +135,13 @@ These limits come from the former releases, and end when that computer is update
 
 ## What does not work yet
 
-- *Never tried:* a real phone, a real graphics card with Wayland, Windows 10. On Windows also the file manager, tunnels, calls, recording, several
-  monitors and privacy mode.
-- *Windows:* a computer without a monitor shows no picture. The terminal has no administrator rights.
+- *Never tried:* a real phone, a real graphics card with Wayland, Windows 10.
+- *Windows:* a computer without a monitor shows no picture, and the viewer says so. Files and the terminal work. What helps is
+  [a dummy plug](DEPLOYMENT.md#without-a-monitor).
 - *Android:* the window of a banking app and others that are protected stay black, and so does the field for the PIN. While
   you type it, the phone shows how many digits there were.
 - *Copy and paste:* what was copied on the other computer before you connected does not come. A file whose path, from the copied folder on, has
-  more than 259 characters is left out and named, between all systems, also from Linux to Linux. The file transfer has no such limit.
+  more than 259 characters is left out and named when you paste it on Windows. The file transfer has no such limit.
 - *Slow or far connections:* above a round trip of about half a second, the picture needs up to three seconds after an outage.
 - macOS and iOS are no part of this release.
 

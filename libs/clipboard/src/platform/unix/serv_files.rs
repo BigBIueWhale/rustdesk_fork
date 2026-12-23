@@ -1,12 +1,15 @@
 use super::local_file::LocalFile;
-use crate::{platform::unix::local_file::construct_file_list, ClipboardFile, CliprdrError, LeftOut};
+use crate::{
+    copied_files::PATH_TOO_LONG, exchange::write_long_paths, platform::unix::local_file::construct_file_list,
+    ClipboardFile, CliprdrError, LeftOut,
+};
 use hbb_common::{
     bytes::{BufMut, BytesMut},
     give_back::GiveBack,
     log,
 };
 use parking_lot::Mutex;
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 /// One copy of local files. `CliprdrFileContentsRequest` names a file only by its index, so a list
 /// never changes after it is built; copying again builds another. The connections it was announced
@@ -31,10 +34,21 @@ enum FileContentsRequest {
     },
 }
 
+#[derive(Default)]
+struct Reader {
+    takes_long_paths: bool,
+    /// Its user knows what he does not get.
+    is_told: bool,
+}
+
 pub struct ClipFiles {
     file_list: Vec<LocalFile>,
     files_pdu: Vec<u8>,
+    /// How many files the usual list has. The paths of the others are too long for it.
+    usual_count: usize,
     left_out: LeftOut,
+    /// The connections that were sent a list of this copy.
+    readers: HashMap<i32, Reader>,
     _give_back: GiveBack,
 }
 
@@ -46,21 +60,43 @@ impl ClipFiles {
             .collect::<Vec<_>>();
         let (file_list, left_out) = construct_file_list(&clipboard_paths)?;
         let _give_back = GiveBack::after(file_list.len());
-        let mut files = Self { file_list, files_pdu: Vec::new(), left_out, _give_back };
+        let usual_count = file_list.iter().take_while(|file| !file.has_long_path()).count();
+        let mut files = Self {
+            file_list,
+            files_pdu: Vec::new(),
+            usual_count,
+            left_out,
+            readers: HashMap::new(),
+            _give_back,
+        };
         files.build_file_list_pdu()?;
         Ok(files)
     }
 
-    pub fn file_list_pdu(&self) -> Vec<u8> {
-        self.files_pdu.clone()
+    /// The list as the computer behind this connection can take it.
+    pub fn file_list_pdu(&mut self, conn_id: i32, takes_long_paths: bool) -> Vec<u8> {
+        self.readers.entry(conn_id).or_default().takes_long_paths = takes_long_paths;
+        if takes_long_paths || self.usual_count == self.file_list.len() { return self.files_pdu.clone(); }
+        let mut list = self.files_pdu[..4 + 592 * self.usual_count].to_vec();
+        list[..4].copy_from_slice(&(self.usual_count as u32).to_le_bytes());
+        list
     }
 
-    /// What the user has to know when he pastes this, once. Some computers ask for the list after each copy, so
-    /// only a request for the content of a file means a paste, unless there are only folders.
-    pub fn take_left_out(&mut self, is_list_request: bool) -> Option<LeftOut> {
-        if self.left_out.is_empty() || is_list_request && self.file_list.iter().any(|file| !file.is_dir) { return None; }
-        Some(std::mem::take(&mut self.left_out))
+    /// What the user behind this connection has to know when he pastes this, once. Some computers ask for the list
+    /// after each copy, so only a request for the content of a file means a paste, unless there are only folders.
+    pub fn take_left_out(&mut self, conn_id: i32, is_list_request: bool) -> Option<LeftOut> {
+        let reader = self.readers.get_mut(&conn_id).filter(|reader| !reader.is_told)?;
+        if is_list_request && self.file_list.iter().any(|file| !file.is_dir) { return None; }
+        reader.is_told = true;
+        let mut left_out = self.left_out.clone();
+        if !reader.takes_long_paths {
+            for file in &self.file_list[self.usual_count..] { left_out.add(&file.pasted_path(), PATH_TOO_LONG); }
+        }
+        (!left_out.is_empty()).then_some(left_out)
     }
+
+    #[cfg(test)]
+    pub(super) fn place_of(&self, index: usize) -> PathBuf { self.file_list[index].path.clone() }
 
     fn build_file_list_pdu(&mut self) -> Result<(), CliprdrError> {
         let mut data = BytesMut::with_capacity(4 + 592 * self.file_list.len());
@@ -68,7 +104,11 @@ impl ClipFiles {
         for file in self.file_list.iter() {
             data.put(file.as_bin()?.as_slice());
         }
-        self.files_pdu = data.to_vec();
+        let mut list = data.to_vec();
+        let long: Vec<(usize, Vec<u16>)> = self.file_list.iter().enumerate().skip(self.usual_count)
+            .map(|(index, file)| (index, file.pasted_path().encode_utf16().collect())).collect();
+        write_long_paths(&mut list, long.iter().map(|(index, path)| (*index, path.as_slice())));
+        self.files_pdu = list;
         Ok(())
     }
 
@@ -269,7 +309,9 @@ mod tests {
         let mut files = super::ClipFiles {
             file_list: vec![good, bad],
             files_pdu: b"previous complete PDU".to_vec(),
+            usual_count: 2,
             left_out: Default::default(),
+            readers: Default::default(),
             _give_back: Default::default(),
         };
         assert!(files.build_file_list_pdu().is_err());

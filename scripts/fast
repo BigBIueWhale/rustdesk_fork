@@ -338,9 +338,15 @@ for test in $(cd test/kotlin; find . -name '*Test.kt' -printf '%P\n' | sort); do
 done
 """
 
-# Messages between two windows of the program: every answer and every refusal, and that nothing of them stays in memory.
-WINDOW_CHANNEL = r"""plugin=flutter/third_party/desktop_multi_window/linux
+# Messages between two windows of the program: every answer and every refusal, and that nothing of them stays in memory. Before that,
+# a call for a window that is gone, and that it waits for its turn.
+WINDOW_CHANNEL = r"""plugin=flutter/third_party/window_manager/linux
 engine=/opt/flutter/bin/cache/artifacts/engine/linux-x64
+g++ -std=c++14 -Wall -Wextra -Wno-unused-parameter -I$engine -I$plugin/include $plugin/test/window_manager_shutdown_test.cc \
+    $plugin/window_manager_plugin.cc -L$engine -Wl,-rpath,$engine -lflutter_linux_gtk $(pkg-config --cflags --libs gtk+-3.0) \
+    -o /tmp/window-manager
+timeout 60 /tmp/window-manager
+plugin=flutter/third_party/desktop_multi_window/linux
 g++ -std=c++14 -Wall -Wextra -fsanitize=address -fno-omit-frame-pointer -I$engine -I$plugin \
     scripts/test-linux-window-channel.cc $plugin/window_channel.cc -L$engine -Wl,-rpath,$engine -lflutter_linux_gtk \
     -Wl,--wrap=fl_method_channel_invoke_method_finish -Wl,--wrap=fl_method_channel_invoke_method \

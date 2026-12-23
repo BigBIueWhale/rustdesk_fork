@@ -250,6 +250,11 @@ pub(super) struct IncomingRecording {
 }
 
 impl IncomingRecording {
+    pub fn is_open(&self) -> bool {
+        let queue = self.shared.queue.lock().unwrap();
+        !queue.failed && matches!(queue.phase, Phase::Starting | Phase::Active)
+    }
+
     pub fn enqueue_frame(&mut self, frame: &video_frame::Union, width: usize, height: usize) -> ResultType<()> {
         let result = self.enqueue(frame, width, height);
         if result.is_err() { self.shared.close(Some(FailureStage::Write)); }

@@ -54,6 +54,18 @@ pub(crate) struct ServiceChildState {
     pub(crate) end_of_former: u64,
 }
 
+impl ServiceChildState {
+    pub(super) fn with(password: &SensitivePassword) -> Self {
+        Self {
+            prs: SensitivePassword::new(password.as_str().to_owned()),
+            record_incoming: false,
+            is_former: false,
+            // No account loses its former password before this version has worked.
+            end_of_former: 0,
+        }
+    }
+}
+
 struct StateBytes([u8; STATE_BYTES]);
 
 impl Drop for StateBytes {

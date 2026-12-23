@@ -333,6 +333,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable LAN discovery", "Abilita rilevamento LAN"),
         ("Deny LAN discovery", "Non effettuare rilevamento LAN"),
         ("Write a message", "Scrivi un messaggio"),
+        ("Click here to answer", "Fai clic qui per rispondere"),
         ("Prompt", "Richiedi"),
         ("Please wait for confirmation of UAC...", "Attendi la conferma dell'UAC..."),
         ("elevated_foreground_window_tip", "La finestra attuale del desktop remoto richiede per funzionare privilegi più elevati, quindi non è possibile usare temporaneamente il mouse e la tastiera.\nÈ possibile chiedere all'utente remoto di ridurre a icona la finestra attuale o di selezionare il pulsante di elevazione nella finestra di gestione della connessione.\nPer evitare questo problema, ti consigliamo di installare il software nel dispositivo remoto."),
@@ -480,7 +481,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "Rimuovi sfondo durante sessioni in entrata"),
         ("Test", "Test"),
         ("display_is_plugged_out_msg", "Lo schermo è scollegato, passo al primo schermo."),
-        ("No displays", "Nessuno schermo"),
         ("Open in new window", "Apri in una nuova finestra"),
         ("Show displays as individual windows", "Visualizza schermi come finestre individuali"),
         ("Use all my displays for the remote session", "Nella sessione remota usa tutti gli schermi"),
@@ -659,5 +659,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The connections in the tunnel have ended, because the remote computer was away for too long or has restarted. New ones work as soon as it answers.", "Le connessioni nel tunnel sono terminate, perché il computer remoto è rimasto assente troppo a lungo o si è riavviato. Le nuove funzioneranno appena risponde."),
         ("Each line runs as soon as it is pasted.", "Ogni riga viene eseguita non appena viene incollata."),
         ("Lines: {}", "Righe: {}"),
+        ("The other computer asked for administrator rights. Only it can end this session.", "L’altro computer ha chiesto diritti di amministratore. Solo lui può terminare questa sessione."),
+        ("The other computer has no screen, so there is no picture. Files and the terminal work. A monitor or a dummy plug at its graphics card gives it a screen.", "L’altro computer non ha uno schermo, quindi non c’è immagine. I file e il terminale funzionano. Un monitor o un connettore fittizio sulla sua scheda grafica gliene dà uno."),
     ].iter().cloned().collect();
 }

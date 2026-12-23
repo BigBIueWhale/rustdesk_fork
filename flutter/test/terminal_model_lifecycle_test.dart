@@ -46,9 +46,12 @@ class _StandingClock implements Stopwatch {
 }
 
 TerminalModel _install(_TerminalParent parent,
-    {Future<void> Function(String data)? sendInput}) {
+    {Future<void> Function(String data)? sendInput,
+    Future<void> Function(int cols, int rows)? sendSize}) {
   final model = TerminalModel(parent, 7,
-      sendInput: sendInput, stopwatch: _StandingClock.new);
+      sendInput: sendInput,
+      sendSize: sendSize ?? (_, __) async {},
+      stopwatch: _StandingClock.new);
   parent.terminalModels[7] = model;
   return model;
 }
@@ -135,6 +138,25 @@ void main() {
     expect(() => controller.addListener(() {}), throwsFlutterError);
     expect(tester.takeException(), isNull);
     expect(parent.unexpectedAccess, isEmpty);
+  });
+
+  testWidgets('a window that was laid out while the terminal opened tells its size',
+      (tester) async {
+    final sizes = <(int, int)>[];
+    final model = _install(_TerminalParent(),
+        sendSize: (cols, rows) async => sizes.add((cols, rows)));
+    addTearDown(model.dispose);
+    model.terminal.resize(158, 44, 1264, 704);
+    await tester.pump();
+    expect(sizes, isEmpty);
+    _open(model);
+    await tester.pump();
+    expect(sizes, [(158, 44)]);
+
+    model.terminal.resize(158, 44, 1264, 704);
+    model.terminal.resize(126, 35, 1008, 560);
+    await tester.pump();
+    expect(sizes, [(158, 44), (126, 35)]);
   });
 
   testWidgets('terminal live input follows the complete pre-open buffer',

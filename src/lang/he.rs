@@ -333,6 +333,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable LAN discovery", "אפשר זיהוי ברשת מקומית"),
         ("Deny LAN discovery", "חסום זיהוי ברשת מקומית"),
         ("Write a message", "כתוב הודעה"),
+        ("Click here to answer", "לחצו כאן כדי לענות"),
         ("Prompt", "הנחיה"),
         ("Please wait for confirmation of UAC...", "אנא המתן לאישור בקרת חשבון משתמש (UAC)..."),
         ("elevated_foreground_window_tip", "החלון הנוכחי של שולחן העבודה המרוחק דורש הרשאה גבוהה יותר לפעולה, לכן אי אפשר להשתמש בעכבר ובמקלדת באופן זמני. תוכל לבקש מהמשתמש המרוחק למזער את החלון הנוכחי, או ללחוץ על כפתור העלאת הרשאות בחלון ניהול החיבור. כדי להימנע מבעיה זו, מומלץ להתקין את התוכנה במכשיר המרוחק."),
@@ -480,7 +481,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "הסר רקע שולחן עבודה במהלך הפעלות נכנסות"),
         ("Test", "בדיקה"),
         ("display_is_plugged_out_msg", "המסך הופסק, החלף למסך הראשון."),
-        ("No displays", "אין מסכים"),
         ("Open in new window", "פתח בחלון חדש"),
         ("Show displays as individual windows", "הצג מסכים כחלונות נפרדים"),
         ("Use all my displays for the remote session", "השתמש בכל המסכים שלי עבור ההפעלה המרוחקת"),
@@ -659,5 +659,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The connections in the tunnel have ended, because the remote computer was away for too long or has restarted. New ones work as soon as it answers.", "החיבורים במנהרה הסתיימו, כי המחשב המרוחק לא היה זמין זמן רב מדי או הופעל מחדש. חיבורים חדשים יעבדו ברגע שהוא יענה."),
         ("Each line runs as soon as it is pasted.", "כל שורה מופעלת מיד עם ההדבקה."),
         ("Lines: {}", "שורות: {}"),
+        ("The other computer asked for administrator rights. Only it can end this session.", "המחשב השני ביקש הרשאות מנהל. רק הוא יכול לסיים את ההפעלה הזאת."),
+        ("The other computer has no screen, so there is no picture. Files and the terminal work. A monitor or a dummy plug at its graphics card gives it a screen.", "למחשב השני אין מסך, ולכן אין תמונה. הקבצים והמסוף פועלים. צג או תקע דמה בכרטיס המסך שלו ייתנו לו מסך."),
     ].iter().cloned().collect();
 }

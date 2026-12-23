@@ -54,6 +54,15 @@ fn former_release_number(library: &[u8]) -> Option<u32> {
     (1..=6).contains(&number).then_some(number)
 }
 
+/// Whether a release up to hardened.6 has made this file of settings that were damaged or not finished. It can hold the
+/// password, like `former_copies` in last_password.rs says of the newer ones.
+#[cfg(any(windows, test))]
+fn is_copy_of_former_settings(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["rustdesk.toml.corrupt.", "rustdesk2.toml.corrupt.", ".rustdesk.toml.tmp.", ".rustdesk2.toml.tmp.", "config.corrupt.",
+        ".config.tmp."].iter().any(|begin| name.starts_with(begin))
+}
+
 #[cfg(windows)]
 mod reachable;
 #[cfg(windows)]
@@ -816,7 +825,7 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::{
-        former_release_number, is_accepted_msi_exit_code, parse_installer_invocation, ELEVATED_INSTALL_ARG,
+        former_release_number, is_accepted_msi_exit_code, is_copy_of_former_settings, parse_installer_invocation, ELEVATED_INSTALL_ARG,
         ELEVATED_SILENT_INSTALL_ARG, RESTART_REQUIRED,
     };
 
@@ -899,6 +908,22 @@ mod tests {
                     Err("invalid setup command line".to_owned())
                 );
             }
+        }
+    }
+
+    #[test]
+    fn copies_of_former_settings_are_told_from_other_files() {
+        for name in [
+            "RustDesk.toml.corrupt.1783200000000000000",
+            "RustDesk2.toml.corrupt.1783200000000000000",
+            ".RustDesk.toml.tmp.4711.1783200000000000000.0",
+            "config.corrupt.1f2e.1783200000000000000",
+            ".config.tmp.4711.1783200000000000000.0",
+        ] {
+            assert!(is_copy_of_former_settings(name), "{name}");
+        }
+        for name in ["RustDesk.toml", "RustDesk_local.toml", "peers", "RustDesk.toml.txt", "config"] {
+            assert!(!is_copy_of_former_settings(name), "{name}");
         }
     }
 

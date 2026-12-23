@@ -880,10 +880,17 @@ pub fn new(
         android_generation,
     };
     let mut recordings = RecordingWorkers::default();
+    let mut recording = None;
     GenericService::run(&vs, move |vs| {
+        let sp = vs.sp.clone();
+        let name = sp.name();
         // All of it, also the wait for the permission of a phone.
-        let name = vs.sp.name();
-        capture_health::watch(&name, || run(vs, &mut recordings))
+        let result = capture_health::watch(&name, || run(vs, &mut recordings, &mut recording));
+        // It goes on when the encoder starts anew, as long as somebody watches.
+        if !sp.ok() {
+            recording = None;
+        }
+        result
     });
     vs.sp
 }
@@ -1234,7 +1241,11 @@ fn get_capturer(
     }
 }
 
-fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
+fn run(
+    vs: VideoService,
+    recordings: &mut RecordingWorkers,
+    recorder: &mut Option<IncomingRecording>,
+) -> ResultType<()> {
     #[cfg(target_os = "android")]
     let screen_capture = if vs.source.is_monitor() {
         let capture = wait_for_screen_capture(&vs.sp, vs.android_generation)?;
@@ -1299,7 +1310,7 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
     )?;
     // Without a codec for any viewer, only the recording gets the frames.
     let viewers_can_decode = codec_format != CodecFormat::Unknown;
-    let mut recorder = get_recorder(record_incoming, display_idx, source.is_camera(), recordings);
+    keep_recorder(recorder, record_incoming, recorder_context(display_idx, source.is_camera()), recordings);
     #[cfg(feature = "vram")]
     c.set_output_texture(encoder.input_texture());
     #[cfg(target_os = "android")]
@@ -1583,7 +1594,7 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
                         frame,
                         ms,
                         &mut encoder,
-                        &mut recorder,
+                        recorder,
                         &mut encode_fail_counter,
                         &mut first_frame,
                         capture_width,
@@ -1639,7 +1650,7 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
                         EncodeInput::YUV(&yuv),
                         ms,
                         &mut encoder,
-                        &mut recorder,
+                        recorder,
                         &mut encode_fail_counter,
                         &mut first_frame,
                         capture_width,
@@ -1946,30 +1957,35 @@ fn get_encoder_config(
     }
 }
 
-fn get_recorder(
-    record_incoming: bool,
-    display_idx: usize,
-    camera: bool,
-    recordings: &mut RecordingWorkers,
-) -> Option<IncomingRecording> {
-    if !record_incoming {
-        return None;
-    }
+fn recorder_context(display_idx: usize, camera: bool) -> RecorderContext {
     #[cfg(windows)]
     let root = crate::platform::is_root();
     #[cfg(not(windows))]
     let root = false;
-    match recordings.start(RecorderContext {
+    RecorderContext {
         server: true,
         id: Config::get_id(),
         dir: crate::ui_interface::video_save_directory(root),
         display_idx,
         camera,
-    }) {
-        Ok(recorder) => Some(recorder),
-        Err(error) => {
-            log::error!("Failed to initialize incoming recording: {error:#}");
-            None
+    }
+}
+
+/// The recording from before the encoder has started anew goes on.
+fn keep_recorder(
+    recorder: &mut Option<IncomingRecording>,
+    record_incoming: bool,
+    context: RecorderContext,
+    recordings: &mut RecordingWorkers,
+) {
+    if record_incoming && recorder.as_ref().map_or(false, IncomingRecording::is_open) {
+        return;
+    }
+    *recorder = None;
+    if record_incoming {
+        match recordings.start(context) {
+            Ok(started) => *recorder = Some(started),
+            Err(error) => log::error!("Failed to initialize incoming recording: {error:#}"),
         }
     }
 }

@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from itertools import combinations
 from pathlib import Path
+from xml.etree import ElementTree
 
 MODULE = runpy.run_path(str(Path(__file__).resolve().with_name("package-identity.py")))
 identity = MODULE["identity"]
@@ -134,6 +135,37 @@ class PackageIdentityTest(unittest.TestCase):
             path.unlink()
             with self.assertRaises(ValueError):
                 load(directory)
+
+
+class WindowsComponents(unittest.TestCase):
+    """An update installs its components first, and then Windows removes those that only the version before has."""
+
+    PACKAGE = Path(__file__).resolve().parents[1] / "res/msi"
+
+    def test_a_file_has_the_same_code_in_every_release(self):
+        code = runpy.run_path(str(self.PACKAGE / "preprocess.py"))["component_guid"]
+        for path in ("data/flutter_assets/AssetManifest.bin", "Data/flutter_assets/assetmanifest.bin"):
+            self.assertEqual(str(code("RustDesk", path)), "726ef79e-54e3-52df-8fb9-714a2ad94469")
+        self.assertEqual(str(code("RustDesk", "librustdesk.dll")), "76fab8ec-be08-55a1-824a-ce555f85320f")
+
+    def test_no_two_components_own_the_same_registry_value(self):
+        owners = {}
+
+        def visit(element, component, key):
+            tag = element.tag.split("}")[-1]
+            if tag == "Component":
+                component = element.get("Id")
+            if tag == "RegistryKey" or (tag == "RegistryValue" and element.get("Key")):
+                key = (element.get("Root"), element.get("Key"))
+            if tag == "RegistryValue":
+                owners.setdefault((*key, element.get("Name")), set()).add(component)
+            for child in element:
+                visit(child, component, key)
+
+        for description in sorted((self.PACKAGE / "Package").rglob("*.wxs")):
+            visit(ElementTree.parse(description).getroot(), None, None)
+        self.assertGreater(len(owners), 10)
+        self.assertEqual({value: names for value, names in owners.items() if len(names) > 1}, {})
 
 
 if __name__ == "__main__":

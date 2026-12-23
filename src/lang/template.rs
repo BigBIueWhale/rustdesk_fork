@@ -335,6 +335,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable LAN discovery", ""),
         ("Deny LAN discovery", ""),
         ("Write a message", ""),
+        ("Click here to answer", ""),
         ("Prompt", ""),
         ("Please wait for confirmation of UAC...", ""),
         ("elevated_foreground_window_tip", ""),
@@ -482,7 +483,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", ""),
         ("Test", ""),
         ("display_is_plugged_out_msg", ""),
-        ("No displays", ""),
         ("Open in new window", ""),
         ("Show displays as individual windows", ""),
         ("Use all my displays for the remote session", ""),
@@ -662,5 +662,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The connections in the tunnel have ended, because the remote computer was away for too long or has restarted. New ones work as soon as it answers.", ""),
         ("Each line runs as soon as it is pasted.", ""),
         ("Lines: {}", ""),
+        ("The other computer asked for administrator rights. Only it can end this session.", ""),
+        ("The other computer has no screen, so there is no picture. Files and the terminal work. A monitor or a dummy plug at its graphics card gives it a screen.", ""),
     ].iter().cloned().collect();
 }

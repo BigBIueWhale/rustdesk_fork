@@ -479,6 +479,10 @@ pub fn core_main() -> Option<Vec<String>> {
             // build time from the repo-root FORK_VERSION file (build.rs -> RUSTDESK_FORK_VERSION).
             // crate::VERSION (--version, above) stays the upstream base for tooling + wire negotiation.
             println!("{}", env!("RUSTDESK_FORK_VERSION"));
+            #[cfg(target_os = "linux")]
+            if let Some(failed) = crate::platform::linux::failed_update() {
+                println!("The update to {failed} did not work, so the former version is back.");
+            }
             return None;
         } else if args[0] == "--build-date" {
             println!("{}", crate::BUILD_DATE);
@@ -800,6 +804,13 @@ pub fn core_main() -> Option<Vec<String>> {
             {
                 crate::ui_interface::start_main_status_sync();
                 crate::ui_cm_interface::start_cm_no_ui();
+            }
+            return None;
+        } else if args[0] == "--files-as-administrator" {
+            #[cfg(target_os = "windows")]
+            match crate::ipc::seal_windows_cm_launch_parent_handle() {
+                Ok(()) => crate::ui_cm_interface::start_cm_no_ui(),
+                Err(err) => log::error!("Failed to seal the parent capability: {err}"),
             }
             return None;
         } else if args[0] == "--whiteboard" {

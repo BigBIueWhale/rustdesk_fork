@@ -23,6 +23,7 @@ Color? _indicatorColor(WidgetTester tester) {
 class _Binding implements RustdeskImpl {
   final keys = <String>[];
   String port = '{"ports":[21118],"open":[21118]}';
+  String failedUpdate = '';
   final replies = <Completer<String>>[];
 
   @override
@@ -36,6 +37,7 @@ class _Binding implements RustdeskImpl {
   @override
   Future<String> mainGetCommon({required String key, dynamic hint}) {
     if (key == 'public-port') return Future.value(port);
+    if (key == 'failed-update') return Future.value(failedUpdate);
     keys.add(key);
     final reply = Completer<String>();
     replies.add(reply);
@@ -141,6 +143,21 @@ void main() {
       }
     });
   }
+
+  testWidgets('the status names an update that did not work', (tester) async {
+    final binding = _Binding()..failedUpdate = '1.4.7-hardened.8';
+    try {
+      await binding.show(tester);
+      await binding.reply(tester, 0, 'true');
+      expect(
+          find.text(
+              '$_reachable. The update to 1.4.7-hardened.8 did not work, so the version before it is back.'),
+          findsOneWidget);
+      expect(_indicatorColor(tester), _green);
+    } finally {
+      await binding.drain(tester);
+    }
+  });
 
   testWidgets('listener clears reachable status before its explanation arrives',
       (tester) async {

@@ -25,6 +25,7 @@ use qos_apply::check_qos;
 #[path = "screenshot_png.rs"]
 mod screenshot_png;
 use screenshot_png::BoundedScreenshotPng;
+use super::capture_health;
 use super::capture_memory::{CaptureMemory, DoesNotFit, Need};
 use super::incoming_recording::{IncomingRecording, RecordingWorkers};
 #[cfg(test)]
@@ -67,7 +68,7 @@ use scrap::{
 #[cfg(windows)]
 use std::sync::Once;
 use std::{
-    collections::{btree_map::{BTreeMap, Entry}, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     io::ErrorKind::WouldBlock,
     ops::{ControlFlow, Deref, DerefMut},
     sync::{Arc, Condvar, Mutex, OnceLock, Weak},
@@ -1003,39 +1004,11 @@ impl DerefMut for CapturerInfo {
     }
 }
 
-/// The viewer shows an old picture or none. Its user has to know why, and what to report.
-#[cfg(target_os = "linux")]
-fn tell_unreadable(sp: &GenericService, display: usize, err: &std::io::Error) {
-    tell_no_picture(sp, display, format!("Keyboard, mouse, files and terminal work, but RustDesk {err}"));
-}
-
-/// Tells each viewer of this display once in a minute. Returns whether it has told somebody now.
-fn tell_no_picture(sp: &GenericService, display: usize, text: String) -> bool {
-    const AGAIN: Duration = Duration::from_secs(60);
-    static TOLD: Mutex<BTreeMap<(String, i32), Instant>> = Mutex::new(BTreeMap::new());
-    // Who has had no picture yet is not among the receivers, and that is who needs this most.
-    sp.snapshot(|_| Ok(())).ok();
-    let mut told = TOLD.lock().unwrap();
-    told.retain(|_, time| time.elapsed() < AGAIN);
-    let mut ids = sp.subscriber_ids();
-    ids.retain(|id| match told.entry((sp.name(), *id)) {
-        Entry::Vacant(entry) => {
-            entry.insert(Instant::now());
-            true
-        }
-        Entry::Occupied(_) => false,
-    });
-    let tells = !ids.is_empty();
-    let mut msg_out = Message::new();
-    msg_out.set_message_box(MessageBox {
-        msgtype: "custom-nook-nocancel-hasclose".to_owned(),
-        title: crate::client::NO_PICTURE.to_owned(),
-        text,
-        display: u32::try_from(display + 1).unwrap_or(0),
-        ..Default::default()
-    });
-    sp.send_to_ids(msg_out, &ids);
-    tells
+/// The displays that this viewer watches, and why one has no picture or an old one.
+pub(super) fn watched_displays(server: &Server, source: VideoSource, viewer: i32) -> HashMap<usize, Option<String>> {
+    server.services.iter().filter(|(_, service)| service.is_subed(viewer)).filter_map(|(name, _)| {
+        Some((service_display(source, name)?, capture_health::missing(name)))
+    }).collect()
 }
 
 /// What a display goes without if there is not enough memory for all that its viewers want. A picture with less is better than
@@ -1075,7 +1048,7 @@ fn wait_for_memory(sp: &GenericService, display: usize) {
     // A viewer that comes asks for a new picture. That was this try, and only the next question ends the wait.
     sp.set_option_bool(OPTION_REFRESH, false);
     // The viewer translates this sentence.
-    if tell_no_picture(sp, display, format!(
+    if capture_health::cannot(&sp.name(), format!(
         "There is not enough memory to show display {{{}}}. Show fewer displays, or choose a lower resolution.",
         display + 1
     )) {
@@ -1268,6 +1241,22 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
     } else {
         None
     };
+    let name = vs.sp.name();
+    capture_health::watch(&name, || {
+        capture(
+            vs,
+            recordings,
+            #[cfg(target_os = "android")]
+            screen_capture,
+        )
+    })
+}
+
+fn capture(
+    vs: VideoService,
+    recordings: &mut RecordingWorkers,
+    #[cfg(target_os = "android")] screen_capture: Option<u64>,
+) -> ResultType<()> {
     // Reconfiguration completes this capture generation normally. Only failures
     // enter ServiceTmpl's error backoff; all exits retire the generation's owners.
     let mut _raii = Raii::new(vs.sp.name());
@@ -1700,7 +1689,8 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
                 }
                 #[cfg(target_os = "linux")]
                 if err.kind() == std::io::ErrorKind::Unsupported {
-                    tell_unreadable(&sp, display_idx, &err);
+                    // The user has to know why, and what to report.
+                    capture_health::cannot(&sp.name(), format!("Keyboard, mouse, files and terminal work, but RustDesk {err}"));
                 }
                 #[cfg(not(windows))]
                 return Err(err.into());
@@ -1713,11 +1703,20 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
             }
         }
 
+        // Also if nothing has changed. A picture that cannot be encoded is none.
+        let works = encode_fail_counter == 0;
+        if works {
+            capture_health::works(&_raii.name);
+        }
         let timeout_millis = 3_000u64;
         let wait_begin = Instant::now();
         while wait_begin.elapsed().as_millis() < timeout_millis as _ {
             if !frame_controller.is_capturing() {
                 return Ok(());
+            }
+            if works {
+                // A viewer that is slow says nothing about the capture.
+                capture_health::works(&_raii.name);
             }
             if vs.source.is_monitor() {
                 if check_privacy_mode_changed(

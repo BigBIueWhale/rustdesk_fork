@@ -4834,6 +4834,8 @@ pub struct Connection {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     clipboard_writes: ClipboardWriteOwner,
     clips_out: wire::Outbox,
+    /// What the viewer was told about displays without a picture, until one goes out.
+    told_missing: HashMap<usize, String>,
     clips_in: wire::Inbox,
     /// What a paste of the viewer waits for.
     clip_gate: Gate,
@@ -6433,6 +6435,7 @@ impl Connection {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             clipboard_writes: ClipboardWriteOwner::controlled(),
             clips_out: Default::default(),
+            told_missing: Default::default(),
             clips_in: wire::Inbox::new(clip_gate.clone()),
             clip_gate,
             audio: Self::permission(keys::OPTION_ENABLE_AUDIO, &control_permissions),
@@ -7096,6 +7099,8 @@ impl Connection {
                         VideoEgressItem::Frame(frame) => {
                             match pictures.send(&frame, &mut conn.stream, conn.network_delay).await {
                                 Ok(()) => {
+                                    // It takes the cover off the display, so whatever is wrong later has to be told once more.
+                                    conn.told_missing.remove(&frame.identity.display);
                                     if frame.is_independent()
                                         && reported_independent_video_displays
                                             .insert(frame.identity.display)
@@ -7260,6 +7265,10 @@ impl Connection {
                     }
                     raii::AuthedConnID::check_wake_lock_on_setting_changed();
                     conn.explain_missing_picture().await;
+                    if !conn.tell_missing_displays().await {
+                        conn.on_close("video service retired before refresh", false).await;
+                        break;
+                    }
                     if let Some((instant, minute)) = conn.auto_disconnect_timer.as_ref() {
                         if instant.elapsed().as_secs() > u64::from(*minute) * 60 {
                             conn.send_close_reason_no_retry(crate::client::CLOSED_FOR_INACTIVITY).await;
@@ -11043,6 +11052,34 @@ impl Connection {
         self.send(msg_out).await;
     }
 
+    /// Tells the viewer which of its displays have no picture and why, because it cannot tell a capture that has failed from a
+    /// screen that rests. Returns false if no picture can be asked for any more.
+    async fn tell_missing_displays(&mut self) -> bool {
+        let Some(server) = self.server.upgrade().filter(|_| self.video_peer().is_some()) else {
+            return true;
+        };
+        let watched = video_service::watched_displays(&server.read().unwrap(), self.video_source(), self.inner.id());
+        self.told_missing.retain(|display, _| watched.contains_key(display));
+        for (display, text) in &watched {
+            let Some(text) = text.as_ref().filter(|text| self.told_missing.get(display) != Some(*text)) else {
+                continue;
+            };
+            self.told_missing.insert(*display, text.clone());
+            let mut message = Message::new();
+            message.set_message_box(MessageBox {
+                msgtype: "custom-nook-nocancel-hasclose".to_owned(),
+                title: crate::client::NO_PICTURE.to_owned(),
+                text: text.clone(),
+                display: u32::try_from(display + 1).unwrap_or(0),
+                ..Default::default()
+            });
+            self.send(message).await;
+        }
+        // It works again, and nothing has changed on the screen meanwhile. Only a picture takes the cover off.
+        let works: Vec<_> = self.told_missing.keys().filter(|display| matches!(watched.get(display), Some(None))).copied().collect();
+        works.into_iter().all(|display| self.ask_for_key_frame(display))
+    }
+
     fn video_server(&self) -> Option<Arc<RwLock<Server>>> {
         let server = self.server.upgrade();
         if server.is_none() {
@@ -11091,6 +11128,8 @@ impl Connection {
         let Some(server) = self.video_server() else {
             return false;
         };
+        // Whoever asks does not know why there is none.
+        self.told_missing.retain(|told, _| display.map_or(false, |display| display != *told));
         let (source, id, now) = (self.video_source(), self.inner.id(), Instant::now());
         if let Some(video) = self.video_peer_mut() {
             video_service::refresh_watched(&server.read().unwrap(), source, id, video_service::OPTION_REFRESH, |watched| {

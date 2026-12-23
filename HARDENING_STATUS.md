@@ -219,9 +219,10 @@ directions.
   with the sentence that names the proxy, and asks again only after a click or new settings. A few wrong ones would lock the account of the user at his
   company. One place in the program says when the next login may go out. SOCKS5: after the answer to the one before, or after ten seconds of silence. HTTP:
   after the answer, or after three seconds of silence, because such a proxy answers only when it has found the computer. If it has accepted one that was sent
-  within the last minute, two may be without an answer. Within two seconds after a right login everything goes out at once, also if the password is changed in
-  these two seconds. Somebody listens for each answer for up to a minute, also when the connection has been given up, so a proxy that waits nine seconds before
-  it refuses gets one login with SOCKS5 and four at most with HTTP. A program that runs twice sends it twice. (tested) The login is a user name and a password
+  within the last minute, two may be without an answer. Within two seconds after a right login the connections of windows and tunnels go out at once, also if the
+  password is changed in these two seconds; a search never does that. Somebody listens for each answer for up to a minute, also when the connection has been given up, so a proxy that waits nine seconds before
+  it refuses gets one login with SOCKS5 and four at most with HTTP. A program that runs twice sends it twice. (tested; used with squid, which got one, two and four wrong logins
+  when it refused after 2, 5 and 10 seconds, from a window that had lost its computer for over a minute) The login is a user name and a password
   (`Basic`, RFC 1929), unencrypted. NTLM and Kerberos do not work, and the message says so.
 - Through an HTTP proxy that is silent about a computer that is away, its return is noticed up to three seconds and a pause later than R-F5 says. (tested:
   within five seconds)

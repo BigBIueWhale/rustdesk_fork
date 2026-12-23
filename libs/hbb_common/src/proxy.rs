@@ -43,7 +43,8 @@ const LONGEST_ANSWER: usize = 8 * 1024;
 /// say about the computer, which can take long.
 const TRUSTED_HTTP: Duration = Duration::from_secs(60);
 /// So long after a login that was accepted nobody waits, so that a browser can open many connections through a tunnel. SOCKS5
-/// has an answer of its own for the login, so there it costs little to let the first one try it again afterwards.
+/// has an answer of its own for the login, so there it costs little to let the first one try it again afterwards. That is not
+/// for a search: it would renew this by itself all the time.
 const FRESH: Duration = Duration::from_secs(2);
 /// So many logins may be without an answer then. A refusal often takes two seconds.
 const MOST_UNANSWERED: usize = 2;
@@ -171,7 +172,7 @@ enum Next {
 }
 
 impl Login {
-    fn next(&self, now: Instant) -> Next {
+    fn next(&self, now: Instant, is_search: bool) -> Next {
         if let Some(failure) = self.refused {
             return Next::Never(failure);
         }
@@ -179,7 +180,7 @@ impl Login {
         let was_right_within = |time| self.accepted.map_or(false, |at| now.duration_since(at) < time);
         let is_http = self.proxy.kind == Kind::Http;
         let silence = if is_http { HTTP_SILENCE } else { SOCKS5_SILENCE };
-        if was_right_within(FRESH)
+        if !is_search && was_right_within(FRESH)
             || is_http && was_right_within(TRUSTED_HTTP) && self.unanswered.len() < MOST_UNANSWERED
             || now.duration_since(last_sent) >= silence
         {
@@ -201,11 +202,11 @@ struct Sent {
 impl Sent {
     /// Notes the login if it may be sent now, or says when that is. As long as there is no answer, or none for a while, this one
     /// keeps the place of its computer: the next one to the same does not come into the common line.
-    fn if_allowed(proxy: &Proxy, place: &mut Option<OwnedSemaphorePermit>) -> Result<Self, Next> {
+    fn if_allowed(proxy: &Proxy, is_search: bool, place: &mut Option<OwnedSemaphorePermit>) -> Result<Self, Next> {
         static NUMBER: AtomicU64 = AtomicU64::new(0);
         let at = Instant::now();
         let number = NUMBER.fetch_add(1, Ordering::Relaxed);
-        with_login(proxy, |login| match login.next(at) {
+        with_login(proxy, |login| match login.next(at, is_search) {
             Next::Now => Ok(login.unanswered.push((number, at))),
             next => Err(next),
         })?;
@@ -423,7 +424,7 @@ impl Proxy {
             let line = line_of(computer);
             // Mostly there is nobody to wait for.
             let mut place = line.clone().try_acquire_owned().ok();
-            match Sent::if_allowed(self, &mut place) {
+            match Sent::if_allowed(self, !in_line, &mut place) {
                 Ok(sent) => return Ok(sent),
                 Err(Next::Never(failure)) => return Err(failure),
                 Err(_) => {}
@@ -443,7 +444,7 @@ impl Proxy {
                     socket = self.dial(REDIAL).await?;
                     dialled = Instant::now();
                 }
-                match Sent::if_allowed(self, &mut place) {
+                match Sent::if_allowed(self, !in_line, &mut place) {
                     Ok(sent) => return Ok(sent),
                     Err(Next::Never(failure)) => return Err(failure),
                     Err(Next::At(next)) => {

@@ -555,6 +555,24 @@ async fn what_comes_late_for_the_former_settings_says_nothing_about_the_new_ones
     drop((first, second));
 }
 
+/// A search for a computer that is away tries it twice a second, and each time the proxy accepts the login. When the password
+/// changes, only one wrong login may be on its way. Seen with Dante, which got three.
+#[tokio::test]
+async fn a_search_does_not_take_its_own_success_for_a_reason_to_hurry() {
+    let judge = Judge::new(Kind::Socks5, Duration::from_millis(700)).await;
+    judge.is_right.store(true, Ordering::SeqCst);
+    let proxy = Proxy::new(&format!("socks5://{}", judge.address), "me", "right").unwrap();
+    let mut attempts = Vec::new();
+    for _ in 0..15 {
+        let proxy = proxy.clone();
+        attempts.push(tokio::spawn(async move { proxy.connect("away.example", 3_000, false).await.is_ok() }));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let found = futures::future::join_all(attempts).await.into_iter().filter(|found| *found.as_ref().unwrap()).count();
+    let (logins, at_once) = judge.count();
+    assert!(found >= 3 && logins >= 3 && at_once == 1, "{found} {logins} {at_once}");
+}
+
 /// The session of a window that is behind others can stop to ask for its connection without giving it up.
 #[cfg(target_os = "linux")]
 #[test]

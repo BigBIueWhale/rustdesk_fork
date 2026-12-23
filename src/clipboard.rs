@@ -67,6 +67,9 @@ pub const CLIPBOARD_INTERVAL: u64 = 333;
 
 // This format is used to store the flag in the clipboard.
 const RUSTDESK_CLIPBOARD_OWNER_FORMAT: &'static str = "dyn.com.rustdesk.owner";
+/// When it was copied, see `age::mark`.
+#[cfg(not(target_os = "android"))]
+const COPIED_FORMAT: &str = "dyn.com.rustdesk.copied";
 
 #[cfg(not(target_os = "android"))]
 enum ClipboardUpdateRequest {
@@ -327,6 +330,19 @@ pub(crate) fn is_set_by_us(ctx: &mut Option<ClipboardContext>) -> bool {
     }
     ctx.as_mut()
         .is_some_and(|ctx| ctx.inner.is_set_by_us(RUSTDESK_CLIPBOARD_OWNER_FORMAT))
+}
+
+/// What a program of ours has noted about its clip. Another clip has no such mark, and is not read.
+#[cfg(not(target_os = "android"))]
+fn read_mark(ctx: &mut Option<ClipboardContext>) -> Option<Vec<u8>> {
+    if ctx.is_none() {
+        *ctx = ClipboardContext::new().ok();
+    }
+    let read = ctx.as_mut()?.inner.get_formats(&[ClipboardFormat::Special(COPIED_FORMAT)]).ok()?;
+    read.into_iter().find_map(|item| match item {
+        ClipboardData::Special((format, mark)) if format == COPIED_FORMAT => Some(mark),
+        _ => None,
+    })
 }
 
 /// Whether nothing is on the clipboard. This reads nothing.
@@ -953,6 +969,7 @@ fn append_owner_marker(mut data: Vec<ClipboardData>, side: ClipboardSide) -> Vec
         RUSTDESK_CLIPBOARD_OWNER_FORMAT.to_owned(),
         side.get_owner_data(),
     )));
+    data.push(ClipboardData::Special((COPIED_FORMAT.to_owned(), age::mark())));
     data
 }
 
@@ -1274,14 +1291,9 @@ impl ClipboardContext {
                     ""
                 }
                 .to_string();
+                age::withdraws();
                 self.inner
-                    .set_formats(&[
-                        ClipboardData::Text(clear_holder_text),
-                        ClipboardData::Special((
-                            RUSTDESK_CLIPBOARD_OWNER_FORMAT.to_owned(),
-                            side.get_owner_data(),
-                        )),
-                    ])
+                    .set_formats(&append_owner_marker(vec![ClipboardData::Text(clear_holder_text)], side))
                     .ok();
             }
         }
@@ -1643,7 +1655,7 @@ pub mod clipboard_listener {
 
     #[cfg(target_os = "linux")]
     mod linux {
-        use super::{age::{self, Change}, change_by_somebody, CallbackResult, ClipboardHandler};
+        use super::{age::{self, Change}, begins, change_by_somebody, CallbackResult, ClipboardHandler};
         use hbb_common::{libc, platform::x11_display::unix_display_name};
         use std::{
             cell::Cell,
@@ -2023,7 +2035,7 @@ pub mod clipboard_listener {
 
         impl<H: ClipboardHandler> WaylandMaster<H> {
             fn run(&mut self) -> io::Result<()> {
-                if self.was_there { age::begins() } else { age::begins_empty() }
+                if self.was_there { begins(); } else { age::begins_empty(); }
                 loop {
                     let is_there = match self.watcher.next_event().map_err(native_error)? {
                         Some(event) => matches!(event, ClipboardEvent::Changed { .. }),
@@ -2051,6 +2063,13 @@ pub mod clipboard_listener {
         }
 
         /// What the owner of the clipboard has said.
+        enum Answer {
+            /// None if it has refused.
+            Values(Vec<u32>),
+            /// It is not the owner any more.
+            Changed(xfixes::SelectionNotifyEvent),
+        }
+
         enum Since {
             Ago(u32),
             Silence,
@@ -2087,7 +2106,7 @@ pub mod clipboard_listener {
                 }
                 // The user may copy something meanwhile, so this must not take long.
                 self.connection.stream().startup_deadline.set(Some(Instant::now() + Duration::from_millis(500)));
-                let since = self.ask_owner();
+                let since = self.ask_since();
                 self.connection.stream().startup_deadline.set(None);
                 match since {
                     Ok(Since::Ago(millis)) => {
@@ -2104,7 +2123,36 @@ pub mod clipboard_listener {
                 Ok(None)
             }
 
-            fn ask_owner(&self) -> Result<Since, ConnectionError> {
+            /// Asks the owner of the clipboard for `target`.
+            fn ask_owner(&self, target: u32, property: u32) -> Result<Answer, ConnectionError> {
+                let connection = &self.connection;
+                connection.convert_selection(self.window, self.selection, target, property, 0u32)?;
+                // Whoever waits for an event has to send the question himself.
+                connection.flush()?;
+                loop {
+                    match connection.wait_for_event()? {
+                        Event::XfixesSelectionNotify(event)
+                            if event.window == self.window && event.selection == self.selection =>
+                        {
+                            return Ok(Answer::Changed(event));
+                        }
+                        Event::SelectionNotify(event) if event.requestor == self.window => {
+                            if event.property != property { return Ok(Answer::Values(Vec::new())); }
+                            // No program has a thousand formats.
+                            let value = connection.get_property(true, self.window, property, AtomEnum::ANY, 0, 1000)?;
+                            return match value.reply() {
+                                Ok(reply) => Ok(Answer::Values(reply.value32().map(Iterator::collect).unwrap_or_default())),
+                                Err(x11rb_listener::errors::ReplyError::ConnectionError(error)) => Err(error),
+                                Err(_) => Ok(Answer::Values(Vec::new())),
+                            };
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            /// Asks the owner since when it has the clipboard.
+            fn ask_since(&self) -> Result<Since, ConnectionError> {
                 let connection = &self.connection;
                 let atom = |name: &str| -> Result<Option<u32>, ConnectionError> {
                     match connection.intern_atom(false, name.as_bytes())?.reply() {
@@ -2113,12 +2161,26 @@ pub mod clipboard_listener {
                         Err(_) => Ok(None),
                     }
                 };
-                let (Some(timestamp), Some(answer), Some(clock)) =
-                    (atom("TIMESTAMP")?, atom("RUSTDESK_SINCE")?, atom("RUSTDESK_CLOCK")?) else { return Ok(Since::Silence) };
-                connection.convert_selection(self.window, self.selection, timestamp, answer, 0u32)?;
-                // Whoever waits for an event has to send the question himself.
+                let (Some(targets), Some(timestamp), Some(answer), Some(clock)) =
+                    (atom("TARGETS")?, atom("TIMESTAMP")?, atom("RUSTDESK_SINCE")?, atom("RUSTDESK_CLOCK")?)
+                else { return Ok(Since::Silence) };
+                // xclip gives its clip for every format, and waits until all of it was read. So only what is offered.
+                match self.ask_owner(targets, answer)? {
+                    Answer::Changed(event) => return Ok(Since::Changed(event)),
+                    Answer::Values(offered) if offered.contains(&timestamp) => {}
+                    Answer::Values(_) => return Ok(Since::Silence),
+                }
+                let since = match self.ask_owner(timestamp, answer)? {
+                    Answer::Changed(event) => return Ok(Since::Changed(event)),
+                    Answer::Values(values) => match values[..] {
+                        // Zero is no time, but means "now".
+                        [since] if since != 0 => since,
+                        _ => return Ok(Since::Silence),
+                    },
+                };
+                // Such a change says what the clock of the server shows.
+                connection.change_property(PropMode::APPEND, self.window, clock, AtomEnum::STRING, 8, 0, &[])?;
                 connection.flush()?;
-                let mut since = None;
                 loop {
                     match connection.wait_for_event()? {
                         Event::XfixesSelectionNotify(event)
@@ -2126,22 +2188,7 @@ pub mod clipboard_listener {
                         {
                             return Ok(Since::Changed(event));
                         }
-                        Event::SelectionNotify(event) if event.requestor == self.window => {
-                            if event.property != answer { return Ok(Since::Silence); }
-                            let value = match connection.get_property(true, self.window, answer, AtomEnum::ANY, 0, 1)?.reply() {
-                                Ok(reply) => reply.value32().and_then(|mut values| values.next()),
-                                Err(x11rb_listener::errors::ReplyError::ConnectionError(error)) => return Err(error),
-                                Err(_) => None,
-                            };
-                            // Zero is no time, but means "now".
-                            let Some(value) = value.filter(|value| *value != 0) else { return Ok(Since::Silence) };
-                            since = Some(value);
-                            // Such a change says what the clock of the server shows.
-                            connection.change_property(PropMode::APPEND, self.window, clock, AtomEnum::STRING, 8, 0, &[])?;
-                            connection.flush()?;
-                        }
                         Event::PropertyNotify(event) if event.window == self.window && event.atom == clock => {
-                            let Some(since) = since else { continue };
                             let ago = event.time.wrapping_sub(since);
                             // The clock begins again after 49 days.
                             return Ok(if ago <= i32::MAX as u32 { Since::Ago(ago) } else { Since::Silence });
@@ -2171,8 +2218,7 @@ pub mod clipboard_listener {
             }
 
             fn follow(&mut self) -> io::Result<()> {
-                age::begins();
-                let mut found = self.look_back()?;
+                let mut found = if begins() { None } else { self.look_back()? };
                 loop {
                     let event = match found.take() {
                         Some(event) => Ok(Event::XfixesSelectionNotify(event)),
@@ -2388,6 +2434,13 @@ pub mod clipboard_listener {
         let is_ours = age::is_coming()
             && crate::clipboard::is_set_by_us(&mut CTX.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
         if is_ours { Change::Brought } else { Change::Copied }
+    }
+
+    /// Something is there that was copied before the listener has begun. Returns whether the clip says when.
+    fn begins() -> bool {
+        age::begins();
+        let mut ctx = CTX.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        crate::clipboard::read_mark(&mut ctx).is_some_and(|mark| age::begins_with_mark(&mark))
     }
 
     /// Whether nothing is there. The listeners for Linux are told that with the change.
@@ -2668,7 +2721,7 @@ pub mod clipboard_listener {
                     }
                     log::debug!("Clipboard listener started");
                     #[cfg(not(target_os = "linux"))]
-                    if is_cleared() { age::begins_empty() } else { age::begins() }
+                    if is_cleared() { age::begins_empty() } else { begins(); }
                     let result = master.run();
                     age::ends();
                     if let Err(err) = result {

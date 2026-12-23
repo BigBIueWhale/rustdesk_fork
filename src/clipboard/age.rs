@@ -14,7 +14,7 @@ use hbb_common::{
     connection_time::BootTime,
     message_proto::ClipAge,
 };
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, MutexGuard};
 
 /// How much older a clip has to be. It covers the way between two computers, on which a clip seems to get
 /// younger.
@@ -22,7 +22,10 @@ const MARGIN: i64 = 5_000;
 /// A program that ends takes its clip with it. Something that keeps clips puts it back within this time.
 const TAKEOVER: i64 = 2_000;
 
-/// When something was copied, in milliseconds of `now`.
+/// Before everything that somebody has copied: a hundred years.
+const LONG_AGO: i64 = -100 * 365 * 24 * 60 * 60 * 1_000;
+
+/// When something was copied, in milliseconds of `now`. It can be before the start of this computer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Copied {
     /// Not before that, or `None` if nobody knows.
@@ -46,6 +49,23 @@ impl Copied {
             }
             None => Self::at(now),
         }
+    }
+
+    /// For another program of ours on this computer, which finds the clip when it begins.
+    fn mark(&self) -> Vec<u8> {
+        let times = [Some(self.latest), self.earliest].map(|time| time.map_or(i64::MAX, |time| time.max(LONG_AGO)));
+        times.iter().flat_map(|time| time.to_le_bytes()).collect()
+    }
+
+    /// Windows may report more bytes than were stored. Some programs answer a request for any format with their
+    /// text.
+    fn from_mark(mark: &[u8], now: i64) -> Option<Self> {
+        let time = |at: usize| Some(i64::from_le_bytes(mark.get(at..at + 8)?.try_into().ok()?));
+        let (latest, earliest) = (time(0)?, time(8)?);
+        let earliest = (earliest != i64::MAX).then_some(earliest);
+        let is_time = (LONG_AGO..=now).contains(&latest)
+            && earliest.map_or(true, |earliest| (LONG_AGO..=latest).contains(&earliest));
+        is_time.then_some(Self { earliest, latest })
     }
 
     fn age(&self, now: i64) -> ClipAge {
@@ -150,18 +170,29 @@ fn watch() -> MutexGuard<'static, Watch> {
     WATCH.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Milliseconds since this program asked first, also those in which the computer has slept.
+/// Milliseconds since this computer was started, also those in which it has slept. It is the same for all
+/// programs, because a mark tells it to others.
 fn now() -> i64 {
-    static START: OnceLock<Option<BootTime>> = OnceLock::new();
-    let start = START.get_or_init(|| BootTime::now().ok());
-    let elapsed = start.and_then(|start| start.elapsed().ok());
-    elapsed.map_or(0, |elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
+    BootTime::now().map_or(0, |now| i64::try_from(now.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// The listener for changes begins. What is there now was copied at some time before.
 pub(crate) fn begins() {
     let now = now();
     watch().begins(Clip::There(Copied { earliest: None, latest: now }));
+}
+
+/// The mark of the clip that we put on the clipboard now.
+pub(crate) fn mark() -> Vec<u8> {
+    let now = now();
+    watch().brought.unwrap_or(Copied::at(now)).mark()
+}
+
+/// A program of ours has put the clip there that the listener has found, and has marked it. Returns whether that is so.
+pub(crate) fn begins_with_mark(mark: &[u8]) -> bool {
+    let Some(copied) = Copied::from_mark(mark, now()) else { return false };
+    watch().begins(Clip::There(copied));
+    true
 }
 
 /// Nothing was there when the listener began.
@@ -200,6 +231,10 @@ pub(crate) fn announced(age: Option<&ClipAge>) -> Copied { Copied::told(age, now
 
 /// What we put on the clipboard next was copied then.
 pub(crate) fn brings(copied: Copied) { watch().brings(copied); }
+
+/// We take back what we have put there: the files of a session that has ended. What takes their place is no
+/// copy of anybody, and everything else is newer.
+pub(crate) fn withdraws() { watch().brings(Copied::at(LONG_AGO)); }
 
 /// The age of the clip here if it was copied after `moment`.
 pub(crate) fn of_clip_since(moment: &Copied) -> Option<ClipAge> {
@@ -396,6 +431,23 @@ mod tests {
     }
 
     #[test]
+    fn files_that_are_taken_back_are_older_than_everything() {
+        let now = 10 * HOUR;
+        let withdrawn = || {
+            let mut watch = copied(9 * HOUR);
+            watch.brings(Copied::at(LONG_AGO));
+            watch.changed(Change::Brought, now);
+            watch
+        };
+        // The network was gone. The viewer comes back for the files, also if they are older than its computer is up.
+        for at in [HOUR, -30 * HOUR] {
+            assert!(takes(&withdrawn(), &copied(at), now, 200));
+            // A host does not offer what is left, and gets the clip of the viewer.
+            assert!(!takes(&copied(at), &withdrawn(), now, 200));
+        }
+    }
+
+    #[test]
     fn only_what_is_on_its_way_can_be_ours() {
         let mut watch = copied(0);
         watch.brings(Copied::at(HOUR));
@@ -412,6 +464,28 @@ mod tests {
         assert!(clip(HOUR).is_new_to_user("office") && clip(HOUR).is_new_to_user("server"));
         assert!(!clip(HOUR + 300).is_new_to_user("office") && !clip(HOUR).is_new_to_user("server"));
         assert!(clip(2 * HOUR).is_new_to_user("office") && !clip(2 * HOUR).is_new_to_user("office"));
+    }
+
+    /// Each session of a viewer can be a program of its own.
+    #[test]
+    fn another_program_of_ours_learns_the_age_from_the_mark() {
+        for copied in [Copied::at(HOUR), Copied::at(LONG_AGO), Copied { earliest: None, latest: 2 * HOUR },
+            Copied { earliest: Some(-HOUR), latest: HOUR }]
+        {
+            let mut mark = copied.mark();
+            assert_eq!(Copied::from_mark(&mark, 3 * HOUR), Some(copied));
+            mark.extend([0; 16]);
+            assert_eq!(Copied::from_mark(&mark, 3 * HOUR), Some(copied));
+            // From another start of the computer, or cut off.
+            assert_eq!(Copied::from_mark(&mark, LONG_AGO - 1), None);
+            assert_eq!(Copied::from_mark(&mark[..15], 3 * HOUR), None);
+        }
+        for other in [&b""[..], b"a text that has more than sixteen bytes", b"1234567890123456"] {
+            assert_eq!(Copied::from_mark(other, 3 * HOUR), None);
+        }
+        // Another computer can name any age.
+        let mark = Copied::told(Some(&ClipAge { at_least: u64::MAX, ..Default::default() }), HOUR).mark();
+        assert_eq!(Copied::from_mark(&mark, HOUR), Some(Copied { earliest: None, latest: LONG_AGO }));
     }
 
     #[test]

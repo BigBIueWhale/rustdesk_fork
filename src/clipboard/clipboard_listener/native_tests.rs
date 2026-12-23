@@ -608,7 +608,8 @@ impl Owner {
             0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE))
             .unwrap().check().unwrap();
         let atom = |name: &str| connection.intern_atom(false, name.as_bytes()).unwrap().reply().unwrap().atom;
-        let (clipboard, manager, timestamp) = (atom("CLIPBOARD"), atom("CLIPBOARD_MANAGER"), atom("TIMESTAMP"));
+        let (clipboard, manager) = (atom("CLIPBOARD"), atom("CLIPBOARD_MANAGER"));
+        let (targets, timestamp) = (atom("TARGETS"), atom("TIMESTAMP"));
         // Like every program with manners, it takes the clipboard at the time of an event.
         connection.change_property8(PropMode::REPLACE, window, AtomEnum::WM_NAME, AtomEnum::STRING, b"owner").unwrap();
         connection.flush().unwrap();
@@ -626,10 +627,14 @@ impl Owner {
                     Event::ClientMessage(_) => return,
                     _ => continue,
                 };
-                let is_known = says == Says::Since && request.target == timestamp;
+                let formats = if says == Says::Since { vec![targets, timestamp] } else { vec![targets] };
+                let is_known = formats.contains(&request.target);
                 if is_known {
-                    served.change_property32(PropMode::REPLACE, request.requestor, request.property, AtomEnum::INTEGER, &[now])
-                        .unwrap();
+                    let (kind, value) = if request.target == targets { (AtomEnum::ATOM, formats) } else { (AtomEnum::INTEGER, vec![now]) };
+                    served.change_property32(PropMode::REPLACE, request.requestor, request.property, kind, &value).unwrap();
+                } else {
+                    // xclip would wait for ever if it was asked for what it does not offer.
+                    assert_ne!(request.target, timestamp, "asked for what is not offered");
                 }
                 let answer = SelectionNotifyEvent {
                     response_type: SELECTION_NOTIFY_EVENT, sequence: 0, time: request.time, requestor: request.requestor,
@@ -712,4 +717,16 @@ fn the_age_of_a_clip_is_known_whoever_has_it() {
         age_becomes("a copy after that", |age| age.map_or(false, |age| age.at_most.map_or(false, |most| most < 2500)));
         drop((listener, newer, silent));
     }
+
+    // Another program of ours has brought what was copied elsewhere an hour ago. It says that with its clip.
+    const HOUR: u64 = 3_600_000;
+    let hour_ago = hbb_common::message_proto::ClipAge { at_least: HOUR, at_most: Some(HOUR), ..Default::default() };
+    age::brings(age::announced(Some(&hour_ago)));
+    let clip = vec![arboard::ClipboardData::Text("office".to_owned())];
+    crate::clipboard::set_native_clipboard_data(clip, crate::clipboard::ClipboardSide::Client).unwrap();
+    let listener = subscribe("ages".to_owned()).unwrap();
+    age_becomes("marked", |age| age.map_or(false, |age| {
+        (HOUR..HOUR + 5_000).contains(&age.at_least) && age.at_most == Some(age.at_least)
+    }));
+    drop(listener);
 }

@@ -145,10 +145,14 @@ These limits come from the former releases, and end when that computer is update
 - **A sleeping computer can be woken:** "Wake up" in its menu, through another of your computers that is awake there. Both need the new version, and
   you have to have been connected to the sleeping one with it before. [How to set it up](WAKE-ON-LAN.md).
 - **The port can be chosen:** `rustdesk --port`, or *Security* in the settings. The former one stays open until you have come in by the new one.
+- **Sharper text.** What rests on the screen becomes as sharp as the quality setting allows, usually within a second or two, on a slow line later.
+  Typing does not wait for it.
+- **Keys in the terminal:** Ctrl+A now goes to the far computer. Ctrl+Shift+A marks everything. Ctrl+V and Ctrl+Shift+V paste.
 - **Copied folders** now bring what their links lead to, wherever that is, so they can be larger than you expect. What cannot be read is named at the end.
 - **Names that a drive refuses,** such as `12:30.log` on a USB stick, are adapted, and the job list says so.
 - **Linux with Wayland, as on Ubuntu:** such a computer can now be controlled. And when you sit at one, what you type in a session now reaches the
   other computer. In the former releases nothing of it did.
+- **Recording incoming sessions** pauses while the only viewer is a phone whose app is in the background, because no pictures are made then.
 - **The window for incoming sessions** on a controlled computer waits in the taskbar and no longer opens over your work.
 - **Android: Stop holds.** A phone that you have stopped stays stopped, also after a restart or an update, until somebody starts it there. Otherwise it
   comes back by itself, also before its PIN is entered. You type the PIN on your keyboard, and a call can be answered from its notification.

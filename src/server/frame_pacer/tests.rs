@@ -974,7 +974,7 @@ fn share_a_line(mbits: f64, round_trip_ms: f64, content: Content, is_upload: boo
 
 /// As `VideoDelivery` tells it.
 fn beside(pacer: &FramePacer, now: Instant) -> crate::server::video_qos::BesideOtherData {
-    crate::server::video_qos::BesideOtherData { held_back: pacer.held_back(now), rate: pacer.rate_beside_other_data() }
+    crate::server::video_qos::BesideOtherData { held_back: pacer.held_back(now), share: pacer.share(now) as _, rate: pacer.rate_beside_other_data() }
 }
 
 #[test]

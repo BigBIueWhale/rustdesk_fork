@@ -177,7 +177,11 @@ impl VideoDelivery {
     /// to know about the pictures beside it.
     pub(super) fn beside_other_data(&self) -> (Option<Instant>, BesideOtherData) {
         let now = Instant::now();
-        let beside = BesideOtherData { held_back: self.pacer.held_back(now), rate: self.pacer.rate_beside_other_data() };
+        let beside = BesideOtherData {
+            held_back: self.pacer.held_back(now),
+            share: self.pacer.share(now) as _,
+            rate: self.pacer.rate_beside_other_data(),
+        };
         (self.pacer.last_other_data(now), beside)
     }
 

@@ -70,6 +70,8 @@ const SETTINGS: [&str; 3] = ["RustDesk.toml", "RustDesk_password.toml", "RustDes
 const SLOW_DISK: Duration = Duration::from_secs(15 * 60);
 /// For a program that has our files open before the update begins.
 const FILES_PATIENCE: Duration = Duration::from_secs(5 * 60);
+/// For a scanner, for example. Nobody can connect meanwhile.
+const MOMENT: Duration = Duration::from_secs(2);
 /// Beside the program, for the moment until Windows Installer has seen it.
 const REFUSED: &str = "update-refused";
 
@@ -182,10 +184,14 @@ pub(crate) fn prepare_update(new_product: &str, new_version: &str) -> i32 {
     let _alarm = Alarm::begin(SLOW_DISK, || Config::report_windows_event("The preparation of an update hangs"));
     crate::common::global_init();
     crate::load_custom_client();
-    // Later it would have to be refused, too, but then the service has been stopped already.
+    // Later it would have to be refused, too, but then files have been changed already.
     if let Some(folder) = program_folder() {
         fs::remove_file(folder.join(REFUSED)).ok();
-        if let Err(err) = held_files::wait_until_files_are_free(&folder, FILES_PATIENCE) {
+        let free = held_files::wait_until_files_are_free(&folder, MOMENT).or_else(|_| {
+            start_service_again();
+            held_files::wait_until_files_are_free(&folder, FILES_PATIENCE)
+        });
+        if let Err(err) = free {
             let reason = format!("{err}. End that program, or restart Windows, and repeat the update");
             Config::report_windows_event(&format!("RustDesk was not updated to {new_version}: {reason}"));
             write_note(new_version, &format!("failed: {reason}"));
@@ -200,6 +206,24 @@ pub(crate) fn prepare_update(new_product: &str, new_version: &str) -> i32 {
         return 1;
     }
     0
+}
+
+/// Windows Installer lets the Restart Manager end the programs that use our files. That stops the service, too, before the
+/// first step of the package. Nothing has changed yet, so the computer can be reached while the update waits. The package
+/// stops the service itself when it goes on.
+fn start_service_again() {
+    if is_stopped_by_owner() {
+        return;
+    }
+    let started = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .and_then(|manager| manager.open_service(crate::get_app_name(), ServiceAccess::QUERY_STATUS | ServiceAccess::START))
+        .and_then(|service| match service.query_status()?.current_state {
+            ServiceState::Stopped => service.start::<&str>(&[]),
+            _ => Ok(()),
+        });
+    if let Err(err) = started {
+        log::warn!("Nobody can connect while the update waits: {err}");
+    }
 }
 
 fn leave_task(new_product: &str) -> ResultType<()> {

@@ -4044,6 +4044,7 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
                 MainConfigKey::PermanentPasswordIsCommon {} => {
                     Some(crate::password_rules::is_common_in_use().to_string())
                 }
+                MainConfigKey::ClipMark {} => crate::clipboard::told_mark(),
                 MainConfigKey::FormerPassword {} => crate::direct_service::former_password()
                     .map(|former| crate::password_rules::check_value(&former)),
                 MainConfigKey::UserOwnedPermanentPasswordWritable {} => Some(
@@ -7206,6 +7207,8 @@ async fn get_config_async(name: &str, ms_timeout: u64) -> ResultType<Option<Stri
 const PUBLIC_PORT_CONFIG_NAME: &str = "public-port";
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const FORMER_PASSWORD_CONFIG_NAME: &str = "former-password";
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) const CLIP_MARK_CONFIG_NAME: &str = "clip-mark";
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn main_config_key(name: &str) -> Option<MainConfigKey> {
@@ -7213,6 +7216,7 @@ fn main_config_key(name: &str) -> Option<MainConfigKey> {
         "permanent-password-set" => Some(MainConfigKey::PermanentPasswordSet {}),
         "permanent-password-is-common" => Some(MainConfigKey::PermanentPasswordIsCommon {}),
         FORMER_PASSWORD_CONFIG_NAME => Some(MainConfigKey::FormerPassword {}),
+        CLIP_MARK_CONFIG_NAME => Some(MainConfigKey::ClipMark {}),
         "permanent-password-user-owned-writable" => {
             Some(MainConfigKey::UserOwnedPermanentPasswordWritable {})
         }

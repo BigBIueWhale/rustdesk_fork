@@ -191,6 +191,15 @@ pub(crate) fn mark() -> Vec<u8> {
     watch().brought.unwrap_or(Copied::at(now)).mark()
 }
 
+/// The mark of the clip that is there, for a program of ours that begins later.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn mark_of_clip() -> Option<Vec<u8>> {
+    match watch().clip() {
+        Clip::There(copied) => Some(copied.mark()),
+        Clip::Nothing(_) | Clip::Unknown => None,
+    }
+}
+
 /// What the mark of a clip says, unless it is something else.
 pub(crate) fn of_mark(mark: &[u8]) -> Option<Copied> { Copied::from_mark(mark, now()) }
 

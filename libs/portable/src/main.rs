@@ -108,6 +108,9 @@ fn main() {
             std::process::exit(1);
         }
     };
+    if !protected {
+        win::keep_console_of_caller();
+    }
     match win::run_protected_installer(package, silent, protected) {
         Ok(code) => {
             // An elevated child leaves the message to the setup process that started it.
@@ -118,7 +121,7 @@ fn main() {
             std::process::exit(code as i32);
         }
         Err(err) => {
-            eprintln!("{err}");
+            win::say(&err);
             std::process::exit(1);
         }
     }
@@ -135,6 +138,7 @@ mod win {
     use std::{
         ffi::{OsStr, OsString},
         fs,
+        io::Write,
         os::windows::{ffi::OsStrExt, ffi::OsStringExt},
         path::{Path, PathBuf},
         time::{Duration, SystemTime, UNIX_EPOCH},
@@ -159,6 +163,7 @@ mod win {
                     MsiCloseHandle, MsiDatabaseCommit, MsiDatabaseOpenViewW, MsiGetProductInfoW, MsiOpenDatabaseW,
                     MsiViewExecute, MSIDBOPEN_TRANSACT, MSIHANDLE,
                 },
+                Console::{AttachConsole, FreeConsole, ATTACH_PARENT_PROCESS},
                 SystemInformation::GetSystemDirectoryW,
                 Threading::{
                     CreateProcessW, GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
@@ -190,6 +195,8 @@ mod win {
         ensure_clean_parent_chain, ensure_non_reparse_dir, refuse_dll_redirection, search_system32_only, HandleGuard,
     };
 
+    /// As long as the installed version still runs.
+    pub(crate) const LONG_PATIENCE: Duration = Duration::from_secs(60 * 60);
     const APP_INSTALL_DIR_NAME: &str = "RustDesk";
     const INSTALL_STAGING_PREFIX: &str = "RustDesk-staging";
 
@@ -211,6 +218,53 @@ mod win {
 
     pub(crate) fn tell(text: &str) {
         show_message(text, MB_ICONINFORMATION);
+    }
+
+    /// Windows gives a program with windows no console, so the RustDesk terminal, in which setup may have been started, would
+    /// not show what it says. The process without administrator rights only waits, and may end with the terminal. The one
+    /// with these rights finds the console through it.
+    pub(super) fn keep_console_of_caller() {
+        if !current_process_is_elevated().unwrap_or(true) {
+            unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.ok();
+        }
+    }
+
+    /// In the terminal, if there is one. A process that stayed attached would end with it, in the middle of the update.
+    pub(crate) fn say(text: &str) {
+        let attached = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_ok();
+        match fs::OpenOptions::new().write(true).open("CONOUT$") {
+            Ok(mut console) => _ = write!(console, "\r\n{text}\r\n"),
+            Err(_) => eprintln!("{text}"),
+        }
+        if attached {
+            unsafe { FreeConsole() }.ok();
+        }
+    }
+
+    /// Before anything is changed. A backup or a virus scanner may hold a file for some minutes, and the installed version
+    /// goes on meanwhile.
+    pub(crate) fn wait_for_free_files(folder: &Path, silent: bool) -> Result<(), String> {
+        let mut patience = Duration::from_secs(10);
+        while let Err(err) = pending::wait_until_files_are_free(folder, patience) {
+            if !silent {
+                if ask(&format!("RustDesk cannot be updated now: {err}. End that program and choose OK.")) {
+                    continue;
+                }
+                return Err("setup was cancelled".to_owned());
+            }
+            let (kind, text) = if patience < LONG_PATIENCE {
+                ("INFORMATION", format!("Setup waits up to one hour: {err}. The installed RustDesk goes on until then."))
+            } else {
+                ("ERROR", format!("RustDesk was not updated, and the installed one goes on: {err}."))
+            };
+            crate::replace_former::report(kind, &text).map_err(|err| eprintln!("{err}")).ok();
+            if patience >= LONG_PATIENCE {
+                return Err(text);
+            }
+            say(&text);
+            patience = LONG_PATIENCE;
+        }
+        Ok(())
     }
 
     /// For the message and the event log, after Windows Installer returned RESTART_REQUIRED.
@@ -408,7 +462,7 @@ mod win {
         let exit_code = wait_for_exit_code(HandleGuard(info.hProcess))?;
         if !is_accepted_msi_exit_code(exit_code) {
             return Err(format!(
-                "protected installer relaunch exited with code {exit_code}"
+                "Setup with administrator rights ended with code {exit_code}."
             ));
         }
         Ok(exit_code)
@@ -489,13 +543,7 @@ mod win {
     /// program with the former release. So the result is what counts.
     fn install(msi: &Path, silent: bool) -> Result<u32, String> {
         if let Some(folder) = installed_folder() {
-            pending::wait_until_files_are_free(&folder, Duration::from_secs(60)).map_err(|err| {
-                let err = format!("RustDesk was not updated: {err}. Please try again later.");
-                if !silent {
-                    show_error(&err);
-                }
-                err
-            })?;
+            wait_for_free_files(&folder, silent)?;
         }
         let code = install_and_check(msi, silent)?;
         if let Some(folder) = installed_folder() {

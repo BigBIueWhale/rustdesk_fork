@@ -122,7 +122,7 @@ impl Former {
 /// In setup, with administrator rights. Returns when the service has finished.
 pub(super) fn replace(mut former: Former, package: InstallerPackage<'_>, silent: bool) -> Result<u32, String> {
     if silent {
-        return replace_without_asking(&mut former, package);
+        return replace_without_asking(&mut former, package, silent);
     }
     let question = format!(
         "RustDesk 1.4.7-hardened.{} is installed. Setup replaces it and keeps its password. \
@@ -132,7 +132,7 @@ pub(super) fn replace(mut former: Former, package: InstallerPackage<'_>, silent:
     if !ask(&question) {
         return Err("setup was cancelled".to_owned());
     }
-    let result = replace_without_asking(&mut former, package);
+    let result = replace_without_asking(&mut former, package, silent);
     match &result {
         Ok(0) => tell("RustDesk was updated."),
         // See what_waits_for_a_restart.
@@ -142,12 +142,13 @@ pub(super) fn replace(mut former: Former, package: InstallerPackage<'_>, silent:
     result
 }
 
-fn replace_without_asking(former: &mut Former, package: InstallerPackage<'_>) -> Result<u32, String> {
+fn replace_without_asking(former: &mut Former, package: InstallerPackage<'_>, silent: bool) -> Result<u32, String> {
     require_what_the_former_package_needs(former).map_err(|err| {
-        // The terminal does not show what setup prints.
+        // For the case that the terminal has gone.
         report("ERROR", &err).map_err(|err| eprintln!("{err}")).ok();
         err
     })?;
+    wait_for_free_files(&former.folder, silent)?;
     let folder = create_staging_dir()?.keep();
     let prepared = prepare(&folder, former, package).and_then(|_| start_update_service(&folder));
     if let Err(err) = prepared {
@@ -487,8 +488,14 @@ impl Update {
         let code = if installed.exists() {
             fs::read_to_string(&installed).unwrap_or_default().parse().unwrap_or(0)
         } else {
-            wait_for_windows_installer()?;
-            pending::wait_until_files_are_free(&former.folder, INSTALLER_PATIENCE)?;
+            // After a power cut the former release may be half removed, and nobody reaches the computer.
+            if service_state(RUSTDESK_SERVICE) == Some(SERVICE_RUNNING) {
+                wait_for_windows_installer(LONG_PATIENCE)?;
+                wait_for_free_files(&former.folder, true)?;
+            } else {
+                wait_for_windows_installer(INSTALLER_PATIENCE)?;
+                pending::wait_until_files_are_free(&former.folder, INSTALLER_PATIENCE)?;
+            }
             if former.number < 6 {
                 self.copy_former_settings()?;
             }
@@ -703,8 +710,8 @@ fn end_program(folder: &Path) {
 }
 
 /// Only one installation at a time is possible. As long as another one runs, the former release goes on.
-fn wait_for_windows_installer() -> Result<(), String> {
-    let deadline = Instant::now() + INSTALLER_PATIENCE;
+fn wait_for_windows_installer(patience: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + patience;
     let access = SYNCHRONIZATION_SYNCHRONIZE | MUTEX_MODIFY_STATE;
     while let Ok(mutex) = unsafe { OpenMutexW(access, false, w!("Global\\_MSIExecute")) }.map(HandleGuard) {
         let state = unsafe { WaitForSingleObject(mutex.0, 0) };

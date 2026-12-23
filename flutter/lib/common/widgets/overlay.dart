@@ -600,6 +600,63 @@ class SilenceNotice extends StatelessWidget {
   }
 }
 
+/// Covers a display and says why, for as long as it gets no new picture. An old
+/// one that stands still looks alive, and somebody would type into it.
+class PictureNote extends StatelessWidget {
+  const PictureNote(this.notes, this.display, {super.key});
+
+  final RxMap<int, String> notes;
+  final int display;
+
+  @override
+  Widget build(BuildContext context) {
+    // The mouse still reaches the remote computer.
+    return IgnorePointer(
+      child: Obx(() {
+        final note = notes[display];
+        if (note == null) return const SizedBox.shrink();
+        return Container(
+          color: Colors.black.withOpacity(0.8),
+          alignment: Alignment.center,
+          padding: const EdgeInsets.all(12),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Text(
+                translate(note),
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white, fontSize: 15),
+              ),
+            ),
+          ),
+        );
+      }),
+    );
+  }
+}
+
+/// The [PictureNote] of a window that shows one display, in a [Stack]. Where it
+/// shows several, each of them has its own.
+class PictureNotice extends StatelessWidget {
+  const PictureNotice(this.ffi, {super.key});
+
+  final FFI ffi;
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned.fill(
+      child: Obx(() {
+        final notes = ffi.ffiModel.pictureNotes;
+        final display = ffi.ffiModel.pi.currentDisplay;
+        return notes.containsKey(display) && display != kAllDisplayValue
+            ? PictureNote(notes, display)
+            : const SizedBox.shrink();
+      }),
+    );
+  }
+}
+
 class QualityMonitor extends StatelessWidget {
   final QualityMonitorModel qualityMonitorModel;
   QualityMonitor(this.qualityMonitorModel);

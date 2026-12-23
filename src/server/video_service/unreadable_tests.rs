@@ -22,11 +22,11 @@ fn who_never_had_a_picture_is_told_why_and_only_once() {
     let text = "Keyboard, mouse, files and terminal work, but RustDesk gets no picture";
 
     let mut first = viewer(&service, 1);
-    tell_unreadable(&service, &failure());
+    tell_unreadable(&service, 0, &failure());
     assert_eq!(heard(&mut first).as_deref(), Some(text));
 
     let mut second = viewer(&service, 2);
-    tell_unreadable(&service, &failure());
+    tell_unreadable(&service, 0, &failure());
     assert_eq!(heard(&mut second).as_deref(), Some(text));
     assert_eq!(heard(&mut first), None);
 }

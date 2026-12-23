@@ -2287,6 +2287,8 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     // status callback for the excised proto field 20) is removed from the Interface.
     /// The remote computer has not answered for so many seconds, or answers again.
     fn show_silence(&self, _seconds: Option<u32>) {}
+    /// Why this display gets no new picture, on the display itself. `None`: it has one.
+    fn picture_note(&self, _display: usize, _note: Option<&str>) {}
     /// A short hint that goes away by itself.
     fn toast(&self, _text: &str) {}
     fn on_voice_call_started(&self);

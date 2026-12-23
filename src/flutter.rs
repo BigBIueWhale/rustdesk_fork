@@ -2529,6 +2529,11 @@ impl InvokeUiSession for FlutterHandler {
         self.push_event("silence", &[("seconds", &seconds)], &[]);
     }
 
+    fn picture_note(&self, display: usize, note: Option<&str>) {
+        let (display, note) = (display.to_string(), note.unwrap_or_default().to_owned());
+        self.push_event("picture_note", &[("display", &display), ("text", &note)], &[]);
+    }
+
     fn cancel_msgbox(&self, tag: &str) {
         self.push_event("cancel_msgbox", &[("tag", tag)], &[]);
     }

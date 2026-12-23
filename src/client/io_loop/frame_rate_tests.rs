@@ -45,7 +45,7 @@ impl Viewer {
             decode_fps: Arc::new(RwLock::new(speed)),
             frame_count: Default::default(),
             fps_control: Default::default(),
-            needs: Default::default(),
+            picture: Default::default(),
             next_try: None,
         });
     }
@@ -178,6 +178,5 @@ async fn a_decoder_that_hangs_is_replaced_a_few_times() {
         viewer.remote.replace_hung_decoders(now + Duration::from_secs(1000));
     }
     assert!(viewer.remote.video_threads.contains_key(&0));
-    assert!(viewer.remote.handler.ui_handler.message_box().unwrap().contains("hangs again and again"));
-    assert_eq!(viewer.remote.handler.ui_handler.message_boxes(), 1);
+    assert!(viewer.remote.no_picture_because[&Some(0)].0.contains("hangs again and again"));
 }

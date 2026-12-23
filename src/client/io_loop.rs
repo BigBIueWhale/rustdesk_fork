@@ -847,6 +847,11 @@ pub struct Remote<T: InvokeUiSession> {
     decoder_progress: Arc<tokio::sync::Notify>,
     /// How many decoders have been left alone because they hung.
     hung_decoders: usize,
+    /// The displays that are watched and get no new picture, and since when.
+    missing_pictures: HashMap<usize, std::time::Instant>,
+    /// Why, and when that was said. `None` is about all displays.
+    no_picture_because: HashMap<Option<usize>, (String, std::time::Instant)>,
+    has_shown_pictures: bool,
     chroma: Arc<RwLock<Option<Chroma>>>,
     recording: Option<Arc<RecordingAttempt>>,
     recording_changed: Arc<tokio::sync::Notify>,
@@ -1425,6 +1430,9 @@ impl<T: InvokeUiSession> Remote<T> {
             video_frame_receipt_tracker: Default::default(),
             decoder_progress: Default::default(),
             hung_decoders: 0,
+            missing_pictures: Default::default(),
+            no_picture_because: Default::default(),
+            has_shown_pictures: false,
             chroma: Default::default(),
             recording: None,
             recording_changed: Arc::new(tokio::sync::Notify::new()),
@@ -1664,6 +1672,7 @@ impl<T: InvokeUiSession> Remote<T> {
         // One UI object may own multiple network rounds. Exact video identity is scoped to one
         // authenticated connection and must never be inherited by a reconnect.
         self.video_receipts = None;
+        self.no_picture_because.clear();
         self.video_frame_receipt_tracker.reset();
         // Privacy mode ended with the connection that had it.
         let was_privacy_mode_on =
@@ -2140,6 +2149,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                             self.show_what_fits_again(std::time::Instant::now());
                             self.replace_hung_decoders(std::time::Instant::now());
+                            self.tell_missing_pictures(std::time::Instant::now());
                             let chroma = self.chroma.read().unwrap().clone();
                             let chroma = match chroma {
                                 Some(Chroma::I444) => "4:4:4",
@@ -4926,6 +4936,14 @@ impl<T: InvokeUiSession> Remote<T> {
                     let Some(msgbox) = self.peer_text_gate.admit_message_box(msgbox) else {
                         return true;
                     };
+                    if msgbox.title == client::NO_PICTURE {
+                        let display = usize::try_from(msgbox.display).ok().and_then(|display| display.checked_sub(1));
+                        let display = display.filter(|display| self.peer_info.video_display_announced(*display));
+                        let now = std::time::Instant::now();
+                        self.no_picture_because.insert(display, (msgbox.text, now));
+                        self.tell_missing_pictures(now);
+                        return true;
+                    }
                     let mut link = msgbox.link;
                     if let Some(v) = config::HELPER_URL.get(&link as &str) {
                         link = v.to_string();
@@ -5553,13 +5571,13 @@ impl<T: InvokeUiSession> Remote<T> {
     fn show_what_fits_again(&mut self, now: std::time::Instant) {
         const FIRST_PAUSE: Duration = Duration::from_secs(5);
         const LONGEST_PAUSE: Duration = Duration::from_secs(60);
-        if self.video_threads.values().any(|video| video.needs.load(Ordering::Relaxed) > 0) {
+        if self.video_threads.values().any(|video| video.picture.needs.load(Ordering::Relaxed) > 0) {
             // What was freed since then may still be kept for this program, and would not count as free.
             scrap::picture_memory::give_back_to_the_system();
         }
         let taken = scrap::picture_memory::taken();
         for (display, video) in self.video_threads.iter_mut() {
-            let needs = video.needs.load(Ordering::Relaxed);
+            let needs = video.picture.needs.load(Ordering::Relaxed);
             if needs == 0 {
                 video.next_try = None;
                 continue;
@@ -5606,6 +5624,54 @@ impl<T: InvokeUiSession> Remote<T> {
         true
     }
 
+    /// A picture that stands still looks alive, and its user would type into it. So a display that is watched and gets no new one
+    /// says that on itself, with the reason, if there is one: from this computer or from the host. A screen that rests has its last
+    /// picture, and that is fresh.
+    fn tell_missing_pictures(&mut self, now: std::time::Instant) {
+        const SOON: Duration = Duration::from_secs(3);
+        const GENERAL: &str = "There is no new picture at the moment. What you see here may be old.";
+        if !self.is_connected || self.silence.is_away() || !(self.handler.is_default() || self.handler.is_view_camera()) {
+            // The window says that the other computer does not answer.
+            return;
+        }
+        let last_shown = |display: &usize| self.video_threads.get(display).and_then(|video| *video.picture.last_shown.lock().unwrap());
+        let last_of_all = self.video_threads.keys().filter_map(last_shown).max();
+        self.has_shown_pictures |= last_of_all.is_some();
+        // A picture that came later is the better answer.
+        self.no_picture_because.retain(|display, (_, since)| {
+            display.as_ref().map_or(last_of_all, last_shown).map_or(true, |shown| shown < *since)
+        });
+        // Each one that lacks a picture, with the reason.
+        let missing: HashMap<usize, Option<String>> = self.wanted_displays.iter().filter_map(|display| {
+            let video = self.video_threads.get(display);
+            let is_fresh = video.map_or(false, |video| {
+                video.picture.is_fresh.load(Ordering::Relaxed)
+                    && !video.media_thread.awaits_key_frame()
+                    && video.media_thread.stuck_for(now) < SOON
+            });
+            let own = video.and_then(|video| video.picture.reason.lock().unwrap().clone());
+            let of_host = || self.no_picture_because.get(&Some(*display)).or_else(|| self.no_picture_because.get(&None));
+            let reason = own.or_else(|| of_host().map(|(reason, _)| reason.clone()));
+            (!is_fresh || reason.is_some()).then(|| (*display, reason))
+        }).collect();
+        let window = &self.handler.ui_handler;
+        for (display, reason) in &missing {
+            let since = *self.missing_pictures.entry(*display).or_insert(now);
+            // Until the first one the window waits for it with a dialog.
+            let is_late = self.has_shown_pictures && now.saturating_duration_since(since) >= SOON;
+            if reason.is_some() || is_late {
+                window.picture_note(*display, Some(reason.as_deref().unwrap_or(GENERAL)));
+            }
+        }
+        self.missing_pictures.retain(|display, _| {
+            let is_missing = missing.contains_key(display);
+            if !is_missing {
+                window.picture_note(*display, None);
+            }
+            is_missing
+        });
+    }
+
     /// A decoder that hangs would stop its display for good, because the host waits for it. The next frame gets a new one.
     /// Each that hangs keeps its memory, so this happens only a few times.
     fn replace_hung_decoders(&mut self, now: std::time::Instant) {
@@ -5617,12 +5683,8 @@ impl<T: InvokeUiSession> Remote<T> {
         };
         if self.hung_decoders == MOST {
             self.hung_decoders += 1;
-            self.handler.msgbox(
-                "custom-nook-nocancel-hasclose",
-                "No picture",
-                "The video decoder of this computer hangs again and again. Close this program and start it once more.",
-                "",
-            );
+            let reason = "The video decoder of this computer hangs again and again. Close this program and start it once more.";
+            self.no_picture_because.insert(Some(display), (reason.to_owned(), now));
         }
         if self.hung_decoders > MOST {
             return;
@@ -5648,14 +5710,14 @@ impl<T: InvokeUiSession> Remote<T> {
         let frame_count = Arc::new(RwLock::new(0));
         let handler = self.handler.ui_handler.clone();
         let decoder_frame_count = frame_count.clone();
-        let needs = Arc::new(AtomicUsize::new(0));
+        let picture = Arc::new(client::PictureState::default());
         let thread = crate::client::start_video_thread(
             self.handler.clone(),
             display,
             video_receiver,
             decode_fps.clone(),
             self.chroma.clone(),
-            needs.clone(),
+            picture.clone(),
             // An older host would send more meanwhile, and all of that would wait.
             self.video_receipts == Some(VideoReceipts::Exact),
             move |display: usize,
@@ -5674,7 +5736,7 @@ impl<T: InvokeUiSession> Remote<T> {
             decode_fps,
             frame_count,
             fps_control: Default::default(),
-            needs,
+            picture,
             next_try: None,
         };
         self.video_threads.insert(display, video_thread);
@@ -6896,7 +6958,7 @@ struct VideoThread {
     frame_count: Arc<RwLock<usize>>,
     fps_control: FpsControl,
     // Bytes that must be free before the display can be shown, or zero (`client::NoPicture`).
-    needs: Arc<AtomicUsize>,
+    picture: Arc<client::PictureState>,
     /// When it may be asked for again, and how long the pause after that is.
     next_try: Option<FailedTry>,
 }

@@ -3163,6 +3163,9 @@ impl VideoMailboxSender {
         })
     }
 
+    /// Whatever comes now cannot be decoded, until a key frame does.
+    fn awaits_key_frame(&self) -> bool { self.shared.state.lock().unwrap().awaiting_keyframe }
+
     /// The host's number of the oldest frame that the decoder has not taken yet.
     fn oldest_waiting(&self) -> Option<u64> {
         let state = self.shared.state.lock().unwrap();
@@ -3558,6 +3561,10 @@ impl OwnedVideoThread {
         self.mailbox.as_ref().map_or(false, VideoMailboxSender::takes_at_once)
     }
 
+    pub(crate) fn awaits_key_frame(&self) -> bool {
+        self.mailbox.as_ref().map_or(true, VideoMailboxSender::awaits_key_frame)
+    }
+
     pub(crate) fn oldest_waiting(&self) -> Option<u64> {
         self.mailbox.as_ref().and_then(VideoMailboxSender::oldest_waiting)
     }
@@ -3615,24 +3622,27 @@ impl Drop for Beginning {
     }
 }
 
-/// The sentence that stands for the picture of a display that cannot be shown.
-struct NoPicture<'a, T: InvokeUiSession> {
-    session: &'a Session<T>,
-    display: usize,
-    text: Option<String>,
+/// The title of a message about a display without a picture. It becomes a line on the display (`MessageBox.display`).
+pub(crate) const NO_PICTURE: &str = "No picture";
+
+/// What the thread of a decoder knows of the picture of its display, for the loop of the session.
+#[derive(Default)]
+pub(crate) struct PictureState {
     /// The display is worth another try when so many bytes are free. Zero: it needs none.
     /// The viewer's loop then asks for a new frame.
-    needs: Arc<AtomicUsize>,
+    pub(crate) needs: AtomicUsize,
+    /// The last frame that came was shown. On a screen that rests this stays true.
+    pub(crate) is_fresh: AtomicBool,
+    pub(crate) last_shown: Mutex<Option<std::time::Instant>>,
+    /// Why this computer cannot show any.
+    pub(crate) reason: Mutex<Option<String>>,
 }
 
-impl<T: InvokeUiSession> NoPicture<'_, T> {
-    const TYPE: &'static str = "custom-nook-nocancel-hasclose";
-    const TITLE: &'static str = "No picture";
-
+impl PictureState {
     /// Says that a picture of this size cannot be shown, if that is what `error` means, and frees what it had taken.
     /// The next one would fail in the same way, so the caller does not ask for it.
-    fn explain(&mut self, error: &hbb_common::anyhow::Error, handler: &mut VideoHandler) -> bool {
-        let display = self.display + 1;
+    fn explain(&self, display: usize, error: &hbb_common::anyhow::Error, handler: &mut VideoHandler) -> bool {
+        let display = display + 1;
         let (text, missing) = match error.downcast_ref::<scrap::Error>() {
             // The host sends a key frame by itself when the resolution changes.
             Some(scrap::Error::FrameTooLarge) => {
@@ -3643,29 +3653,32 @@ impl<T: InvokeUiSession> NoPicture<'_, T> {
             }
             _ => return false,
         };
-        if missing.is_some() {
-            log::warn!("{error}: {}", scrap::picture_memory::describe());
-        }
+        log::warn!("{text} {error} {}", if missing.is_some() { scrap::picture_memory::describe() } else { String::new() });
         handler.reset(None);
         // The next display that begins looks at what the system says is free.
         scrap::picture_memory::give_back_to_the_system();
-        if self.text.as_ref() != Some(&text) {
-            self.end();
-            log::warn!("{text} {error}");
-            self.session.msgbox(Self::TYPE, Self::TITLE, &text, "");
-            self.text = Some(text);
-        }
+        self.is_fresh.store(false, Ordering::Relaxed);
+        *self.reason.lock().unwrap() = Some(text);
         self.needs.store(missing.map_or(0, scrap::picture_memory::need_of), Ordering::Relaxed);
         true
     }
 
-    /// There is a picture again, or nobody watches the display. A new try alone does not count: if it fails as well, the
-    /// message would come once more, and the loop would forget how long to wait.
-    fn end(&mut self) {
+    /// The decoder begins anew. That is no picture yet, so what is known of the last try stays.
+    fn begins_anew(&self) { self.is_fresh.store(false, Ordering::Relaxed); }
+
+    /// Returns whether there was none before.
+    fn is_shown(&self) -> bool {
         self.needs.store(0, Ordering::Relaxed);
-        if let Some(text) = self.text.take() {
-            self.session.ui_handler.cancel_msgbox(&format!("{}-{}-{text}-", Self::TYPE, Self::TITLE));
-        }
+        *self.reason.lock().unwrap() = None;
+        *self.last_shown.lock().unwrap() = Some(std::time::Instant::now());
+        !self.is_fresh.swap(true, Ordering::Relaxed)
+    }
+
+    /// Nobody watches the display any more.
+    fn is_released(&self) {
+        self.begins_anew();
+        self.needs.store(0, Ordering::Relaxed);
+        *self.reason.lock().unwrap() = None;
     }
 }
 
@@ -3683,7 +3696,7 @@ pub(crate) fn start_video_thread<F, T>(
     video_receiver: VideoMailboxReceiver,
     fps: Arc<RwLock<Option<usize>>>,
     chroma: Arc<RwLock<Option<Chroma>>>,
-    needs: Arc<AtomicUsize>,
+    picture: Arc<PictureState>,
     waits_for_window: bool,
     video_callback: F,
 ) -> std::thread::JoinHandle<()>
@@ -3700,9 +3713,7 @@ where
         let mut decode_rate = DecodeRate::default();
         let mut decoder_generation = None;
         let mut independent_stage_reported = false;
-        let mut no_picture = NoPicture { session: &session, display, text: None, needs };
         let mut window_takes_pictures = true;
-        let mut is_shown = false;
         loop {
             if let Some(data) = video_receiver.recv() {
                 match data {
@@ -3757,12 +3768,12 @@ where
                             let mut pixelbuffer = true;
                             let mut tmp_chroma = None;
                             let format_changed = handler.decoder.format() != format;
-                            let begins = if is_shown { None } else { Beginning::wait() };
+                            let begins = if picture.is_fresh.load(Ordering::Relaxed) { None } else { Beginning::wait() };
                             let decoded = handler.handle_frame(&vf, &mut pixelbuffer, &mut tmp_chroma);
                             if !video_receiver.generation_is_current(generation) {
                                 handler.reset(None);
                                 decoder_generation = None;
-                                is_shown = false;
+                                picture.begins_anew();
                                 continue;
                             }
                             match decoded {
@@ -3812,14 +3823,14 @@ where
                                             handler.texture.texture,
                                             pixelbuffer,
                                         ) {
-                                            no_picture.explain(&error.into(), handler);
-                                            is_shown = false;
+                                            picture.explain(display, &error.into(), handler);
                                             video_receiver.invalidate_generation(generation);
                                             decoder_generation = None;
                                             continue;
                                         }
-                                        no_picture.end();
-                                        is_shown = true;
+                                        if picture.is_shown() {
+                                            session.ui_handler.picture_note(display, None);
+                                        }
                                         drop(begins);
 
                                         // chroma
@@ -3848,8 +3859,8 @@ where
                                 }
                                 Err(e) => {
                                     log::error!("handle video frame error, {}", e);
-                                    is_shown = false;
-                                    if no_picture.explain(&e, handler) {
+                                    picture.begins_anew();
+                                    if picture.explain(display, &e, handler) {
                                         video_receiver.invalidate_generation(generation);
                                     } else if video_receiver.invalidate_generation(generation) {
                                         if let Err(err) = session.refresh_video(display as _) {
@@ -3885,12 +3896,12 @@ where
                     }
                     VideoMailboxItem::Control(control @ (VideoControl::Reset | VideoControl::Release)) => {
                         decoder_generation = None;
-                        is_shown = false;
+                        picture.begins_anew();
                         if let Some(handler) = video_handler.as_mut() {
                             handler.reset(None);
                         }
                         if matches!(control, VideoControl::Release) {
-                            no_picture.end();
+                            picture.is_released();
                             scrap::picture_memory::give_back_to_the_system();
                         }
                     }

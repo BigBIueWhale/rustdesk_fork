@@ -419,6 +419,9 @@ class FfiModel with ChangeNotifier {
 
   /// For how many seconds the remote computer has not answered, or 0.
   final silentSeconds = 0.obs;
+
+  /// Why these displays get no new picture.
+  final pictureNotes = <int, String>{}.obs;
   bool isRefreshing = false;
 
   Timer? timerScreenshot;
@@ -594,6 +597,7 @@ class FfiModel with ChangeNotifier {
     waitForImageDialogShow.value = true;
     waitForFirstImage.value = true;
     silentSeconds.value = 0;
+    pictureNotes.clear();
     isRefreshing = false;
     timerScreenshot?.cancel();
     timerScreenshot = null;
@@ -831,6 +835,14 @@ class FfiModel with ChangeNotifier {
       await updatePrivacyMode(evt, sessionId, peerId);
     } else if (name == 'silence') {
       silentSeconds.value = int.parse(evt['seconds']);
+    } else if (name == 'picture_note') {
+      final display = int.parse(evt['display']);
+      final String note = evt['text'];
+      if (note.isEmpty) {
+        pictureNotes.remove(display);
+      } else if (pictureNotes[display] != note) {
+        pictureNotes[display] = note;
+      }
     } else if (name == 'cancel_msgbox') {
       cancelMsgBox(evt, sessionId);
     } else if (name == 'on_url_scheme_received') {

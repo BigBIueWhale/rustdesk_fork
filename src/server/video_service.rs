@@ -1005,12 +1005,12 @@ impl DerefMut for CapturerInfo {
 
 /// The viewer shows an old picture or none. Its user has to know why, and what to report.
 #[cfg(target_os = "linux")]
-fn tell_unreadable(sp: &GenericService, err: &std::io::Error) {
-    tell_no_picture(sp, format!("Keyboard, mouse, files and terminal work, but RustDesk {err}"));
+fn tell_unreadable(sp: &GenericService, display: usize, err: &std::io::Error) {
+    tell_no_picture(sp, display, format!("Keyboard, mouse, files and terminal work, but RustDesk {err}"));
 }
 
 /// Tells each viewer of this display once in a minute. Returns whether it has told somebody now.
-fn tell_no_picture(sp: &GenericService, text: String) -> bool {
+fn tell_no_picture(sp: &GenericService, display: usize, text: String) -> bool {
     const AGAIN: Duration = Duration::from_secs(60);
     static TOLD: Mutex<BTreeMap<(String, i32), Instant>> = Mutex::new(BTreeMap::new());
     // Who has had no picture yet is not among the receivers, and that is who needs this most.
@@ -1029,8 +1029,9 @@ fn tell_no_picture(sp: &GenericService, text: String) -> bool {
     let mut msg_out = Message::new();
     msg_out.set_message_box(MessageBox {
         msgtype: "custom-nook-nocancel-hasclose".to_owned(),
-        title: "No picture".to_owned(),
+        title: crate::client::NO_PICTURE.to_owned(),
         text,
+        display: u32::try_from(display + 1).unwrap_or(0),
         ..Default::default()
     });
     sp.send_to_ids(msg_out, &ids);
@@ -1074,7 +1075,7 @@ fn wait_for_memory(sp: &GenericService, display: usize) {
     // A viewer that comes asks for a new picture. That was this try, and only the next question ends the wait.
     sp.set_option_bool(OPTION_REFRESH, false);
     // The viewer translates this sentence.
-    if tell_no_picture(sp, format!(
+    if tell_no_picture(sp, display, format!(
         "There is not enough memory to show display {{{}}}. Show fewer displays, or choose a lower resolution.",
         display + 1
     )) {
@@ -1699,7 +1700,7 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
                 }
                 #[cfg(target_os = "linux")]
                 if err.kind() == std::io::ErrorKind::Unsupported {
-                    tell_unreadable(&sp, &err);
+                    tell_unreadable(&sp, display_idx, &err);
                 }
                 #[cfg(not(windows))]
                 return Err(err.into());

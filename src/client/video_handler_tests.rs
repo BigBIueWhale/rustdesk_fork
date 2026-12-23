@@ -364,14 +364,14 @@ mod worker_tests {
         let (sender, receiver) = video_mailbox();
         let (published, publication) = mpsc::channel();
         let (refuse, refused) = mpsc::channel();
-        let needs = Arc::new(AtomicUsize::new(0));
+        let picture = Arc::new(crate::client::PictureState::default());
         let worker = start_video_thread(
             session.clone(),
             0,
             receiver,
             Arc::new(RwLock::new(None)),
             Arc::new(RwLock::new(None)),
-            needs.clone(),
+            picture.clone(),
             false,
             move |_, rgb, _, _| match refused.try_recv() {
                 Ok(error) => Err(error),
@@ -389,12 +389,12 @@ mod worker_tests {
             frame.generation = generation;
             sender.admit_received_frame(frame, key, Instant::now())
         };
-        let sentence = || session.ui_handler.message_box().unwrap_or_default();
+        let sentence = || picture.reason.lock().unwrap().clone().unwrap_or_default();
         let waits = || sender.shared.state.lock().unwrap().awaiting_keyframe;
 
-        for (boxes, error, text, waits_for_memory) in [
-            (1, scrap::Error::NoMemory { missing: 5 }, "not enough memory to show display {1}", true),
-            (2, scrap::Error::FrameTooLarge, "resolution of display {1} is too high", false),
+        for (error, text, waits_for_memory) in [
+            (scrap::Error::NoMemory { missing: 5 }, "not enough memory to show display {1}", true),
+            (scrap::Error::FrameTooLarge, "resolution of display {1} is too high", false),
         ] {
             // The host starts its encoder anew for others, and the picture is as large as before.
             for _ in 0..3 {
@@ -404,16 +404,20 @@ mod worker_tests {
                 }).unwrap();
                 assert_eq!(send(true), VideoFrameAdmission::Queued);
                 wait_until(|| sentence().contains(text) && waits());
-                assert_eq!(needs.load(Ordering::Relaxed) > 0, waits_for_memory);
+                assert_eq!(picture.needs.load(Ordering::Relaxed) > 0, waits_for_memory);
                 // The frames that refer to it are dropped in silence.
                 assert_eq!(send(false), VideoFrameAdmission::AwaitingKeyframe);
             }
-            assert_eq!(session.ui_handler.message_boxes(), boxes);
+            // The loop writes it on the display, and nobody has to close anything.
+            assert_eq!(session.ui_handler.message_boxes(), 0);
+            session.ui_handler.picture_notes.lock().unwrap().insert(0, sentence());
             // Now it fits.
             assert_eq!(send(true), VideoFrameAdmission::Queued);
             assert_eq!(publication.recv_timeout(Duration::from_secs(2)), Ok((WIDTH, HEIGHT)));
             wait_until(|| sentence().is_empty());
-            assert_eq!(needs.load(Ordering::Relaxed), 0);
+            // It goes at once, and not when the loop looks the next time.
+            wait_until(|| session.ui_handler.picture_notes.lock().unwrap().is_empty());
+            assert_eq!(picture.needs.load(Ordering::Relaxed), 0);
         }
         assert_eq!(refreshes.try_recv(), None);
         sender.close();

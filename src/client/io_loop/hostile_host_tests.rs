@@ -621,7 +621,7 @@ async fn a_display_without_memory_is_asked_for_again_when_there_is_enough() {
         (18, 0, false),
         (19, 1, true),
     ] {
-        remote.video_threads[&0].needs.store(needs, Ordering::Relaxed);
+        remote.video_threads[&0].picture.needs.store(needs, Ordering::Relaxed);
         remote.show_what_fits_again(begun + Duration::from_secs(seconds));
         // Without the feature `flutter`, a request is always one for all displays.
         let display = if cfg!(feature = "flutter") {
@@ -645,18 +645,92 @@ async fn a_display_without_memory_is_asked_for_again_when_there_is_enough() {
     assert!(requested.try_recv().is_some());
 
     // The new try is no picture yet. If this fails as well, the pause before the next one has to be longer.
-    let needs = remote.video_threads[&0].needs.clone();
+    let picture = remote.video_threads[&0].picture.clone();
     remote.want_displays(&[0]);
     assert!(remote.handle_video_refresh(ViewerVideoRefreshRequest::Display(0), &mut viewer).await);
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(needs.load(Ordering::Relaxed), 1);
+    assert_eq!(picture.needs.load(Ordering::Relaxed), 1);
     // A display that nobody watches needs nothing.
     remote.want_displays(&[]);
     for _ in 0..100 {
-        if needs.load(Ordering::Relaxed) == 0 { return; }
+        if picture.needs.load(Ordering::Relaxed) == 0 { return; }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("the decoder thread did not let go of the display");
+}
+
+/// An old picture that stands still looks alive.
+#[tokio::test(flavor = "current_thread")]
+async fn a_display_without_a_new_picture_says_so_until_it_has_one() {
+    let (mut viewer, mut host) = keyed_pair().await;
+    let mut remote = remote(ConnType::DEFAULT_CONN);
+    let (requests, _requested) = viewer_video_refresh_channel();
+    *remote.handler.video_refresh_sender.write().unwrap() = Some(requests);
+    let displays = PeerInfo { displays: vec![DisplayInfo { width: 64, height: 64, ..Default::default() }; 2], ..Default::default() };
+    remote.peer_info.display_count = 2;
+    remote.peer_info.announced_displays = 2;
+    remote.handler.lc.write().unwrap().peer_info = Some(displays);
+    let notes = remote.handler.ui_handler.picture_notes.clone();
+    let noted = || notes.lock().unwrap().clone().into_iter().map(|(display, note)| (display, note.chars().take(20).collect::<String>())).collect::<Vec<_>>();
+    let shows = |remote: &TestRemote, display: usize| {
+        let picture = &remote.video_threads[&display].picture;
+        picture.is_fresh.store(true, Ordering::Relaxed);
+        *picture.last_shown.lock().unwrap() = Some(std::time::Instant::now());
+    };
+    let general = || "There is no new pict".to_owned();
+    let begun = std::time::Instant::now();
+    let after = |seconds: u64| begun + Duration::from_secs(seconds);
+    remote.want_displays(&[0, 1]);
+    // Until the first picture of the session the window waits with a dialog.
+    remote.tell_missing_pictures(after(0));
+    remote.tell_missing_pictures(after(10));
+    assert!(noted().is_empty());
+
+    // Display 0 has a picture. The other one never gets a decoder, because the host sends nothing.
+    assert!(remote.new_video_thread(0, &mut viewer).await);
+    remote.video_threads[&0].media_thread.admit_received_frame(VideoFrame::default(), true, begun);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    shows(&remote, 0);
+    remote.tell_missing_pictures(after(11));
+    assert_eq!(noted(), [(1, general())]);
+
+    // The host says why, also for a display whose last picture was fine. That is a line on it and no dialog.
+    let says = |display: u32, text: &str| {
+        let mut message = Message::new();
+        message.set_message_box(MessageBox {
+            msgtype: "custom-nook-nocancel-hasclose".into(), title: "No picture".into(), text: text.into(), display, ..Default::default()
+        });
+        message
+    };
+    exchange(&mut remote, &mut viewer, &mut host, &says(2, "There is not enough memory")).await;
+    exchange(&mut remote, &mut viewer, &mut host, &says(1, "The screen cannot be read")).await;
+    assert_eq!(noted(), [(0, "The screen cannot be".to_owned()), (1, "There is not enough ".to_owned())]);
+    assert_eq!(remote.handler.ui_handler.message_boxes(), 0);
+    // A new picture is the better answer.
+    shows(&remote, 0);
+    remote.tell_missing_pictures(after(12));
+    assert_eq!(noted(), [(1, "There is not enough ".to_owned())]);
+
+    // This computer has no memory for it, and later it has.
+    *remote.video_threads[&0].picture.reason.lock().unwrap() = Some("Not enough of it here".to_owned());
+    remote.tell_missing_pictures(after(13));
+    assert_eq!(noted()[0], (0, "Not enough of it her".to_owned()));
+    *remote.video_threads[&0].picture.reason.lock().unwrap() = None;
+    remote.tell_missing_pictures(after(14));
+    assert_eq!(noted().len(), 1);
+    // Nobody watches the other one any more. And a screen that rests for an hour is no old picture.
+    remote.want_displays(&[0]);
+    remote.tell_missing_pictures(after(3_600));
+    assert!(noted().is_empty());
+
+    // An older host, or a message about all displays.
+    exchange(&mut remote, &mut viewer, &mut host, &says(0, "No format that this")).await;
+    assert_eq!(noted().len(), 1);
+    // A display that does not exist gets nothing.
+    shows(&remote, 0);
+    remote.tell_missing_pictures(after(3_601));
+    exchange(&mut remote, &mut viewer, &mut host, &says(u32::MAX, "x")).await;
+    assert!(remote.no_picture_because.keys().all(|display| matches!(display, None | Some(0 | 1))));
 }
 
 #[tokio::test(flavor = "current_thread")]

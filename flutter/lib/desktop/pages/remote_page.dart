@@ -744,6 +744,7 @@ class _RemotePageState extends State<RemotePage>
             QualityMonitor(_ffi.qualityMonitorModel), null, null),
       ),
     );
+    paints.add(PictureNotice(_ffi));
     paints.add(SilenceNotice(_ffi));
     return Stack(
       children: paints,
@@ -998,11 +999,15 @@ class _ImagePaintState extends State<ImagePaint> {
           top: (displays[i].y - rect.top) * s + offset.dy,
           width: displays[i].width * sizeScale,
           height: displays[i].height * sizeScale,
-          child: Obx(() => Texture(
-                textureId: textureId.value,
-                filterQuality:
-                    isViewOriginal ? FilterQuality.none : FilterQuality.low,
-              )),
+          child: Stack(fit: StackFit.expand, children: [
+            Obx(() => Texture(
+                  textureId: textureId.value,
+                  filterQuality:
+                      isViewOriginal ? FilterQuality.none : FilterQuality.low,
+                )),
+            if (curDisplay == kAllDisplayValue)
+              PictureNote(ffiModel.pictureNotes, i),
+          ]),
         ));
       }
     }

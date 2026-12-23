@@ -437,11 +437,27 @@ fn a_part_is_no_key_frame() {
 }
 
 /// A spinner beside a text, and a small film. The text becomes sharp, and they go on.
+fn film(page: &mut Page, picture: usize) {
+    let (left, top, width, height) = (160, 160, 960, 540);
+    for y in 0..height {
+        let line = &mut page.pixels[(top + y) * W + left..][..width];
+        for (x, pixel) in line.iter_mut().enumerate() {
+            *pixel = match y {
+                y if y < 60 => if picture >> (x / 60).min(15) & 1 == 1 { 235 } else { 16 },
+                // Edges, and between them the soft noise of a real film.
+                y => {
+                    let (column, row) = ((x + picture * 8) / 24, (y + picture * 8) / 24);
+                    [40, 80, 128, 170, 210][(column * 7 + row * 13) % 97 * 31 % 5] + ((x * 7 + y * 13 + picture * 29) * 2_654_435 >> 9) as u8 % 45
+                }
+            };
+        }
+    }
+}
+
 /// A film plays beside a page that rests. In its first row are fields that change now and then, and rest between that. Before, the encoder
 /// began with a full budget again after each part, and the film took more than twice as many bytes.
 #[test]
 fn a_film_does_not_go_with_the_parts() {
-    let (left, top, width, height) = (160, 160, 960, 540);
     let mut lines = Vec::new();
     for codec in [VP8, VP9] {
         let [without, with] = [false, true].map(|has_parts| {
@@ -450,19 +466,7 @@ fn a_film_does_not_go_with_the_parts() {
             session.show(&page, 0);
             let (mut bytes, mut parts, mut pictures) = (0, 0, 0);
             for picture in 1..=300 {
-                for y in 0..height {
-                    let line = &mut page.pixels[(top + y) * W + left..][..width];
-                    for (x, pixel) in line.iter_mut().enumerate() {
-                        *pixel = match y {
-                            y if y < 60 => if picture >> (x / 60).min(15) & 1 == 1 { 235 } else { 16 },
-                            // Edges, and between them the soft noise of a real film.
-                            y => {
-                                let (column, row) = ((x + picture * 8) / 24, (y + picture * 8) / 24);
-                                [40, 80, 128, 170, 210][(column * 7 + row * 13) % 97 * 31 % 5] + ((x * 7 + y * 13 + picture * 29) * 2_654_435 >> 9) as u8 % 24
-                            }
-                        };
-                    }
-                }
+                film(&mut page, picture);
                 let part = Part { quality: BR_BALANCED, bytes: 50_000, is_still: false };
                 let is_due = has_parts && picture % 6 == 0 && session.encoder.is_unfinished(&part, (session.pictures + 1) * 33);
                 if let Some((size, _)) = session.send(&page, 0, if is_due { Some(part) } else { None }) {
@@ -476,6 +480,48 @@ fn a_film_does_not_go_with_the_parts() {
             (bytes, parts, pictures)
         });
         lines.push((with.0 < without.0 * 5 / 4, format!("{codec:?}: {} KB in {} pictures without parts, {} KB in {} pictures with {} parts", without.0 / 1000, without.2, with.0 / 1000, with.2, with.1)));
+    }
+    let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
+    println!("{}", text);
+    assert!(lines.iter().all(|(good, _)| *good), "\n{}", text);
+}
+
+/// A film that needs the whole bitrate beside a page that rests, with few pictures a second for a while because the network was bad. Before,
+/// each part taught libvpx that fine pictures cost little. It spent far too much on the next ones, and then only seven came a second.
+#[test]
+fn a_film_moves_again_after_a_bad_network() {
+    let mut lines = Vec::new();
+    for codec in [VP8, VP9] {
+        let [without, with] = [false, true].map(|has_parts| {
+            let mut page = Page::new(100);
+            let mut session = Session::new(codec);
+            session.show(&page, 0);
+            let mut counts = Vec::new();
+            for (seconds, every, quality) in [(6, 1, BR_BALANCED), (12, 5, 0.45), (4, 1, 0.5), (4, 1, BR_BALANCED), (4, 1, BR_BALANCED)] {
+                session.encoder.set_quality(quality).unwrap();
+                let (mut shown, mut bytes, mut parts, mut last_part) = (0, 0, 0, 0);
+                for _ in 0..seconds * 30 / every {
+                    session.pictures += every as i64 - 1;
+                    let picture = session.pictures as usize;
+                    film(&mut page, picture);
+                    let part = Part { quality: BR_BALANCED, bytes: 50_000, is_still: false };
+                    let is_due = has_parts && session.pictures >= last_part + 6 * every as i64 && session.encoder.is_unfinished(&part, (session.pictures + 1) * 33);
+                    if is_due { last_part = session.pictures; parts += 1; }
+                    if let Some((size, _)) = session.send(&page, 0, if is_due { Some(part) } else { None }) {
+                        // The film stands still in a part.
+                        shown += usize::from(!is_due);
+                        bytes += size;
+                    }
+                }
+                counts.push((shown / seconds, bytes / seconds / 1000, parts));
+            }
+            counts
+        });
+        // The page becomes sharp in the first seconds, and that takes its bytes.
+        let is_good = without.iter().zip(&with).enumerate().all(|(phase, (without, with))| {
+            with.0 * 10 >= without.0 * 8 && (phase == 0 || with.1 * 2 <= without.1 * 3)
+        });
+        lines.push((is_good, format!("{:?}: (pictures and KB a second, parts) without parts {:?}, with parts {:?}", codec, without, with)));
     }
     let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
     println!("{}", text);

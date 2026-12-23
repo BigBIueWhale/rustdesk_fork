@@ -5553,17 +5553,25 @@ impl<T: InvokeUiSession> Remote<T> {
     fn show_what_fits_again(&mut self, now: std::time::Instant) {
         const FIRST_PAUSE: Duration = Duration::from_secs(5);
         const LONGEST_PAUSE: Duration = Duration::from_secs(60);
+        if self.video_threads.values().any(|video| video.needs.load(Ordering::Relaxed) > 0) {
+            // What was freed since then may still be kept for this program, and would not count as free.
+            scrap::picture_memory::give_back_to_the_system();
+        }
+        let taken = scrap::picture_memory::taken();
         for (display, video) in self.video_threads.iter_mut() {
             let needs = video.needs.load(Ordering::Relaxed);
             if needs == 0 {
                 video.next_try = None;
                 continue;
             }
-            let (at, pause) = video.next_try.unwrap_or((now, FIRST_PAUSE));
+            // Other pictures have given something back since the last try, so it says nothing any more.
+            let last_try = video.next_try.take().filter(|last| taken >= last.taken);
+            let (at, pause) = last_try.as_ref().map_or((now, FIRST_PAUSE), |last| (last.next, last.pause));
             if now < at || scrap::picture_memory::room() < needs {
+                video.next_try = last_try;
                 continue;
             }
-            video.next_try = Some((now + pause, (pause * 2).min(LONGEST_PAUSE)));
+            video.next_try = Some(FailedTry { next: now + pause, pause: (pause * 2).min(LONGEST_PAUSE), taken });
             if let Err(err) = self.handler.refresh_video(*display as _) {
                 log::error!("failed to ask for display {display} again: {err}");
             }
@@ -6873,6 +6881,15 @@ struct FpsControl {
     inactive_counter: usize,
 }
 
+/// The last time that a display without memory was asked for.
+struct FailedTry {
+    next: std::time::Instant,
+    /// Before the one after that.
+    pause: Duration,
+    /// What all pictures took then.
+    taken: usize,
+}
+
 struct VideoThread {
     media_thread: OwnedVideoThread,
     decode_fps: Arc<RwLock<Option<usize>>>,
@@ -6881,5 +6898,5 @@ struct VideoThread {
     // Bytes that must be free before the display can be shown, or zero (`client::NoPicture`).
     needs: Arc<AtomicUsize>,
     /// When it may be asked for again, and how long the pause after that is.
-    next_try: Option<(std::time::Instant, Duration)>,
+    next_try: Option<FailedTry>,
 }

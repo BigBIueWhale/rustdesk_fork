@@ -632,6 +632,18 @@ async fn a_display_without_memory_is_asked_for_again_when_there_is_enough() {
         assert_eq!(requested.try_recv(), asks.then_some(display), "after {seconds} s");
     }
 
+    // The pause has grown. If other pictures give something back meanwhile, the next try does not wait for its end.
+    let mut others = scrap::picture_memory::Held::default();
+    others.resize(5 << 20).unwrap();
+    let again = begun + Duration::from_secs(1_000);
+    remote.show_what_fits_again(again);
+    while requested.try_recv().is_some() {}
+    remote.show_what_fits_again(again + Duration::from_secs(1));
+    assert_eq!(requested.try_recv(), None);
+    drop(others);
+    remote.show_what_fits_again(again + Duration::from_secs(2));
+    assert!(requested.try_recv().is_some());
+
     // The new try is no picture yet. If this fails as well, the pause before the next one has to be longer.
     let needs = remote.video_threads[&0].needs.clone();
     remote.want_displays(&[0]);

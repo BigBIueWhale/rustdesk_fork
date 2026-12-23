@@ -3643,6 +3643,9 @@ impl<T: InvokeUiSession> NoPicture<'_, T> {
             }
             _ => return false,
         };
+        if missing.is_some() {
+            log::warn!("{error}: {}", scrap::picture_memory::describe());
+        }
         handler.reset(None);
         // The next display that begins looks at what the system says is free.
         scrap::picture_memory::give_back_to_the_system();
@@ -3759,6 +3762,7 @@ where
                             if !video_receiver.generation_is_current(generation) {
                                 handler.reset(None);
                                 decoder_generation = None;
+                                is_shown = false;
                                 continue;
                             }
                             match decoded {

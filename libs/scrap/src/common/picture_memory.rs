@@ -78,6 +78,19 @@ pub fn need_of(missing: usize) -> usize {
     room().saturating_add(missing)
 }
 
+/// For the log, when a picture has no memory.
+pub fn describe() -> String {
+    let (limit, taken) = {
+        let budget = BUDGET.lock().unwrap();
+        (budget.limit, budget.taken)
+    };
+    let mut system = System::new();
+    system.refresh_memory();
+    let mib = |bytes: u64| bytes >> 20;
+    format!("free {} MiB of {}, and {} of swap; the pictures may take {} MiB, and take {}", mib(system.available_memory()),
+        mib(system.total_memory()), mib(system.free_swap()), limit >> 20, taken >> 20)
+}
+
 /// How many bytes are left at the moment.
 pub fn room() -> usize {
     let mut budget = BUDGET.lock().unwrap();

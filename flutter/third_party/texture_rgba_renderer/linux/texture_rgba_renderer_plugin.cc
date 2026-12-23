@@ -1,6 +1,9 @@
 // Derived from flutter_texture_rgba_renderer 42797e0; modified by RustDesk.
 #include "include/texture_rgba_renderer/texture_rgba_renderer_plugin.h"
 
+#include <sys/mman.h>
+#include <unistd.h>
+
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -215,6 +218,21 @@ static gboolean texture_rgba_notify_pending(TextureRgba* self) {
   return marked;
 }
 
+// Lets go of the memory of a frame that nobody will see any more, but not of
+// its address: the raster thread may still read there, and finds zeros then.
+static void forget_pixels(uint8_t* pixels, size_t size) {
+  if (pixels == nullptr) {
+    return;
+  }
+  const uintptr_t page = static_cast<uintptr_t>(sysconf(_SC_PAGESIZE));
+  const uintptr_t begin = reinterpret_cast<uintptr_t>(pixels);
+  const uintptr_t first = (begin + page - 1) & ~(page - 1);
+  const uintptr_t last = (begin + size) & ~(page - 1);
+  if (last > first) {
+    madvise(reinterpret_cast<void*>(first), last - first, MADV_DONTNEED);
+  }
+}
+
 static gboolean texture_rgba_retire(TextureRgba* self) {
   g_mutex_lock(&self->mutex);
   if (self->retired) {
@@ -227,6 +245,10 @@ static gboolean texture_rgba_retire(TextureRgba* self) {
   self->buffer_width = 0;
   self->buffer_height = 0;
   self->buffer_ready = FALSE;
+  // The texture itself stays for a while (`unref_after_raster`), and a 4K frame
+  // has 32 MiB, which the displays that are shown now may need.
+  forget_pixels(self->prior_buffer, static_cast<size_t>(self->prior_width) *
+                                        self->prior_height * 4);
   g_mutex_unlock(&self->mutex);
   delete[] pending_buffer;
   return TRUE;

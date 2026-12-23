@@ -278,9 +278,16 @@ impl FramePacer {
 
     /// How much of all that went in the last seconds was pictures.
     fn share(&self, now: Instant) -> f64 {
-        let pictures: usize = self.went.iter().filter(|(sent, ..)| now < *sent + SHARE_OVER).map(|(.., bytes)| bytes).sum();
-        let other: usize = self.other_data_went.iter().filter(|(sent, _)| now < *sent + SHARE_OVER).map(|(_, bytes)| bytes).sum();
+        let [pictures, other] = self.went_lately(now);
         pictures as f64 / (pictures + other).max(1) as f64
+    }
+
+    /// The bytes of the pictures and of the other data.
+    fn went_lately(&self, now: Instant) -> [usize; 2] {
+        [
+            self.went.iter().filter(|(sent, ..)| now < *sent + SHARE_OVER).map(|(.., bytes)| bytes).sum(),
+            self.other_data_went.iter().filter(|(sent, _)| now < *sent + SHARE_OVER).map(|(_, bytes)| bytes).sum(),
+        ]
     }
 
     /// The next frame of this display could be made, `interval` after the last one, but may not go yet.
@@ -328,11 +335,19 @@ impl FramePacer {
 
     /// How long the line is busy with so many bytes, rather too long than too short, for whoever wants to send more. `None` if nobody
     /// knows it now: no frames have arrived in the last seconds, or something else is on the line as well.
-    #[allow(dead_code)]
     pub(super) fn time_for(&self, bytes: usize, now: Instant) -> Option<Duration> {
         let is_fresh = self.recent.back().map_or(false, |(arrived, ..)| now < *arrived + KNOWN_FOR);
         let is_known = is_fresh && self.bytes > 0.0 && !self.is_beside_other_data();
         is_known.then(|| Duration::from_secs_f64(self.beyond * bytes as f64 / self.bytes))
+    }
+
+    /// How many bytes the line carries in a second, rather too few than too many. Beside a paste that is what both have taken lately.
+    pub(super) fn bytes_per_second(&self, now: Instant) -> Option<f32> {
+        if self.is_beside_other_data() {
+            return Some(self.went_lately(now).iter().sum::<usize>() as f32 / SHARE_OVER.as_secs_f32());
+        }
+        const MANY: usize = 1_000_000;
+        self.time_for(MANY, now).map(|time| MANY as f32 / time.as_secs_f32().max(0.001))
     }
 
     /// When something else was on the line for the last time.

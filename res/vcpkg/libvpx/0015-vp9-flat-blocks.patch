@@ -5,10 +5,39 @@ above. VP9 encodes the rest of these with a sine transform (intra_mode_to_tx_typ
 uniform difference, and a coarse quantizer turns it into waves: a grey area of 144 was shown with 133 to 148, and stayed like
 that. The estimate of the encoder uses a transform that has one coefficient for it, so it expected no difference at all.
 
+Before upstream's 02f35e7e57 (January 2019, "Small improvement on screen content tests") only the mean value was tried. This goes
+back to that, and does the same in key frames.
+
 diff --git a/vp9/encoder/vp9_pickmode.c b/vp9/encoder/vp9_pickmode.c
 --- a/vp9/encoder/vp9_pickmode.c
 +++ b/vp9/encoder/vp9_pickmode.c
-@@ -2588,10 +2588,10 @@ void vp9_pick_inter_mode(VP9_COMP *cpi,
+@@ -1182,7 +1182,7 @@ void vp9_pick_intra_mode(VP9_COMP *cpi,
+   MACROBLOCKD *const xd = &x->e_mbd;
+   MODE_INFO *const mi = xd->mi[0];
+   RD_COST this_rdc, best_rdc;
+-  PREDICTION_MODE this_mode;
++  PREDICTION_MODE this_mode, last_mode = H_PRED;
+   struct estimate_block_intra_args args = { cpi, x, DC_PRED, 1, 0 };
+   const TX_SIZE intra_tx_size =
+       VPXMIN(max_txsize_lookup[bsize],
+@@ -1209,9 +1209,15 @@ void vp9_pick_intra_mode(VP9_COMP *cpi,
+   mi->uv_mode = DC_PRED;
+   memset(x->skip_txfm, 0, sizeof(x->skip_txfm));
+ 
++  // Only DC mode for spatially flat blocks, as in vp9_pick_inter_mode().
++  if (cpi->sf.short_circuit_flat_blocks &&
++      vp9_get_sby_perpixel_variance(cpi, &x->plane[0].src, bsize) == 0) {
++    last_mode = DC_PRED;
++  }
++
+   // Change the limit of this loop to add other intra prediction
+   // mode tests.
+-  for (this_mode = DC_PRED; this_mode <= H_PRED; ++this_mode) {
++  for (this_mode = DC_PRED; this_mode <= last_mode; ++this_mode) {
+     this_rdc.dist = this_rdc.rate = 0;
+     args.mode = this_mode;
+     args.skippable = 1;
+@@ -2601,10 +2607,10 @@ void vp9_pick_inter_mode(VP9_COMP *cpi,
        THR_MODES mode_index = mode_idx[INTRA_FRAME][mode_offset(this_mode)];
        int mode_rd_thresh = rd_threshes[mode_index];
        // For spatially flat blocks, under short_circuit_flat_blocks flag:

@@ -22,6 +22,8 @@ pub(super) struct VideoDelivery {
     sent_bytes: u64,
     /// What the rate control was told of the viewer's decoders.
     decoder_rate: u32,
+    /// And of the line, in bytes a second.
+    line_speed: Option<f32>,
 }
 
 impl VideoDelivery {
@@ -34,12 +36,14 @@ impl VideoDelivery {
             source: None,
             sent_bytes: 0,
             decoder_rate: u32::MAX,
+            line_speed: None,
         }
     }
 
     /// The session goes on with another connection. What was under way never gets a receipt.
     pub(super) fn begin_anew(&mut self) {
         self.pacer.begin_anew();
+        self.line_speed = None;
         self.writing.clear();
         self.captures.clear();
     }
@@ -154,6 +158,13 @@ impl VideoDelivery {
     pub(super) fn new_decoder_rate(&mut self) -> Option<u32> {
         let rate = self.pacer.decoder_rate(Instant::now()).map_or(u32::MAX, |rate| rate.max(1.0) as u32);
         (std::mem::replace(&mut self.decoder_rate, rate) != rate).then_some(rate)
+    }
+
+    /// How many bytes the line carries in a second, if that is clearly another number than before.
+    pub(super) fn new_line_speed(&mut self) -> Option<f32> {
+        let speed = self.pacer.bytes_per_second(Instant::now())?;
+        let is_new = self.line_speed.map_or(true, |before| (speed - before).abs() > before / 8.0);
+        is_new.then(|| *self.line_speed.insert(speed))
     }
 
     /// Returns whether this was the answer to a question of the pacer, and not to a latency probe.

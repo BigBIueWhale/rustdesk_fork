@@ -88,6 +88,15 @@ pub enum EncoderCfg {
     VPX(VpxEncoderConfig),
 }
 
+/// How much of a resting picture becomes sharp at once.
+#[derive(Clone, Copy, Debug)]
+pub struct Part {
+    /// How sharp, as `EncoderApi::set_quality`.
+    pub quality: f32,
+    /// About so many.
+    pub bytes: usize,
+}
+
 pub trait EncoderApi {
     fn new(cfg: EncoderCfg, i444: bool) -> ResultType<Self>
     where
@@ -101,9 +110,8 @@ pub trait EncoderApi {
         false
     }
 
-    /// To be asked when the screen has not changed for a moment. If the last picture is coarser than the quality setting allows, the
-    /// next one to encode, which has to be the same, becomes sharper.
-    fn sharpen(&mut self) -> bool {
+    /// Whether the last picture was left out, or a part of what the viewers see is coarser than this quality allows.
+    fn is_unfinished(&self, _quality: f32) -> bool {
         false
     }
 

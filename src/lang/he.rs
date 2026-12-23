@@ -655,5 +655,13 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The connections in the tunnel have ended, because the remote computer was away for too long or has restarted. New ones work as soon as it answers.", "החיבורים במנהרה הסתיימו, כי המחשב המרוחק לא היה זמין זמן רב מדי או הופעל מחדש. חיבורים חדשים יעבדו ברגע שהוא יענה."),
         ("Each line runs as soon as it is pasted.", "כל שורה מופעלת מיד עם ההדבקה."),
         ("Lines: {}", "שורות: {}"),
+        ("This viewer", "הצופה הזה"),
+        ("Nothing stays on this computer: no addresses, no passwords, no settings. When you close the viewer, all of it is forgotten.", "שום דבר לא נשאר במחשב הזה: לא כתובות, לא סיסמאות ולא הגדרות. כשסוגרים את הצופה, הכול נשכח."),
+        ("Your computers and settings are in the folder \"RustDesk Viewer settings\" beside this file. Passwords are never kept there.", "המחשבים וההגדרות שלך נמצאים בתיקייה \"RustDesk Viewer settings\" ליד הקובץ הזה. סיסמאות לעולם אינן נשמרות שם."),
+        ("Another window of this viewer uses the settings beside this file. This one changes nothing there.", "חלון אחר של הצופה הזה משתמש בהגדרות שליד הקובץ. החלון הזה לא משנה שם דבר."),
+        ("The folder beside this file cannot be written. Your changes are lost when you close the viewer.", "אי אפשר לכתוב לתיקייה שליד הקובץ הזה. השינויים יאבדו כשתסגור את הצופה."),
+        ("Keep settings beside this file", "שמור הגדרות ליד הקובץ הזה"),
+        ("Delete the folder with your computers and settings?", "למחוק את התיקייה עם המחשבים וההגדרות שלך?"),
+        ("Do you not own this computer? It can record what you type and see. Set a different password for the remote computer afterwards.", "המחשב הזה לא שלך? הוא יכול להקליט את מה שאתה מקליד ורואה. לאחר מכן הגדר סיסמה אחרת למחשב המרוחק."),
     ].iter().cloned().collect();
 }

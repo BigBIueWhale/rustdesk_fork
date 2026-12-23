@@ -655,5 +655,13 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The connections in the tunnel have ended, because the remote computer was away for too long or has restarted. New ones work as soon as it answers.", "Le connessioni nel tunnel sono terminate, perché il computer remoto è rimasto assente troppo a lungo o si è riavviato. Le nuove funzioneranno appena risponde."),
         ("Each line runs as soon as it is pasted.", "Ogni riga viene eseguita non appena viene incollata."),
         ("Lines: {}", "Righe: {}"),
+        ("This viewer", "Questo visualizzatore"),
+        ("Nothing stays on this computer: no addresses, no passwords, no settings. When you close the viewer, all of it is forgotten.", "Su questo computer non resta nulla: né indirizzi, né password, né impostazioni. Quando chiudi il visualizzatore, tutto viene dimenticato."),
+        ("Your computers and settings are in the folder \"RustDesk Viewer settings\" beside this file. Passwords are never kept there.", "I tuoi computer e le impostazioni sono nella cartella \"RustDesk Viewer settings\" accanto a questo file. Le password non vi vengono mai salvate."),
+        ("Another window of this viewer uses the settings beside this file. This one changes nothing there.", "Un’altra finestra di questo visualizzatore usa le impostazioni accanto a questo file. Questa non vi cambia nulla."),
+        ("The folder beside this file cannot be written. Your changes are lost when you close the viewer.", "Impossibile scrivere nella cartella accanto a questo file. Le modifiche andranno perse alla chiusura del visualizzatore."),
+        ("Keep settings beside this file", "Conserva le impostazioni accanto a questo file"),
+        ("Delete the folder with your computers and settings?", "Eliminare la cartella con i tuoi computer e le impostazioni?"),
+        ("Do you not own this computer? It can record what you type and see. Set a different password for the remote computer afterwards.", "Questo computer non è tuo? Può registrare ciò che digiti e vedi. In seguito imposta una password diversa per il computer remoto."),
     ].iter().cloned().collect();
 }

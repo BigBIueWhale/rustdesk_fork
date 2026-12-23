@@ -2,6 +2,8 @@
 //! It can only control others. Everything that it knows lies in its memory (`keep_nothing` in `hbb_common`), and it has
 //! nothing to do with a RustDesk that is installed there.
 //!
+//! The user can ask it to keep the addresses and settings in a folder beside the file, on his own stick.
+//!
 //! Only its own small starter, `rustdesk-viewer.exe` in flutter/windows/runner, begins here. No argument of the installed
 //! program leads to this place.
 
@@ -20,6 +22,9 @@ pub(crate) fn begin(arguments: Vec<String>) -> ResultType<Vec<String>> {
     // For the windows, and for everything that has a name in this computer, so that nothing meets the installed program.
     *config::APP_NAME.write().unwrap() = NAME.to_owned();
     config::HARD_SETTINGS.write().unwrap().insert("conn-type".to_owned(), "outgoing".to_owned());
+    if let Some(file) = std::env::var_os("RUSTDESK_VIEWER_FILE") {
+        config::look_beside(std::path::Path::new(&file));
+    }
     Ok(arguments)
 }
 

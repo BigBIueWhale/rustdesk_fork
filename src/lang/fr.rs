@@ -655,5 +655,13 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The connections in the tunnel have ended, because the remote computer was away for too long or has restarted. New ones work as soon as it answers.", "Les connexions du tunnel sont terminées, car l’ordinateur distant a été absent trop longtemps ou a redémarré. De nouvelles fonctionneront dès qu’il répondra."),
         ("Each line runs as soon as it is pasted.", "Chaque ligne s’exécute dès qu’elle est collée."),
         ("Lines: {}", "Lignes : {}"),
+        ("This viewer", "Ce lecteur"),
+        ("Nothing stays on this computer: no addresses, no passwords, no settings. When you close the viewer, all of it is forgotten.", "Rien ne reste sur cet ordinateur : ni adresses, ni mots de passe, ni paramètres. Tout est oublié quand vous fermez le lecteur."),
+        ("Your computers and settings are in the folder \"RustDesk Viewer settings\" beside this file. Passwords are never kept there.", "Vos ordinateurs et paramètres sont dans le dossier \"RustDesk Viewer settings\" à côté de ce fichier. Les mots de passe n’y sont jamais conservés."),
+        ("Another window of this viewer uses the settings beside this file. This one changes nothing there.", "Une autre fenêtre de ce lecteur utilise les paramètres à côté de ce fichier. Celle-ci n’y change rien."),
+        ("The folder beside this file cannot be written. Your changes are lost when you close the viewer.", "Impossible d’écrire dans le dossier à côté de ce fichier. Vos modifications seront perdues quand vous fermerez le lecteur."),
+        ("Keep settings beside this file", "Conserver les paramètres à côté de ce fichier"),
+        ("Delete the folder with your computers and settings?", "Supprimer le dossier avec vos ordinateurs et paramètres ?"),
+        ("Do you not own this computer? It can record what you type and see. Set a different password for the remote computer afterwards.", "Cet ordinateur n’est pas à vous ? Il peut enregistrer ce que vous tapez et voyez. Définissez ensuite un autre mot de passe pour l’ordinateur distant."),
     ].iter().cloned().collect();
 }

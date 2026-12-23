@@ -24,7 +24,9 @@ use tokio::sync::watch;
 mod former_passwords;
 mod permanent_password;
 mod last_password;
+mod beside;
 mod memory;
+pub use beside::{keep_settings_beside, look_beside, settings_beside, SettingsBeside};
 pub use memory::{keep_nothing, keeps_nothing};
 
 #[cfg(target_os = "linux")]
@@ -4193,6 +4195,8 @@ fn store_config_bytes_without(
         if let Some(obsolete) = obsolete {
             files.remove(obsolete);
         }
+        drop(files);
+        beside::follow(path);
         return Ok(());
     }
     replace_config_file_without(path, data, fault, obsolete)
@@ -6211,6 +6215,8 @@ impl PeerConfig {
         let path = Self::path(id);
         if let Some(mut files) = memory::instead_of_files() {
             files.remove(&path);
+            drop(files);
+            beside::follow(&path);
             return Ok(());
         }
         #[cfg(target_os = "linux")]

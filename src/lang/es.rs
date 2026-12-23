@@ -655,5 +655,13 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The connections in the tunnel have ended, because the remote computer was away for too long or has restarted. New ones work as soon as it answers.", "Las conexiones del túnel han terminado porque el equipo remoto estuvo ausente demasiado tiempo o se ha reiniciado. Las nuevas funcionarán en cuanto responda."),
         ("Each line runs as soon as it is pasted.", "Cada línea se ejecuta en cuanto se pega."),
         ("Lines: {}", "Líneas: {}"),
+        ("This viewer", "Este visor"),
+        ("Nothing stays on this computer: no addresses, no passwords, no settings. When you close the viewer, all of it is forgotten.", "En este equipo no queda nada: ni direcciones, ni contraseñas, ni ajustes. Al cerrar el visor, se olvida todo."),
+        ("Your computers and settings are in the folder \"RustDesk Viewer settings\" beside this file. Passwords are never kept there.", "Sus equipos y ajustes están en la carpeta \"RustDesk Viewer settings\", junto a este archivo. Las contraseñas nunca se guardan ahí."),
+        ("Another window of this viewer uses the settings beside this file. This one changes nothing there.", "Otra ventana de este visor usa los ajustes junto a este archivo. Esta no cambia nada ahí."),
+        ("The folder beside this file cannot be written. Your changes are lost when you close the viewer.", "No se puede escribir en la carpeta junto a este archivo. Los cambios se pierden al cerrar el visor."),
+        ("Keep settings beside this file", "Guardar los ajustes junto a este archivo"),
+        ("Delete the folder with your computers and settings?", "¿Eliminar la carpeta con sus equipos y ajustes?"),
+        ("Do you not own this computer? It can record what you type and see. Set a different password for the remote computer afterwards.", "¿Este equipo no es suyo? Puede registrar lo que escribe y ve. Después, establezca otra contraseña en el equipo remoto."),
     ].iter().cloned().collect();
 }

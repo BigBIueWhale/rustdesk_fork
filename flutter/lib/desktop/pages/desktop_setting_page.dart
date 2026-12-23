@@ -19,6 +19,7 @@ import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/desktop/widgets/share_rdp_switch.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
+import 'package:flutter_hbb/desktop/widgets/viewer_file_card.dart';
 import 'package:flutter_hbb/mobile/widgets/dialog.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
@@ -333,6 +334,10 @@ class _GeneralState extends State<_General> with AutomaticKeepAliveClientMixin {
         // The former Offstage-when-running hide was the one card still using the "hidden != removed"
         // anti-pattern R-G1 forbids; it is deleted (not greyed, not hidden). The stop-service /
         // hide-stop-service config keys are retained (read on mobile + elsewhere) — only this desktop UI goes.
+        if (viewerFileState().isNotEmpty)
+          _Card(title: 'This viewer', children: [
+            const ViewerFileSettings().marginOnly(left: _kContentHMargin)
+          ]),
         theme(),
         _Card(title: 'Language', children: [language()]),
         // R-R2b / R-G1 (§19): the "Hardware Codec" card is removed — hardware codec paths are

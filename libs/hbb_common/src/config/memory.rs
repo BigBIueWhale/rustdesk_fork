@@ -87,8 +87,19 @@ impl Files {
     }
 
     pub(super) fn write(&mut self, path: &Path, bytes: &[u8]) {
-        let file = File { bytes: bytes.to_vec(), changed: SystemTime::now() };
-        self.0.insert(path.to_owned(), file);
+        self.write_at(path, bytes, SystemTime::now());
+    }
+
+    pub(super) fn write_at(&mut self, path: &Path, bytes: &[u8], changed: SystemTime) {
+        self.0.insert(path.to_owned(), File { bytes: bytes.to_vec(), changed });
+    }
+
+    pub(super) fn bytes(&self, path: &Path) -> Option<Vec<u8>> {
+        Some(self.0.get(path)?.bytes.clone())
+    }
+
+    pub(super) fn all(&self) -> Vec<PathBuf> {
+        self.0.keys().cloned().collect()
     }
 
     pub(super) fn remove(&mut self, path: &Path) {

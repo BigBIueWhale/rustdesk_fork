@@ -658,5 +658,13 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The connections in the tunnel have ended, because the remote computer was away for too long or has restarted. New ones work as soon as it answers.", ""),
         ("Each line runs as soon as it is pasted.", ""),
         ("Lines: {}", ""),
+        ("This viewer", ""),
+        ("Nothing stays on this computer: no addresses, no passwords, no settings. When you close the viewer, all of it is forgotten.", ""),
+        ("Your computers and settings are in the folder \"RustDesk Viewer settings\" beside this file. Passwords are never kept there.", ""),
+        ("Another window of this viewer uses the settings beside this file. This one changes nothing there.", ""),
+        ("The folder beside this file cannot be written. Your changes are lost when you close the viewer.", ""),
+        ("Keep settings beside this file", ""),
+        ("Delete the folder with your computers and settings?", ""),
+        ("Do you not own this computer? It can record what you type and see. Set a different password for the remote computer afterwards.", ""),
     ].iter().cloned().collect();
 }

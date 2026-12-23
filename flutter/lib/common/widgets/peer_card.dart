@@ -7,6 +7,7 @@ import 'package:flutter_hbb/common/widgets/wake_dialog.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
+import 'package:flutter_hbb/desktop/widgets/viewer_file_card.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
@@ -799,7 +800,8 @@ class RecentPeerCard extends BasePeerCard {
     if (isWindows && peer.platform == kPeerPlatformWindows) {
       menuItems.add(_rdpAction(context, peer.id));
     }
-    if (isWindows) {
+    // The program of the viewer in a single file is gone when it ends.
+    if (isWindows && viewerFileState().isEmpty) {
       menuItems.add(_createShortCutAction(peer.id));
     }
     menuItems.add(MenuEntryDivider());
@@ -851,7 +853,8 @@ class FavoritePeerCard extends BasePeerCard {
     if (isWindows && peer.platform == kPeerPlatformWindows) {
       menuItems.add(_rdpAction(context, peer.id));
     }
-    if (isWindows) {
+    // The program of the viewer in a single file is gone when it ends.
+    if (isWindows && viewerFileState().isEmpty) {
       menuItems.add(_createShortCutAction(peer.id));
     }
     menuItems.add(MenuEntryDivider());

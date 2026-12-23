@@ -18,6 +18,7 @@ import 'package:flutter_hbb/models/server_status_refresh_loop.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
+import 'package:flutter_hbb/desktop/widgets/viewer_file_card.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 import 'package:window_manager/window_manager.dart';
@@ -282,7 +283,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
             ),
           if (isOutgoingOnly)
             Text(
-              translate("outgoing_only_desk_tip"),
+              translate(viewerFileState().isEmpty
+                  ? "outgoing_only_desk_tip"
+                  : "Do you not own this computer? It can record what you type and see. Set a different password for the remote computer afterwards."),
               overflow: TextOverflow.clip,
               style: Theme.of(context).textTheme.bodySmall,
             ),

@@ -657,5 +657,13 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The connections in the tunnel have ended, because the remote computer was away for too long or has restarted. New ones work as soon as it answers.", "Die Verbindungen im Tunnel sind beendet, weil der entfernte Computer zu lange weg war oder neu gestartet hat. Neue funktionieren, sobald er antwortet."),
         ("Each line runs as soon as it is pasted.", "Jede Zeile wird ausgeführt, sobald sie eingefügt ist."),
         ("Lines: {}", "Zeilen: {}"),
+        ("This viewer", "Dieser Viewer"),
+        ("Nothing stays on this computer: no addresses, no passwords, no settings. When you close the viewer, all of it is forgotten.", "Auf diesem Computer bleibt nichts: keine Adressen, keine Passwörter, keine Einstellungen. Wenn Sie den Viewer schließen, ist alles vergessen."),
+        ("Your computers and settings are in the folder \"RustDesk Viewer settings\" beside this file. Passwords are never kept there.", "Ihre Computer und Einstellungen sind im Ordner \"RustDesk Viewer settings\" neben dieser Datei. Passwörter kommen nie dorthin."),
+        ("Another window of this viewer uses the settings beside this file. This one changes nothing there.", "Ein anderes Fenster dieses Viewers benutzt die Einstellungen neben dieser Datei. Dieses hier ändert dort nichts."),
+        ("The folder beside this file cannot be written. Your changes are lost when you close the viewer.", "In den Ordner neben dieser Datei kann nicht geschrieben werden. Ihre Änderungen gehen verloren, wenn Sie den Viewer schließen."),
+        ("Keep settings beside this file", "Einstellungen neben dieser Datei behalten"),
+        ("Delete the folder with your computers and settings?", "Den Ordner mit Ihren Computern und Einstellungen löschen?"),
+        ("Do you not own this computer? It can record what you type and see. Set a different password for the remote computer afterwards.", "Gehört Ihnen dieser Computer nicht? Er kann aufzeichnen, was Sie tippen und sehen. Setzen Sie danach ein anderes Passwort für den entfernten Computer."),
     ].iter().cloned().collect();
 }

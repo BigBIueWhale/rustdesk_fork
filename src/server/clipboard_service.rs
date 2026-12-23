@@ -42,6 +42,24 @@ pub(super) fn answer_with_clip(conn_id: i32, files: bool) {
     wake_answerer();
 }
 
+/// In a function of its own, because the head of a loop would hold the lock until the end of the loop.
+fn take_wanted() -> Vec<(i32, Wanted, Instant)> {
+    std::mem::take(&mut *WANTED.lock().unwrap())
+}
+
+/// `answer` gets a viewer, what it wants, and whether this is the last time. It returns whether the viewer has its
+/// answer. Meanwhile others can ask, or the same one again.
+fn answer_all(mut answer: impl FnMut(i32, Wanted, bool) -> bool) {
+    for (conn_id, wanted, since) in take_wanted() {
+        if !answer(conn_id, wanted, since.elapsed() >= MANAGER_STARTS) {
+            let mut waiting = WANTED.lock().unwrap();
+            if !waiting.iter().any(|(id, ..)| *id == conn_id) {
+                waiting.push((conn_id, wanted, since));
+            }
+        }
+    }
+}
+
 fn wake_answerer() {
     if let Some(answerer) = ANSWERER.lock().unwrap().as_ref() {
         answerer.wake();
@@ -82,7 +100,7 @@ fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
     let result = follow_clipboard(&sp);
     // Without a clipboard there is no clip, and a viewer that waits for it can send its own.
     if sp.name() == NAME {
-        for (conn_id, ..) in std::mem::take(&mut *WANTED.lock().unwrap()) {
+        for (conn_id, ..) in take_wanted() {
             sp.send_to(wire::news(clipboard_news::Kind::Nothing), conn_id);
         }
     }
@@ -119,11 +137,7 @@ fn follow_clipboard(sp: &EmptyExtraFieldService) -> ResultType<()> {
     }
     while sp.ok() {
         if sp.name() == NAME {
-            for (conn_id, wanted, since) in std::mem::take(&mut *WANTED.lock().unwrap()) {
-                if !handler.answer(sp, conn_id, wanted, since.elapsed() >= MANAGER_STARTS) {
-                    WANTED.lock().unwrap().push((conn_id, wanted, since));
-                }
-            }
+            answer_all(|conn_id, wanted, is_last_time| handler.answer(sp, conn_id, wanted, is_last_time));
         }
         match rx_cb_result.recv_timeout(Duration::from_millis(INTERVAL)) {
             Some(CallbackResult::Next) => {
@@ -378,6 +392,30 @@ mod tests {
         assert!(sent(0).is_none());
         assert!(matches!(sent(1), Some(ControlEgressItem::Message(answer)) if wire::is_nothing(&answer)));
         assert!(sent(1).is_none());
+        assert!(WANTED.lock().unwrap().is_empty());
+    }
+
+    /// On Windows the connection manager may still be starting, and then the question has to wait. Reading a clip can
+    /// take seconds, and no other session may stand still for that.
+    #[test]
+    fn a_question_waits_for_the_manager_and_holds_up_no_other() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            answer_with_clip(51, false);
+            let mut asked = Vec::new();
+            answer_all(|id, _, is_last_time| {
+                assert!(!is_last_time);
+                // Another session asks, and so does the same one once more.
+                for id in [52, 51] { answer_with_clip(id, false); }
+                asked.push(id);
+                false
+            });
+            for is_answered in [false, true, true] {
+                answer_all(|id, _, _| { asked.push(id); is_answered });
+            }
+            sender.send(asked).unwrap();
+        });
+        assert_eq!(receiver.recv_timeout(Duration::from_secs(5)).unwrap(), [51, 52, 51, 52, 51]);
         assert!(WANTED.lock().unwrap().is_empty());
     }
 

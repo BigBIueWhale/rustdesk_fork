@@ -2,36 +2,30 @@
 //! does not serve gives its place back to the former one, which `res/way-back` has kept.
 
 use super::{connections::Channel, service_child::ServiceChild, stop_server};
-use crate::ipc::SensitivePassword;
+use crate::{
+    ipc::SensitivePassword,
+    trial::{self, connect_to_itself, holds_password, prove, ANSWER_LIMIT, SETTINGS_WITH_PASSWORD},
+};
 use hbb_common::{
-    anyhow::anyhow,
     bail,
     config::{Config, PermanentPasswordPrsRead},
-    cpace, log,
+    log,
     sodiumoxide::base64,
-    tcp::FramedStream,
-    timeout, tokio, ResultType,
+    ResultType,
 };
 use std::{
-    io,
-    net::{Ipv4Addr, TcpListener, TcpStream},
     path::Path,
     process::Command,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-const STATE: &str = "/var/lib/rustdesk-former";
-/// A slow computer is busy with everything else when the service starts.
-pub(super) const LIMIT: Duration = Duration::from_secs(5 * 60);
-/// After this time, a server child that nobody can log in to gives way to another one, which gets twice as
-/// long. The computer may be slow.
-const FIRST_PATIENCE: Duration = Duration::from_secs(60);
-const ANSWER_LIMIT: Duration = Duration::from_secs(10);
+pub(super) use crate::trial::LIMIT;
 
+const STATE: &str = "/var/lib/rustdesk-former";
 pub(super) fn is_due() -> bool {
     Path::new("/usr/share/rustdesk-former").exists() && Path::new(STATE).exists()
 }
@@ -54,78 +48,30 @@ pub(super) fn has_lost_password() -> bool {
     };
     !Config::has_permanent_password()
         && !Config::has_former_passwords()
-        && ["RustDesk.toml", "RustDesk_password.toml"].into_iter().any(is_there)
+        && SETTINGS_WITH_PASSWORD.into_iter().any(is_there)
 }
 
-/// Not with the code for the settings: that may be what is wrong with this version.
-fn holds_password(settings: &str) -> bool {
-    settings.lines().any(|line| line.strip_prefix("password_prs = ").is_some_and(|value| value.len() > 2))
-}
-
-/// Whether somebody could log in, within `limit`, or why not. `is_ready` says so of the service itself.
-/// `start` starts a server child with this password. It belongs to root and gets no connection from outside,
-/// so neither a program of the desktop nor a stranger can fail this for it.
+/// See `crate::trial`.
 pub(super) fn serves(
     limit: Duration,
     running: &AtomicBool,
-    mut is_ready: impl FnMut() -> ResultType<()>,
+    is_ready: impl FnMut() -> ResultType<()>,
     start: impl Fn(&SensitivePassword) -> ResultType<Arc<ServiceChild>>,
     lets_in: impl Fn(&Channel, &SensitivePassword) -> ResultType<()>,
 ) -> ResultType<()> {
-    const PAUSE: Duration = Duration::from_secs(1);
-    let began = Instant::now();
-    let mut child: Option<Arc<ServiceChild>> = None;
-    let mut started = began;
-    let mut patience = FIRST_PATIENCE;
-    let mut its_password = password();
-    let mut serves = Err(anyhow!("nothing was tried"));
-    while serves.is_err() && running.load(Ordering::SeqCst) && began.elapsed() < limit {
-        let is_ready = is_ready();
-        if child.is_some() && started.elapsed() >= patience {
-            end(&mut child);
-            patience *= 2;
-        }
-        if child.is_none() {
-            its_password = password();
-        }
-        let current = match &child {
-            Some(current) => Arc::clone(current),
-            None => match start(&its_password) {
-                Ok(new) => {
-                    started = Instant::now();
-                    Arc::clone(child.insert(new))
-                }
-                Err(err) => {
-                    log::error!("The server child does not start: {err}");
-                    serves = Err(anyhow!("its server does not start: {err}"));
-                    std::thread::sleep(PAUSE);
-                    continue;
-                }
-            },
-        };
-        let is_let_in = lets_in(&current.connections, &its_password);
-        // One that has ended has answered everything.
-        std::thread::sleep(PAUSE);
-        serves = match current.try_wait() {
-            Ok(None) => is_ready.and(is_let_in),
-            Ok(Some(status)) => {
-                child = None;
-                Err(anyhow!("its server ends at once: {status}"))
-            }
-            Err(err) => Err(err.into()),
-        };
-        if let Err(err) = &serves {
-            log::error!("Nobody can log in to this version: {err}");
-        }
-    }
-    end(&mut child);
-    // Whoever stops the service has not waited for an answer.
-    if running.load(Ordering::SeqCst) { serves } else { Ok(()) }
+    let is_running = || running.load(Ordering::SeqCst);
+    trial::serves(limit, is_running, is_ready, password, start, |child, password| lets_in(&child.connections, password))
 }
 
-fn end(child: &mut Option<Arc<ServiceChild>>) {
-    if let Err(err) = stop_server(child) {
-        log::error!("The server child of the trial does not end: {err}");
+impl trial::Child for Arc<ServiceChild> {
+    fn has_ended(&self) -> ResultType<Option<String>> {
+        Ok(self.try_wait()?.map(|status| status.to_string()))
+    }
+
+    fn end(self) {
+        if let Err(err) = stop_server(&mut Some(self)) {
+            log::error!("The server child of the trial does not end: {err}");
+        }
     }
 }
 
@@ -147,31 +93,6 @@ pub(super) fn lets_owner_in(connections: &Channel, password: &SensitivePassword)
     prove(viewer, password.as_str())
 }
 
-/// Both ends of a connection.
-fn connect_to_itself() -> io::Result<(TcpStream, TcpStream)> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    let viewer = TcpStream::connect_timeout(&listener.local_addr()?, Duration::from_secs(2))?;
-    listener.set_nonblocking(true)?;
-    let (visitor, address) = listener.accept()?;
-    if address != viewer.local_addr()? {
-        return Err(io::Error::new(io::ErrorKind::Other, "another program was faster"));
-    }
-    Ok((viewer, visitor))
-}
-
-#[tokio::main(flavor = "current_thread")]
-async fn prove(viewer: TcpStream, password: &str) -> ResultType<()> {
-    let address = viewer.peer_addr()?;
-    viewer.set_nonblocking(true)?;
-    let mut viewer = FramedStream::from(tokio::net::TcpStream::from_std(viewer)?, address);
-    let proved = cpace::run_initiator(&mut viewer, password);
-    match timeout(ANSWER_LIMIT.as_millis() as u64, proved).await {
-        Ok(Ok(_)) => Ok(()),
-        Ok(Err(err)) => bail!("its server does not take the right password: {err:?}"),
-        Err(_) => bail!("its server does not answer"),
-    }
-}
-
 pub(super) fn go_back(why: &hbb_common::anyhow::Error) {
     call(&["back", &why.to_string()]);
 }
@@ -187,13 +108,6 @@ fn call(step: &[&str]) {
         Ok(status) if status.success() => {}
         result => log::error!("The step {step:?} after the update has failed: {result:?}"),
     }
-}
-
-/// The version whose update did not serve, if that is why this one runs.
-pub fn failed_update() -> Option<String> {
-    let program = std::env::current_exe().ok()?;
-    let version = std::fs::read_to_string(program.with_file_name("failed-update")).ok()?;
-    Some(version.trim().to_owned()).filter(|version| !version.is_empty())
 }
 
 #[cfg(test)]
@@ -229,33 +143,5 @@ mod tests {
         assert!(!tried("exec sleep 60", true, |_, _| bail!("refused")), "it refuses the password");
         assert!(!tried("exec sleep 60", false, |_, _| Ok(())), "the service opens no port");
         assert!(tried("exec sleep 60", true, |_, _| Ok(())));
-    }
-
-    #[test]
-    fn only_the_right_password_counts() {
-        const RIGHT: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
-        for (password, is_right) in [(RIGHT, true), ("AAAAAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", false)] {
-            let (viewer, visitor) = connect_to_itself().unwrap();
-            let host = std::thread::spawn(move || {
-                let runtime = tokio::runtime::Runtime::new().unwrap();
-                runtime.block_on(async {
-                    visitor.set_nonblocking(true).unwrap();
-                    let mut visitor = tokio::net::TcpStream::from_std(visitor).unwrap();
-                    cpace::run_responder(&mut visitor, RIGHT).await.is_ok()
-                })
-            });
-            assert_eq!(prove(viewer, password).is_ok(), is_right);
-            assert_eq!(host.join().unwrap(), is_right);
-        }
-        let (viewer, visitor) = connect_to_itself().unwrap();
-        drop(visitor);
-        assert!(prove(viewer, RIGHT).is_err(), "nobody is there");
-    }
-
-    #[test]
-    fn a_password_in_the_former_settings_is_seen() {
-        assert!(holds_password("enc_id = '00x'\npassword_prs = '01QUJD'\n"));
-        assert!(!holds_password("enc_id = '00x'\npassword_prs = ''\nsalt = 'abc'\n"));
-        assert!(!holds_password(""));
     }
 }

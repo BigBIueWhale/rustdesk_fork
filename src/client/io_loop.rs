@@ -6999,6 +6999,9 @@ mod tests {
         let mut pi = PeerInfo::new();
         assert_eq!(lc.missing_administrator_rights(&pi), None, "nobody has asked for them");
         lc.config.options.insert("terminal-as-administrator".to_owned(), "Y".to_owned());
+        pi.platform = "Linux".to_owned();
+        assert_eq!(lc.missing_administrator_rights(&pi), None, "Linux has no such rights");
+        pi.platform = "Windows".to_owned();
         let too_old = lc.missing_administrator_rights(&pi).unwrap();
         assert!(too_old.contains("too old"), "{too_old}");
         pi.features.mut_or_insert_default().no_administrator = "The user has none.".to_owned();

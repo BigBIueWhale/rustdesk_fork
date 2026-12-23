@@ -190,6 +190,18 @@ directions.
   service before, so none can cause a way back, except by taking all memory or processor time for five minutes. The start page, a message in the
   viewer and the log say what happened. (used on Debian 12 with ten kinds of faulty versions, from `hardened.1`, `.5` and `.7`, with the power cut
   at many points of the update and of the way back, a full disk, 3 % of one processor, and two updates in a row; from `.5` and `.7` also on Ubuntu 24.04, from `.7` on 26.04)
+- An update on Windows that does not serve gives its place back as well. The new version logs in to a server process of its own with the stored
+  password before the service starts. Nobody else reaches that server: it opens no pipe, and gets its connections only from the program that
+  tries it. Then Windows Installer looks for 15 seconds, while the computer can be reached already, whether the service stays. If either fails,
+  the version before comes back with its settings, and the start page and the first viewer say so. Before anything is changed, the version
+  before leaves a task with Windows, for the system and the administrators only, which undoes an interrupted update at the next start: for about a
+  second, some new files are full of zeros on the disk, and then nothing of RustDesk starts at all. (used on Windows 11, from one build of this
+  version to the next, with the MSI: a program that crashes at once, a lost password, a service that crashes at every start or after ten seconds, a
+  server that ends at every start, a program that takes the port or holds the files, settings in use; with the power cut from the beginning to two
+  seconds after the end, also with a bad version installed by setup. Hibernation is only tested, and Windows 10 was not tried)
+- On Windows, a program that has files of RustDesk open and that Windows cannot end delays an update for five minutes at most. After that, the
+  update is refused and names the program. Windows stops the service before that, so it is started again for the time of the waiting. (used: a
+  file held for 70 seconds and one held for longer than the five minutes, each time with five seconds in which nobody could connect)
 - The old version ends everything in its RustDesk terminal when it is updated. If `apt` runs there, the new package starts the
   same command once more outside of it before anything has changed. `dpkg -i` cannot do that, nor can `apt` without `apt-utils`:
   then nobody can connect until a restart. The viewer says so in every terminal that it opens on such a computer. (used on
@@ -424,8 +436,8 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   uncovered; what is typed and clicked under the cover arrives. Tested: a camera that gives no picture, and one whose picture never
   changes. Compiled only: Windows)
 - A phone says why it shows no picture: its screen is off, and a click turns it on, or nobody has allowed the screen capture and Input
-  Control is off. In the dark it takes no pictures, and waits without beginning the capture anew. (used on Android 16 from Linux: told
-  within six seconds; 0.4 % of a processor core instead of 5.7 %)
+  Control is off. In the dark it takes no pictures, and waits without beginning the capture anew. (used from Linux with Android 16, where
+  that takes 0.4 % of a processor core instead of 5.7 %, and the dark screen also with 11 and 14)
 - The viewer asks for a missing picture again after 5, 10, 20, 40 and then every 60 seconds, but not if the fault is its own: no
   memory, no codec, a decoder that hangs. The host answers the question of a decoder with a key frame, and begins its capture anew
   only if that does not work, because others may watch it too. "Refresh" in the menu still begins it anew, and so does the third
@@ -468,7 +480,10 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
 
 - **First: a phone that stays with an old picture.** An owner's report, and one failed run of an old build, are not
   explained. The corrected path fits the report but is not proved to be its cause. A run on a phone with a second viewer
-  that joins during changing content would decide it. The same is open for a Windows viewer that was said to fall ten
+  that joins during changing content would decide it. One way into that state was seen in the emulator with Android 16 and is closed: its
+  graphics driver kept a file open for each picture, so after 17 minutes of video the app had none left and the picture stood still for
+  good. From Android 14 on the app gives no driver such a file any more. (used on 16; 14 never had it) Whether the driver of the owner's phone
+  made that mistake is not known. The same is open for a Windows viewer that was said to fall ten
   seconds behind after losing the focus.
 - **Next: a slow second viewer slows down the first.** All viewers get the same pictures, so the slowest decides the rate for
   all (`pacing_users` in `src/server/video_qos.rs`): with a decoder that manages 12 pictures a second, both get 10, and with one that
@@ -568,8 +583,9 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
   read, and another question for the list in the middle of a file changes nothing. (used, from Linux to a viewer on Windows 11)
 - If a file breaks off in the middle, nothing of it stays, and an older one that it was to replace is gone too, as with any copy. If
   nobody has asked for two minutes, the next paste of the same copy brings what is in the copied folders then. If somebody pastes a newer
-  copy while an older paste goes on, the older one ends with a message. After a crash of the Explorer, the list of that copy stays as it is
-  until something else is copied. (read; what the Explorer does with a broken file was seen with a small program)
+  copy while an older paste goes on, the older one ends with a message. Somebody at a controlled Windows computer sees these messages
+  there, and the viewer shows them too. (used) After a crash of the Explorer, the list of that copy stays as it is until something else is
+  copied. (read)
 - Only a viewer on Linux or macOS keeps the list that it got right after the copy. There each file of the mounted folder is a place in that
   list, so another one would change the folder under a program that reads it.
 - When a whole folder is pasted over one with the same name, the Explorer asks only once, for the folder, and then replaces the files in it
@@ -743,14 +759,13 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 **Works on Linux** (used; many parts tested with rendered windows): start page, sessions in tabs and windows, file manager, settings
 with errors that are shown and can be repeated, all languages, right to left as well, large texts.
 
-- A link, or another start from the command line while a session is open, is asked about in the main window. That one comes forward for it,
-  without taking the keyboard. (tested; before, it asked while it was hidden)
+- On Windows, a session window that is still closing gets an error when it calls the main window after the engine of that one has ended. (used:
+  36 closed terminals without a crash; before, about every fifth one crashed after its end)
+- A link, or another start from the command line while the program runs, is asked about in the main window, also on Windows. That one comes
+  forward for it, without taking the keyboard. (tested)
 
 **Open.**
 
-- On Windows, the viewer sometimes crashes when its last window is closed, after everything has ended: 6 of 14 times with a terminal that had
-  the keyboard, never with a file window. A message is sent to a window that is gone (`FlutterWindowsEngine::SendPlatformMessage`).
-  Nothing is lost, but Windows makes a report of it.
 - The start page says for a moment, or when it cannot ask the service, that no password is set. It should say that it does not know
   yet (`DirectListenerStatusWidget` in `flutter/lib/desktop/pages/connection_page.dart`).
 - With the stock Flutter engine on Linux:
@@ -1084,11 +1099,12 @@ app over a dangerous button, and twenty crashes of the entry in a row.
 - The field for the PIN is black in every picture on Android 16, and by reading from 13 on. The owner types the digits on his
   keyboard, and a small window of the phone shows how many there were. (used on 14 and 16 from Linux, also before the first
   unlocking and after a wrong PIN) Input Control presses the keys of the pad with its arrow keys, for which the pad of Android
-  has the same layout from 13 to 17. (read) That also works when the phone was locked in the middle of a text. (used on 16) Pads that a
-  maker has built differently, and patterns, need taps without seeing. A password with letters goes into the field of the lock screen,
-  which a swipe or a first digit opens, also before the first unlocking after a restart. (used on 16)
+  has the same layout from 13 to 17. (read) That also works when the phone was locked in the middle of a text, and when the pad was swiped
+  open before. (used on 14 and 16) Pads that a maker has built differently need taps without seeing, and so do patterns from 16 on; on 14
+  a pattern can be drawn with the mouse (used). A password with letters goes into the field of the lock screen, which a swipe or a first
+  digit opens (used on 14 and 16, there also before the first unlocking after a restart).
 - An app above the lock screen gets the text that is typed, and digits only as a part of it: Android does not tell Input Control when such an
-  app has left, and its field still answers then. So a number alone goes to the keys for the PIN. (used on 16)
+  app has left, and its field still answers then. So a number alone goes to the keys for the PIN. (used on 14 and 16)
 - Android's Advanced Protection on Android 17 switches Input Control off. (read)
 - Without the exemption from battery saving, the service comes back only after a restart or an update. Without Input Control,
   Android turns the app off when nobody has opened it for some months, unless a person allows otherwise. The page asks for both.

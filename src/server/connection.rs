@@ -3520,11 +3520,17 @@ enum SpecialKeyAction {
     LockScreen,
 }
 
+/// A held key repeats itself, at the latest after this pause. The system chooses it, and the longest one is a second.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const SPECIAL_KEY_REPEATS_WITHIN: Duration = Duration::from_millis(1100);
+
+/// When these two were pressed the last time. No viewer says that they are released: its menu has only a press for them. So a pause
+/// tells the next press from the repetition of a held key.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(Default)]
 struct SpecialKeyState {
-    ctrl_alt_del_down: bool,
-    lock_screen_down: bool,
+    ctrl_alt_del: Option<Instant>,
+    lock_screen: Option<Instant>,
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -3542,26 +3548,22 @@ impl SpecialKeyState {
         }
     }
 
-    fn observe(&mut self, event: &KeyEvent) -> Option<Option<SpecialKeyAction>> {
+    fn observe(&mut self, event: &KeyEvent, now: Instant) -> Option<Option<SpecialKeyAction>> {
         let action = Self::action(event)?;
-        let held = match action {
-            SpecialKeyAction::CtrlAltDel => &mut self.ctrl_alt_del_down,
-            SpecialKeyAction::LockScreen => &mut self.lock_screen_down,
+        let last = match action {
+            SpecialKeyAction::CtrlAltDel => &mut self.ctrl_alt_del,
+            SpecialKeyAction::LockScreen => &mut self.lock_screen,
         };
         if event.press {
             return Some(Some(action));
         }
-        if event.down {
-            if *held {
-                Some(None)
-            } else {
-                *held = true;
-                Some(Some(action))
-            }
-        } else {
-            *held = false;
-            Some(None)
+        if !event.down {
+            *last = None;
+            return Some(None);
         }
+        let repeats = last.map_or(false, |last| now.saturating_duration_since(last) < SPECIAL_KEY_REPEATS_WITHIN);
+        *last = Some(now);
+        Some((!repeats).then_some(action))
     }
 }
 
@@ -4717,32 +4719,29 @@ mod desktop_input_queue_tests {
     }
 
     #[test]
-    fn desktop_special_keys_are_consumed_and_trigger_only_on_edges() {
+    fn a_viewer_can_lock_and_send_ctrl_alt_del_again_and_again() {
         let mut state = SpecialKeyState::default();
-        assert_eq!(
-            state.observe(&special_key(ControlKey::CtrlAltDel, true, false)),
-            Some(Some(SpecialKeyAction::CtrlAltDel))
-        );
-        assert_eq!(
-            state.observe(&special_key(ControlKey::CtrlAltDel, true, false)),
-            Some(None)
-        );
-        assert_eq!(
-            state.observe(&special_key(ControlKey::CtrlAltDel, false, false)),
-            Some(None)
-        );
-        assert_eq!(
-            state.observe(&special_key(ControlKey::CtrlAltDel, true, false)),
-            Some(Some(SpecialKeyAction::CtrlAltDel))
-        );
-        assert_eq!(
-            state.observe(&special_key(ControlKey::LockScreen, false, true)),
-            Some(Some(SpecialKeyAction::LockScreen))
-        );
+        let start = Instant::now();
+        let mut at = |ms: u64, event: KeyEvent| state.observe(&event, start + Duration::from_millis(ms));
+        let del = |down| special_key(ControlKey::CtrlAltDel, down, false);
+        let lock = |down| special_key(ControlKey::LockScreen, down, false);
+        assert_eq!(at(0, del(true)), Some(Some(SpecialKeyAction::CtrlAltDel)));
+        assert_eq!(at(10, lock(true)), Some(Some(SpecialKeyAction::LockScreen)));
+        // It is held for a while.
+        for ms in [1000, 1030, 1060, 2000] {
+            assert_eq!(at(ms, del(true)), Some(None));
+        }
+        // From the menu, there is never a release in between.
+        assert_eq!(at(3200, del(true)), Some(Some(SpecialKeyAction::CtrlAltDel)));
+        assert_eq!(at(3200, lock(true)), Some(Some(SpecialKeyAction::LockScreen)));
+        // If there is one, nobody has to wait.
+        assert_eq!(at(3210, del(false)), Some(None));
+        assert_eq!(at(3220, del(true)), Some(Some(SpecialKeyAction::CtrlAltDel)));
+        assert_eq!(at(3230, special_key(ControlKey::LockScreen, false, true)), Some(Some(SpecialKeyAction::LockScreen)));
 
         let mut ordinary = KeyEvent::new();
         ordinary.set_control_key(ControlKey::Return);
-        assert_eq!(state.observe(&ordinary), None);
+        assert_eq!(at(3240, ordinary), None);
     }
 }
 
@@ -7800,7 +7799,7 @@ impl Connection {
                                 }
                             }
                             MessageInput::SpecialKey(event) => {
-                                if let Some(Some(action)) = special_keys.observe(&event) {
+                                if let Some(Some(action)) = special_keys.observe(&event, Instant::now()) {
                                     match action {
                                         SpecialKeyAction::CtrlAltDel => {
                                             #[cfg(target_os = "windows")]
@@ -8477,7 +8476,7 @@ impl Connection {
                 return None;
             }
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         self.explain_failed_update().await;
         if let Some(o) = self.options_in_login.take() {
             if let Err(err) = self.update_options(&o).await {
@@ -11491,11 +11490,15 @@ impl Connection {
     }
 
     /// Whoever has updated this computer from afar has to know. Once for each start of the server.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     async fn explain_failed_update(&mut self) {
+        #[cfg(target_os = "linux")]
+        const LOG: &str = "The log says more: sudo journalctl -u rustdesk";
+        #[cfg(windows)]
+        const LOG: &str = "The event log of Windows says more, under Application, source RustDesk";
         static IS_SAID: std::sync::Once = std::sync::Once::new();
         let mut failed = None;
-        IS_SAID.call_once(|| failed = crate::platform::linux::failed_update());
+        IS_SAID.call_once(|| failed = crate::trial::failed_update());
         let Some(failed) = failed else {
             return;
         };
@@ -11505,8 +11508,7 @@ impl Connection {
             title: "The update did not work".to_owned(),
             text: format!(
                 "RustDesk {failed} did not work on this computer, so the version before it is back. \
-                 Whatever it was to repair is open again. \
-                 The log says more: sudo journalctl -u rustdesk"
+                 Whatever it was to repair is open again. {LOG}"
             ),
             ..Default::default()
         });

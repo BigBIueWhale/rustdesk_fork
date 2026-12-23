@@ -33,6 +33,7 @@ import android.util.Log
 import android.view.Surface
 import android.view.WindowManager
 import androidx.annotation.Keep
+import androidx.annotation.RequiresApi
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -40,6 +41,7 @@ import kotlin.concurrent.thread
 import org.json.JSONException
 import org.json.JSONObject
 import java.nio.ByteBuffer
+import java.time.Duration
 import kotlin.math.max
 import kotlin.math.min
 
@@ -1210,12 +1212,7 @@ class MainService : Service() {
                             }
                             // If not call acquireLatestImage, listener will not be called again.
                             val image = callbackReader.acquireLatestImage() ?: return@synchronized
-                            image.use {
-                                val planes = image.planes
-                                val buffer = planes[0].buffer
-                                buffer.rewind()
-                                FFI.onVideoFrameUpdate(captureGeneration, buffer)
-                            }
+                            image.use { publish(captureGeneration, it) }
                         }
                     } catch (e: java.lang.Exception) {
                         Log.w(logTag, "Failed to consume the current ImageReader frame", e)
@@ -1224,6 +1221,27 @@ class MainService : Service() {
             }
         Log.d(logTag, "ImageReader.setOnImageAvailableListener done")
         return imageReader?.surface
+    }
+
+    private fun publish(generation: Long, image: Image) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && publishWithoutFence(generation, image)) {
+            return
+        }
+        val buffer = image.planes[0].buffer
+        buffer.rewind()
+        FFI.onVideoFrameUpdate(generation, buffer)
+    }
+
+    /**
+     * Each picture comes with a fence, a file that says when it is drawn. [Image.getPlanes] gives a copy of it to the graphics
+     * driver, which has to close it. The one of the emulator with Android 16 does not: after 17 minutes of video the app had no
+     * files left, the picture stood still for good, and the next window ended the app. So no driver gets one. Before Android 14
+     * the system closes it itself.
+     */
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun publishWithoutFence(generation: Long, image: Image): Boolean {
+        val isDrawn = image.fence.use { !it.isValid || it.await(Duration.ofSeconds(1)) }
+        return isDrawn && image.hardwareBuffer?.use { FFI.onHardwarePicture(generation, it) } == true
     }
 
     @Synchronized

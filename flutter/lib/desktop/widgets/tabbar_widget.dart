@@ -528,8 +528,13 @@ class _DesktopTabState extends State<DesktopTab>
         await controller.closeAll();
       }
       await windowController.hide();
-      await rustDeskWinManager
-          .call(WindowType.Main, kWindowEventHide, {"id": kWindowId!});
+      try {
+        await rustDeskWinManager
+            .call(WindowType.Main, kWindowEventHide, {"id": kWindowId!});
+      } catch (error) {
+        // This was the last window, and the main window has ended before it.
+        debugPrint('The main window does not hear of a closed one: ${error.runtimeType}');
+      }
     }
 
     macOSWindowClose(

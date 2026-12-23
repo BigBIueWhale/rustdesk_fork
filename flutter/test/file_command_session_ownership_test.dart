@@ -88,6 +88,7 @@ class _DialogHarness extends OverlayDialogManager {
       bool backDismiss = false,
       String? tag,
       bool useAnimation = true,
+      bool waitsForReader = false,
       bool forceGlobal = false}) {
     final result = Completer<T?>();
     dialog = builder(

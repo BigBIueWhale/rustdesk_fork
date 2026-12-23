@@ -855,13 +855,6 @@ class FfiModel with ChangeNotifier {
       }
     } else if (name == 'cancel_msgbox') {
       cancelMsgBox(evt, sessionId);
-    } else if (name == 'on_url_scheme_received') {
-      // currently comes from desktop URL IPC
-      onUrlSchemeReceived(evt);
-    } else if (name == 'on_desktop_instance_activate_requested') {
-      onDesktopInstanceActivateRequested();
-    } else if (name == 'on_desktop_instances_close_requested') {
-      onDesktopInstancesCloseRequested();
     } else if (name == 'on_voice_call_waiting') {
       // Waiting for the response from the peer.
       parent.target?.chatModel.onVoiceCallWaiting();
@@ -6231,7 +6224,7 @@ class FFI {
     if (!owner.isCurrent) return false;
     ffiModel.waitForFirstImage.value = false;
     if (!owner.isCurrent) return false;
-    dialogManager.dismissAll();
+    dialogManager.dismissPassing();
     for (final cb in imageModel.callbacksOnFirstImage) {
       if (!owner.isCurrent) return false;
       cb(id);

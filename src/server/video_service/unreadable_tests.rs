@@ -41,6 +41,22 @@ fn a_session_hears_why_its_displays_have_no_picture() {
     assert!(watched_displays(&server, VideoSource::Camera(0), mine).is_empty());
 }
 
+#[test]
+fn only_a_camera_without_a_picture_is_silent() {
+    use std::io::ErrorKind::{NotConnected, TimedOut};
+    let camera = VideoSource::Camera(1);
+    for (source, result, is_silent) in [
+        (camera, Err(TimedOut), true),
+        // A still image, or a closed shutter.
+        (camera, Err(WouldBlock), false),
+        (camera, Err(NotConnected), false),
+        (camera, Ok(()), false),
+        (VideoSource::Monitor, Err(TimedOut), false),
+    ] {
+        assert_eq!(is_silent_camera(source, &result.map_err(std::io::Error::from)), is_silent, "{source:?} {result:?}");
+    }
+}
+
 /// The service itself, with a display that does not exist. Every try fails, and at once.
 #[test]
 fn a_display_that_cannot_be_captured_is_told_by_its_service() {

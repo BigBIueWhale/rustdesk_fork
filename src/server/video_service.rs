@@ -1609,10 +1609,9 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
             Err(err) => Err(err),
         };
 
-        // Nothing has changed on a screen, but a camera that works has a picture each time.
-        let has_answered = res.is_ok() || vs.source.is_monitor();
+        let is_silent = is_silent_camera(vs.source, &res);
         match res {
-            Err(ref e) if e.kind() == WouldBlock => {
+            Err(ref e) if e.kind() == WouldBlock || is_silent => {
                 #[cfg(windows)]
                 if try_gdi > 0 && !c.is_gdi() {
                     if try_gdi > 3 {
@@ -1694,7 +1693,7 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
         }
 
         // Also if nothing has changed. A picture that cannot be encoded is none.
-        let works = has_answered && encode_fail_counter == 0;
+        let works = !is_silent && encode_fail_counter == 0;
         if works {
             capture_health::works(&_raii.name);
         }
@@ -1740,6 +1739,11 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
     }
 
     Ok(())
+}
+
+/// The camera gave no picture in time. The next one may come, so the capture goes on.
+fn is_silent_camera<T>(source: VideoSource, result: &std::io::Result<T>) -> bool {
+    !source.is_monitor() && matches!(result, Err(error) if error.kind() == std::io::ErrorKind::TimedOut)
 }
 
 /// Succeeds if the capturer now captures through GDI after `err`. Otherwise the error stands, and the

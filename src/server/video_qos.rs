@@ -58,6 +58,8 @@ const FULL_LINE: f32 = 0.8;
 pub(super) struct BesideOtherData {
     /// For how much of the last second a picture could have been made and had to wait.
     pub(super) held_back: f32,
+    /// How much of all that went in the last seconds was pictures.
+    pub(super) share: f32,
     /// How many pictures of a display can go in a second, if that is known.
     pub(super) rate: Option<f32>,
 }
@@ -803,9 +805,12 @@ impl VideoQoS {
         // pictures have to wait, because smaller ones wait less, and as ever if the network of another viewer is bad.
         let held_back = self.pacing_users().filter_map(|user| user.delay.beside_other_data).map(|beside| beside.held_back).reduce(f32::max);
         let alone = self.pacing_users().filter(|user| user.delay.beside_other_data.is_none()).map(|user| user.delay.avg_delay()).max();
+        // Three pictures at a time are the least. On a slow line, that can be more than half of it, unless they become smaller soon.
+        let take_too_much = self.pacing_users().filter_map(|user| user.delay.beside_other_data).any(|beside| beside.share > 0.5);
+        let worst = if take_too_much { 2 * DELAY_THRESHOLD_150MS } else { DELAY_THRESHOLD_150MS };
         let max_delay = match (alone, held_back) {
             (None, None) => return,
-            (delay, Some(share)) if share > 0.5 => delay.unwrap_or(0).max(DELAY_THRESHOLD_150MS),
+            (delay, Some(share)) if share > 0.5 || take_too_much => delay.unwrap_or(0).max(worst),
             (delay, _) => delay.unwrap_or(0),
         };
         if alone.map_or(false, |delay| delay >= DELAY_THRESHOLD_150MS) {
@@ -2038,7 +2043,7 @@ mod tests {
             "a changed bitrate floor cannot increase quality during continued congestion");
     }
 
-    fn beside(held_back: f32, rate: f32) -> BesideOtherData { BesideOtherData { held_back, rate: Some(rate) } }
+    fn beside(held_back: f32, rate: f32) -> BesideOtherData { BesideOtherData { held_back, share: 0.3, rate: Some(rate) } }
 
     /// The delays are from before the paste, or there are none, after a move. Before, the quality followed them all the time.
     #[test]
@@ -2160,6 +2165,21 @@ mod tests {
             qos.on_connection_open(8);
             assert_eq!(qos.ratio(), if others_answer { low } else { chosen });
         }
+    }
+
+    /// At 1 Mbit/s a film of usual quality takes three quarters of the line, and a paste beside it stood nearly still for a minute.
+    #[test]
+    fn pictures_that_take_more_than_half_of_the_line_become_smaller_soon() {
+        let mut qos = healthy_controller().with_a_display();
+        let chosen = qos.ratio();
+        for _ in 0..5 {
+            qos.user_delay_beside_other_data(7, BesideOtherData { share: 0.75, ..beside(0.4, 6.0) }, false);
+            qos.adjusted_quality(20);
+        }
+        assert!(qos.ratio() < chosen * 0.6, "after 15 seconds: {} of {chosen}", qos.ratio());
+        let small = qos.ratio();
+        qos.user_delay_beside_other_data(7, BesideOtherData { share: 0.45, ..beside(0.4, 6.0) }, false);
+        assert_eq!(qos.adjusted_quality(20), small);
     }
 
     /// How far the quality comes back in a paste in which nothing has to wait.

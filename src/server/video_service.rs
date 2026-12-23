@@ -76,6 +76,8 @@ pub const OPTION_REFRESH: &'static str = "refresh";
 pub const OPTION_KEY_FRAME: &'static str = "key-frame";
 /// A key frame for one viewer is a large frame for all of them.
 const KEY_FRAME_INTERVAL: Duration = Duration::from_secs(1);
+/// Between two steps of a wheel, or two letters, a picture does not rest.
+const REST: Duration = Duration::from_millis(300);
 
 const MAX_VIDEO_FRAME_ACK_CONTROLLERS: usize = 64;
 const MAX_SCREENSHOT_REQUEST_OWNERS: usize = 64;
@@ -1364,6 +1366,8 @@ fn run(
     let mut yuv = Vec::new();
     let mut mid_data = Vec::new();
     let mut frame_pending = false;
+    let mut changed_at = Instant::now();
+    let mut next_part = changed_at;
     let mut encode_fail_counter = 0;
     let mut first_frame = true;
     let capture_width = c.width;
@@ -1556,6 +1560,7 @@ fn run(
                         return Ok(());
                     };
                     frame_pending = !encoded;
+                    changed_at = Instant::now();
                     activity.on_frame();
                 }
                 #[cfg(windows)]
@@ -1580,7 +1585,11 @@ fn run(
                     }
                     try_gdi += 1;
                 }
-                if !yuv.is_empty() && frame_pending {
+                let part = (Instant::now() >= next_part.max(changed_at + REST))
+                    .then(|| VIDEO_QOS.lock().unwrap().part())
+                    .filter(|part| encoder.is_unfinished(part.quality));
+                if !yuv.is_empty() && (frame_pending || part.is_some()) {
+                    next_part = Instant::now() + 2 * video_qos::PART_TAKES;
                     // Capture equality does not imply delivery: an encoder may
                     // have dropped the last changed frame. Retry the retained
                     // latest pixels at the normal cadence until output exists.
@@ -1588,7 +1597,10 @@ fn run(
                         display_idx,
                         &sp,
                         &frame_controller,
-                        EncodeInput::YUV(&yuv),
+                        match part {
+                            Some(part) => EncodeInput::Resting(&yuv, part),
+                            None => EncodeInput::YUV(&yuv),
+                        },
                         ms,
                         &mut encoder,
                         recorder,
@@ -1602,7 +1614,10 @@ fn run(
                         return Ok(());
                     };
                     frame_pending = !encoded;
-                    activity.on_frame();
+                    // A part shows nothing new.
+                    if part.is_none() {
+                        activity.on_frame();
+                    }
                 }
             }
             Err(err) => {

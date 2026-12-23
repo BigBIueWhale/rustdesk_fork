@@ -6,16 +6,19 @@
 use hbb_common::anyhow::{anyhow, Context};
 use hbb_common::log;
 use hbb_common::message_proto::{Chroma, EncodedVideoFrame, EncodedVideoFrames, VideoFrame};
+use hbb_common::protobuf::Message as _;
 use hbb_common::ResultType;
 
-use crate::codec::{base_bitrate, codec_thread_num, EncoderApi};
+use crate::codec::{self, base_bitrate, codec_thread_num, EncoderApi};
 use crate::{EncodeInput, EncodeYuvFormat, GoogleImage, Pixfmt, STRIDE_ALIGN};
 
+use super::blocks::{self, Blocks};
 use super::picture_memory::Held;
 use super::vpx::{vp8e_enc_control_id::*, vpx_codec_err_t::*, *};
 use crate::{generate_call_macro, generate_call_ptr_macro, Error, Result};
 use hbb_common::bytes::Bytes;
 use std::os::raw::{c_int, c_uint, c_void};
+use std::time::{Duration, Instant};
 use std::{ptr, slice};
 
 generate_call_macro!(call_vpx, false);
@@ -43,7 +46,54 @@ pub struct VpxEncoder {
     i444: bool,
     yuvfmt: EncodeYuvFormat,
     needs_keyframe: bool,
+    effort: Effort,
+    /// The settings for a screen that changes. A picture that rests is encoded with others.
+    usual: vpx_codec_enc_cfg_t,
+    is_usual: bool,
+    /// Since when the bitrate allows no picture, by their time stamps.
+    left_out_since: Option<i64>,
+    blocks: Blocks,
 }
+
+/// How hard VP9 searches for what has only moved. With less effort a scrolled page takes about a third of the time, and a film costs
+/// more bytes and is a little less sharp. So a computer that is too slow for the usual effort still shows a page move.
+#[derive(Default)]
+struct Effort {
+    is_low: bool,
+    /// How many pictures in a row were a reason to change that.
+    reasons: u32,
+}
+
+impl Effort {
+    /// Below 9, an area of one color becomes uneven without our patch 0015-vp9-flat-blocks.patch, and the libvpx of a distribution
+    /// does not have that.
+    const USUAL: c_int = if cfg!(feature = "linux-pkg-config") { Self::LOW } else { 7 };
+    const LOW: c_int = 9;
+    /// At 30 pictures a second each one has 33 ms, and its capture and conversion need some of that.
+    const TOO_LONG: Duration = Duration::from_millis(22);
+    /// With the usual effort it takes up to three times as long.
+    const SHORT: Duration = Duration::from_millis(7);
+    /// A turned page alone is no reason, it is over at once.
+    const SOON: u32 = 3;
+    const LATER: u32 = 90;
+
+    /// The new speed for the encoder, if it has to change after a picture that took so long.
+    fn after(&mut self, took: Duration) -> Option<c_int> {
+        let (is_reason, enough) = match self.is_low {
+            false => (took > Self::TOO_LONG, Self::SOON),
+            true => (took < Self::SHORT, Self::LATER),
+        };
+        self.reasons = if is_reason { self.reasons + 1 } else { 0 };
+        if self.reasons < enough {
+            return None;
+        }
+        *self = Self { is_low: !self.is_low, reasons: 0 };
+        Some(if self.is_low { Self::LOW } else { Self::USUAL })
+    }
+}
+
+/// So long pictures may be left out.
+const LEFT_OUT_MS: i64 = 1_000;
 
 pub struct VpxDecoder {
     ctx: vpx_codec_ctx_t,
@@ -250,7 +300,16 @@ impl EncoderApi for VpxEncoder {
                     Higher numbers (7 or 8) will be lower quality but more manageable for lower latency
                     use cases and also for lower CPU power devices such as mobile.
                     */
-                    call_vpx!(vpx_codec_control_(&mut ctx, VP8E_SET_CPUUSED as _, 7,));
+                    call_vpx!(vpx_codec_control_(&mut ctx, VP8E_SET_CPUUSED as _, Effort::USUAL,));
+                    // Text that scrolls is searched for farther away. Without this, nearly each step of a wheel costs a whole
+                    // page, and most of them do not fit into the bitrate.
+                    call_vpx!(vpx_codec_control_(
+                        &mut ctx,
+                        VP9E_SET_TUNE_CONTENT as _,
+                        vp9e_tune_content::VP9E_CONTENT_SCREEN as c_int
+                    ));
+                    // Otherwise it takes the lowest quality for a picture that is new as a whole.
+                    call_vpx!(vpx_codec_control_(&mut ctx, VP9E_SET_DISABLE_OVERSHOOT_MAXQ_CBR as _, 1 as c_int,));
                     // set row level multi-threading
                     /*
                     as some people in comments and below have already commented,
@@ -297,6 +356,11 @@ impl EncoderApi for VpxEncoder {
                         buffer_len: layout.len,
                     },
                     needs_keyframe: false,
+                    effort: Effort::default(),
+                    usual: c,
+                    is_usual: true,
+                    left_out_since: None,
+                    blocks: Blocks::new(config.width as _, config.height as _),
                 })
             }
             _ => Err(anyhow!("encoder type mismatch")),
@@ -304,22 +368,41 @@ impl EncoderApi for VpxEncoder {
     }
 
     fn encode_to_message(&mut self, input: EncodeInput, ms: i64) -> ResultType<Option<VideoFrame>> {
-        let encoded = self
-            .encode(ms, input.yuv()?, STRIDE_ALIGN)
-            .with_context(|| "Failed to encode")?;
-        let frames = match Self::collect_frames(encoded) {
-            Ok(frames) => frames,
-            Err(error) => {
-                // Native references advanced without delivering their packet.
-                self.needs_keyframe = true;
-                return Err(error);
-            }
-        };
-        if frames.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(VpxEncoder::create_video_frame(self.id, frames)))
+        let picture = input.yuv()?;
+        if let EncodeInput::Resting(_, part) = input {
+            return self.finish(picture, ms, part);
         }
+        // After something very large, it would leave out every picture until that is paid for, which can take many seconds.
+        if self.left_out_since.map_or(false, |since| ms >= since + LEFT_OUT_MS) {
+            return self.encode_whole(picture, ms);
+        }
+        if !self.is_usual {
+            self.set_active(None)?;
+            let usual = self.usual;
+            self.configure(&usual)?;
+            self.is_usual = true;
+        }
+        let begun = Instant::now();
+        let frame = self.encode_frame(picture, ms)?;
+        if self.id == VpxVideoCodecId::VP9 && Effort::USUAL != Effort::LOW {
+            if let Some(speed) = self.effort.after(begun.elapsed()) {
+                log::info!("VP9 encodes with speed {speed} from now on");
+                call_vpx!(vpx_codec_control_(&mut self.ctx, VP8E_SET_CPUUSED as _, speed,));
+            }
+        }
+        if frame.is_none() {
+            self.left_out_since.get_or_insert(ms);
+        } else {
+            self.left_out_since = None;
+            let mut quantizer: c_int = 0;
+            call_vpx!(vpx_codec_control_(&mut self.ctx, VP8E_GET_LAST_QUANTIZER_64 as _, &mut quantizer,));
+            self.blocks.sent(picture, &self.yuvfmt, quantizer as _);
+        }
+        Ok(frame)
+    }
+
+    fn is_unfinished(&self, quality: f32) -> bool {
+        self.left_out_since.is_some() || self.blocks.is_coarse(Self::finest(quality))
     }
 
     fn force_key_frame(&mut self) -> bool {
@@ -332,7 +415,7 @@ impl EncoderApi for VpxEncoder {
     }
 
     fn set_quality(&mut self, ratio: f32) -> ResultType<()> {
-        let mut c = unsafe { *self.ctx.config.enc.to_owned() };
+        let mut c = self.usual;
         let (q_min, q_max) = Self::calc_q_values(ratio);
         c.rc_min_quantizer = q_min;
         c.rc_max_quantizer = q_max;
@@ -343,12 +426,14 @@ impl EncoderApi for VpxEncoder {
             #[cfg(target_os = "android")]
             self.android_scale,
         );
-        self.configure(&c)
+        self.configure(&c)?;
+        self.usual = c;
+        self.is_usual = true;
+        Ok(())
     }
 
     fn bitrate(&self) -> u32 {
-        let c = unsafe { *self.ctx.config.enc.to_owned() };
-        c.rc_target_bitrate
+        self.usual.rc_target_bitrate
     }
 
     fn support_changing_quality(&self) -> bool {
@@ -357,6 +442,91 @@ impl EncoderApi for VpxEncoder {
 }
 
 impl VpxEncoder {
+    /// The quantizer of a resting picture. Zero would be without any loss, and that can be larger than a viewer takes.
+    fn finest(quality: f32) -> u8 {
+        Self::calc_q_values(quality).0.max(4) as _
+    }
+
+    /// Encodes the last picture again: as a whole if it was left out, and otherwise the next part that is coarser than it could be.
+    /// `None` if there is none.
+    fn finish(&mut self, picture: &[u8], ms: i64, part: codec::Part) -> ResultType<Option<VideoFrame>> {
+        // A part of a picture that the viewers have not seen would be a mix of two.
+        if self.left_out_since.is_some() || self.needs_keyframe {
+            return self.encode_whole(picture, ms);
+        }
+        let finest = Self::finest(part.quality);
+        let Some(chosen) = self.blocks.next(finest, part.bytes) else {
+            return Ok(None);
+        };
+        self.encode_at_once(picture, ms, finest.into(), Some(&chosen)).map(|frame| {
+            self.blocks.learn(&chosen, frame.as_ref().map_or(0, |frame| frame.compute_size() as usize));
+            frame
+        })
+    }
+
+    /// As coarse as it can be, but now.
+    fn encode_whole(&mut self, picture: &[u8], ms: i64) -> ResultType<Option<VideoFrame>> {
+        let coarsest = self.usual.rc_max_quantizer;
+        let frame = self.encode_at_once(picture, ms, coarsest, None)?;
+        if frame.is_some() {
+            self.left_out_since = None;
+            self.blocks.sent(picture, &self.yuvfmt, coarsest as _);
+        }
+        Ok(frame)
+    }
+
+    /// The bitrate has no say in this.
+    fn encode_at_once(&mut self, picture: &[u8], ms: i64, quantizer: c_uint, part: Option<&blocks::Part>) -> ResultType<Option<VideoFrame>> {
+        let mut c = self.usual;
+        c.rc_min_quantizer = quantizer;
+        c.rc_max_quantizer = quantizer;
+        // With the usual bitrate, letters that are typed afterwards would be left out until this is paid for. A higher number than this
+        // does not fit into those of libvpx.
+        c.rc_dropframe_thresh = 0;
+        c.rc_target_bitrate = c.rc_target_bitrate.max(200_000);
+        self.is_usual = false;
+        self.set_active(part)?;
+        self.configure(&c)?;
+        self.encode_frame(picture, ms)
+    }
+
+    fn encode_frame(&mut self, picture: &[u8], ms: i64) -> ResultType<Option<VideoFrame>> {
+        let encoded = self
+            .encode(ms, picture, STRIDE_ALIGN)
+            .with_context(|| "Failed to encode")?;
+        let frames = match Self::collect_frames(encoded) {
+            Ok(frames) => frames,
+            Err(error) => {
+                // Native references advanced without delivering their packet.
+                self.needs_keyframe = true;
+                return Err(error);
+            }
+        };
+        if frames.iter().map(|frame| frame.data.len()).sum::<usize>() > codec::MAX_NATIVE_VIDEO_BATCH_BYTES {
+            log::warn!("A picture is too large for the viewers, and the next one replaces it");
+            self.needs_keyframe = true;
+            self.left_out_since.get_or_insert(ms);
+            return Ok(None);
+        }
+        Ok((!frames.is_empty()).then(|| VpxEncoder::create_video_frame(self.id, frames)))
+    }
+
+    /// Only this part is encoded, and the rest of the picture stays as it is.
+    fn set_active(&mut self, part: Option<&blocks::Part>) -> ResultType<()> {
+        let (mut map, rows, columns) = match part {
+            Some(part) => part.map(self.width, self.height),
+            None => (Vec::new(), self.height.div_ceil(16), self.width.div_ceil(16)),
+        };
+        let mut active = vpx_active_map_t {
+            active_map: if map.is_empty() { ptr::null_mut() } else { map.as_mut_ptr() },
+            rows: rows as _,
+            cols: columns as _,
+        };
+        // libvpx copies the map.
+        call_vpx!(vpx_codec_control_(&mut self.ctx, VP8E_SET_ACTIVEMAP as _, &mut active,));
+        Ok(())
+    }
+
     /// Changes a running encoder, but never its size: a VP9 encoder that grows writes outside of its memory
     /// (docs/NATIVE-CODEC-WATCH.md). Another size needs a new encoder.
     fn configure(&mut self, config: &vpx_codec_enc_cfg_t) -> ResultType<()> {
@@ -1090,6 +1260,25 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_computer_encodes_with_less_effort_until_it_has_time_again() {
+        let (long, usual, short) = (Effort::TOO_LONG * 2, Effort::TOO_LONG / 2, Effort::SHORT / 2);
+        let mut effort = Effort::default();
+        // A page that is turned now and then.
+        for picture in 0..100 {
+            assert_eq!(effort.after(if picture % 3 == 0 { long } else { short }), None);
+        }
+        effort = Effort::default();
+        assert_eq!([long; 3].map(|took| effort.after(took)), [None, None, Some(Effort::LOW)]);
+        // Neither what fits with less effort only, nor a short rest, is a reason to go back.
+        for picture in 0..1_000 {
+            assert_eq!(effort.after(if picture % 50 == 0 { usual } else { short }), None);
+        }
+        let back = (1..).find(|_| effort.after(short) == Some(Effort::USUAL));
+        assert!(back <= Some(Effort::LATER), "{:?}", back);
+        assert_eq!(effort.after(long), None);
+    }
+
+    #[test]
     fn a_running_encoder_refuses_another_size_and_goes_on() {
         for codec in [VpxVideoCodecId::VP8, VpxVideoCodecId::VP9] {
             let mut encoder = VpxEncoder::new(
@@ -1232,12 +1421,14 @@ mod tests {
                     println!("VIDEO_VPX_RATE_CONTROL_CASE=pass codec={codec:?} i444={i444} threshold={threshold} message_path={message_path} inputs=128 empty={} decoded={decoded} recovered={recovered} resume_drop_threshold=0 invalid_input=refused tail=0", empty.len());
                     outcomes.push(empty);
                 }
-                assert_eq!(outcomes[0], outcomes[1]);
+                // The program leaves out what the encoder leaves out, but never for longer than a second: that is 31 pictures.
+                assert!(outcomes[1].iter().all(|ordinal| outcomes[0].contains(ordinal)));
+                assert!(outcomes[1].windows(32).all(|run| run[31] - run[0] > 31), "{:?}", outcomes[1]);
                 combinations += 1;
             }
         }
         assert_eq!(combinations, 6);
-        println!("VIDEO_VPX_RATE_CONTROL_NATIVE=pass combinations=6 paths=12 drop_control=checked empty_ordinals=equal invalid_inputs=12 forced_resume_pixels=96 tail=0");
+        println!("VIDEO_VPX_RATE_CONTROL_NATIVE=pass combinations=6 paths=12 drop_control=checked empty_ordinals=within_a_second invalid_inputs=12 forced_resume_pixels=96 tail=0");
     }
 
     fn native_format_packet(format: vpx_img_fmt_t) -> Vec<u8> {

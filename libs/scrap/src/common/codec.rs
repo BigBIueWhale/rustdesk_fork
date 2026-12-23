@@ -88,6 +88,15 @@ pub enum EncoderCfg {
     VPX(VpxEncoderConfig),
 }
 
+/// How much of a resting picture becomes sharp at once.
+#[derive(Clone, Copy, Debug)]
+pub struct Part {
+    /// How sharp, as `EncoderApi::set_quality`.
+    pub quality: f32,
+    /// About so many.
+    pub bytes: usize,
+}
+
 pub trait EncoderApi {
     fn new(cfg: EncoderCfg, i444: bool) -> ResultType<Self>
     where
@@ -98,6 +107,11 @@ pub trait EncoderApi {
 
     /// The next packet does not depend on the ones before it. False if only a new encoder can do that.
     fn force_key_frame(&mut self) -> bool {
+        false
+    }
+
+    /// Whether the last picture was left out, or a part of what the viewers see is coarser than this quality allows.
+    fn is_unfinished(&self, _quality: f32) -> bool {
         false
     }
 

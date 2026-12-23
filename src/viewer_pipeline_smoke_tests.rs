@@ -128,6 +128,7 @@ pub(crate) struct ViewerPipelineUi {
     /// Whether its window has not taken the last picture yet.
     pub(crate) picture_waits: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) picture_notes: Arc<Mutex<std::collections::BTreeMap<usize, String>>>,
+    pub(crate) job_notes: Arc<Mutex<Vec<(i32, String)>>>,
 }
 
 impl ViewerPipelineUi {
@@ -435,6 +436,8 @@ impl InvokeUiSession for ViewerPipelineUi {
     fn job_progress(&self, _id: i32, _file_num: i32, _speed: f64, _finished_size: f64) {}
 
     fn adapt_size(&self) {}
+
+    fn job_note(&self, id: i32, note: &str) { self.job_notes.lock().unwrap().push((id, note.to_owned())); }
 
     fn picture_note(&self, display: usize, note: Option<&str>) {
         let mut notes = self.picture_notes.lock().unwrap();

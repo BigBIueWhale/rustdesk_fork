@@ -31,6 +31,11 @@ pub(super) fn is_refused_name(error: &io::Error) -> bool {
     error.kind() == ErrorKind::InvalidInput && (cfg!(unix) || error.raw_os_error().is_none())
 }
 
+/// Whether what the error is about is not there, or the drive with it.
+pub(super) fn is_away(error: &io::Error) -> bool {
+    error.kind() == ErrorKind::NotFound || error.raw_os_error().and_then(words_for_code) == Some(DRIVE)
+}
+
 fn words(error: &io::Error, task: Task) -> Option<&'static str> {
     // An error with a text of its own needs no other.
     if error.get_ref().is_some() { return None; }
@@ -58,6 +63,7 @@ const NOT_EMPTY: &str = "the folder is not empty";
 const IN_USE: &str = "another program is using it";
 pub(super) const DEVICE: &str = "it is a device, a pipe or a socket";
 const DRIVE: &str = "the drive was removed or is damaged";
+pub(super) const SOURCE_GONE: &str = "the folder with these files or its drive is gone";
 const NETWORK: &str = "the network drive does not answer";
 
 #[cfg(unix)]

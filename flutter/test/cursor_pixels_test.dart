@@ -1,4 +1,8 @@
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
 import 'package:flutter_hbb/models/model.dart';
+import 'package:flutter_hbb/utils/image.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img2;
 
@@ -23,6 +27,24 @@ void main() {
     expect(pixels.length, 80 * 60 * 4);
     expect(pixels.sublist(0, 4), [10, 20, 30, 40]);
     expect(pixels.sublist(pixels.length - 4), [10, 20, 30, 40]);
+  });
+
+  testWidgets('the edges of a pointer keep their brightness in the picture',
+      (tester) async {
+    // White, half and nearly transparent, and a colour that is not grey.
+    final plain = Uint8List.fromList(
+        [255, 255, 255, 255, 255, 255, 255, 128, 255, 255, 255, 16, 200, 100, 0, 128]);
+    final shown = await tester.runAsync(() async {
+      final image = await decodeImageFromPixels(
+          multipliedWithOpacity(plain), 4, 1, ui.PixelFormat.rgba8888);
+      final bytes =
+          await image!.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
+      image.dispose();
+      return bytes!.buffer.asUint8List();
+    });
+    for (var at = 0; at < plain.length; at++) {
+      expect(shown![at], closeTo(plain[at], 2), reason: 'byte $at');
+    }
   });
 
   testWidgets('the own pointers have four bytes for each pixel',

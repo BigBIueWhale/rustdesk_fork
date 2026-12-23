@@ -674,8 +674,7 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 - Network drives in a Windows host, as a letter and as `\\server\share`, both directions. (used with Samba: 13 ms for each small file
   next to the server, and 0.5 s if each answer of the server takes 20 ms)
 - If the drive with the files is pulled out while they are sent, the transfer ends with an error that says so. If some of the files were
-  removed meanwhile, the end says how many, also with an older computer on the other side. (used with a stick in Linux that sends to
-  Windows, and with one in an older Windows host; a present Windows host is only tested)
+  removed meanwhile, the end says how many, also with an older computer on the other side. (used with sticks in Linux and in Windows)
 - Two files whose names differ only in their case both arrive on a drive that does not tell them apart, such as many network
   drives: one of them gets a number, and the end of the transfer says so. (used with ext4 without case, not with a network drive)
 - Versions up to hardened.5 can be on the other side. They go file by file as before, and begin an interrupted file anew.

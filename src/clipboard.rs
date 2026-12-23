@@ -67,7 +67,7 @@ pub const CLIPBOARD_INTERVAL: u64 = 333;
 
 // This format is used to store the flag in the clipboard.
 const RUSTDESK_CLIPBOARD_OWNER_FORMAT: &'static str = "dyn.com.rustdesk.owner";
-/// When it was copied, see `age::mark`.
+/// When it was copied, see `age::mark`. The starter of the viewer in a single file reads it, too.
 #[cfg(not(target_os = "android"))]
 const COPIED_FORMAT: &str = "dyn.com.rustdesk.copied";
 
@@ -217,6 +217,13 @@ const SENSITIVE_MARK: (&str, &[u8]) = ("ExcludeClipboardContentFromMonitorProces
 const SENSITIVE_MARK: (&str, &[u8]) = ("org.nspasteboard.ConcealedType", b"1");
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "android")))]
 const SENSITIVE_MARK: (&str, &[u8]) = ("x-kde-passwordManagerHint", b"secret");
+
+/// What the viewer in a single file has put there. By this, the starter knows at the end what it has to remove
+/// (libs/portable/src/viewer_starter.rs).
+#[cfg(not(target_os = "android"))]
+fn viewer_file_mark() -> ClipboardData {
+    ClipboardData::Special(("RustDesk Viewer".to_owned(), vec![1]))
+}
 
 /// In the order in which they are read. One read keeps a limited amount, and the picture of a
 /// copied spreadsheet must not take the room of its cells.
@@ -1045,13 +1052,17 @@ fn set_native_clipboard_data_(
 pub(crate) fn native_clipboard_data_from_multi_clipboards(
     multi_clipboards: Vec<Clipboard>,
 ) -> Vec<ClipboardData> {
-    let sensitive = multi_clipboards.iter().any(|clipboard| clipboard.sensitive);
+    let keeps_nothing = hbb_common::config::keeps_nothing();
+    let sensitive = keeps_nothing || multi_clipboards.iter().any(|clipboard| clipboard.sensitive);
     let mut data = proto::from_multi_clipboards(multi_clipboards);
     if cfg!(any(target_os = "windows", target_os = "macos")) {
         add_pixels_of_png(&mut data);
     }
     if sensitive && !data.is_empty() {
         mark_as_sensitive(&mut data);
+    }
+    if keeps_nothing && !data.is_empty() {
+        data.push(viewer_file_mark());
     }
     data
 }
@@ -1075,7 +1086,8 @@ fn drop_empty_text(data: &mut Vec<ClipboardData>) {
     }
 }
 
-/// Copies a password of ours, and asks clipboard histories and the cloud not to keep it.
+/// Copies a password of ours, and asks clipboard histories and the cloud not to keep it. In the viewer in a single file,
+/// everything that is copied in its windows goes this way.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn copy_secret(text: String) -> ResultType<()> {
     age::brings(age::just_now());
@@ -1098,6 +1110,9 @@ fn secret_of_ours(text: String) -> Vec<ClipboardData> {
     let mut data = vec![ClipboardData::Text(text)];
     mark_as_sensitive(&mut data);
     data.push(ClipboardData::Special((COPIED_FORMAT.to_owned(), age::mark())));
+    if hbb_common::config::keeps_nothing() {
+        data.push(viewer_file_mark());
+    }
     data
 }
 

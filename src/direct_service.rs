@@ -1095,6 +1095,10 @@ pub(crate) fn bind_public_port(
 pub(crate) use public_port::bind as bind_public_port;
 
 pub(crate) fn open_public_port(port: u16) -> std::io::Result<std::net::TcpListener> {
+    // The viewer that comes as a single file. Nobody can control a computer with it.
+    if hbb_common::config::keeps_nothing() {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
     public_port::listen(bind_public_port(port, |_| Ok(()))?)
 }
 

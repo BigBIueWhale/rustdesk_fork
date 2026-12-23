@@ -101,6 +101,17 @@ pub trait EncoderApi {
         false
     }
 
+    /// Whether `EncodeInput::Resting` has something to do at this time: something that rests is coarser than this quality allows, or
+    /// the last picture was left out.
+    fn is_unfinished(&self, _part: &Part, _ms: i64) -> bool {
+        false
+    }
+
+    /// Whether the viewers do not have all that has changed, because there was no room for it beside a part.
+    fn is_behind(&self) -> bool {
+        false
+    }
+
     fn yuvfmt(&self) -> EncodeYuvFormat;
 
     fn set_quality(&mut self, ratio: f32) -> ResultType<()>;
@@ -623,7 +634,7 @@ pub fn allow_d3d_render() -> bool {
 }
 
 mod quality;
-pub use self::quality::{Quality, BR_BALANCED, BR_BEST, BR_SPEED};
+pub use self::quality::{Part, Quality, BR_BALANCED, BR_BEST, BR_SPEED};
 
 pub fn base_bitrate(width: u32, height: u32) -> u32 {
     const RESOLUTION_PRESETS: &[(u32, u32, u32)] = &[

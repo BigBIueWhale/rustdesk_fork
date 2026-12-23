@@ -1,0 +1,17 @@
+[package]
+name = "rustdesk-msi-guard"
+version = "1.4.7"
+edition = "2021"
+rust-version = "1.75"
+publish = false
+description = "Ends a step of the Windows package that does not end by itself"
+
+# It goes into the package as a file of its own, which Windows Installer runs before anything is installed. So it is its
+# own small workspace and links nothing of the application.
+[workspace]
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

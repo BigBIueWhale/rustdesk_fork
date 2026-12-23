@@ -81,6 +81,7 @@ async fn recording_status_case(fail_output: bool) {
     let (refresh_sender, refresh) = viewer_video_refresh_channel();
     *handler.video_refresh_sender.write().unwrap() = Some(refresh_sender);
     let mut remote = Remote::new(handler, receiver, sender, refresh);
+    remote.want_displays(&[0]);
 
     let result = AssertUnwindSafe(async {
         let (mut viewer, _peer) = keyed_pair().await;
@@ -318,6 +319,7 @@ async fn multi_writer_finalization_failure_preserves_pending_retry() {
     let (refresh_sender, refresh) = viewer_video_refresh_channel();
     *handler.video_refresh_sender.write().unwrap() = Some(refresh_sender);
     let mut remote = Remote::new(handler, receiver, sender, refresh);
+    remote.want_displays(&[0, 1]);
     let files = || -> BTreeMap<PathBuf, Vec<u8>> {
         std::fs::read_dir(fixture.root.join("recordings")).unwrap()
             .map(|entry| { let path = entry.unwrap().path();
@@ -353,7 +355,7 @@ async fn multi_writer_finalization_failure_preserves_pending_retry() {
         wait_recording(&mut remote, &mut viewer, |_| first.snapshot().writers == 2).await;
         assert_eq!(remote.recording_status, RecordingStatus::Stopping);
         assert!(Arc::ptr_eq(remote.recording.as_ref().unwrap(), &first));
-        let retained = files(); assert_eq!(retained.len(), 3);
+        let retained = files(); assert_eq!(retained.len(), 2, "the same display goes on in its file");
         let mut canary = std::fs::File::create(fixture.root.join("limit-canary")).unwrap();
         let limit = FileLimit::zero();
         assert_eq!(canary.write_all(b"refused").unwrap_err().raw_os_error(), Some(hbb_common::libc::EFBIG));
@@ -371,6 +373,8 @@ async fn multi_writer_finalization_failure_preserves_pending_retry() {
         assert_eq!(files(), retained, "failed finalization changed existing bytes");
 
         drop(pending);
+        // The last writer of the other display has ended its file.
+        let retained = files(); assert_eq!(retained.len(), 2);
         assert!(remote.update_record_state(&mut viewer).await);
         let retry = remote.recording.as_ref().unwrap().clone();
         assert!(!Arc::ptr_eq(&retry, &first));
@@ -393,7 +397,7 @@ async fn multi_writer_finalization_failure_preserves_pending_retry() {
         assert_eq!(remote.recording_status, RecordingStatus::Stopped);
         assert_eq!(retry.snapshot().writers, 0);
         assert!(ui.take_errors().is_empty());
-        let complete = files(); assert_eq!(complete.len(), 5);
+        let complete = files(); assert_eq!(complete.len(), 4);
         let Some(video_frame::Union::Vp8s(encoded)) = &frame.union else { panic!("native VP8 frame"); };
         let encoded = &encoded.frames[0].data;
         for (path, bytes) in &complete {

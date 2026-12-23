@@ -169,6 +169,15 @@ public class WindowManager: NSObject, NSWindowDelegate {
         mainWindow.miniaturize(nil)
     }
     
+    public func showUnasked() {
+        // This program does not become the active one, so the other keeps the keyboard.
+        if (mainWindow.isMiniaturized) {
+            mainWindow.deminiaturize(nil)
+        }
+        mainWindow.orderFrontRegardless()
+        NSApp.requestUserAttention(.informationalRequest)
+    }
+    
     public func showMinimized() {
         // Minimizing a window that is not on the screen puts it into the Dock.
         mainWindow.miniaturize(nil)

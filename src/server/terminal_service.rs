@@ -354,9 +354,9 @@ fn canonical_service_id(service_id: &str) -> bool {
 #[cfg(target_os = "windows")]
 pub(crate) fn windows_session_launch_authority(
     expected_session_id: u32,
-    raw_token: usize,
+    rights: crate::platform::SessionRights,
 ) -> Result<TerminalLaunchAuthority> {
-    let token = Arc::new(OwnedPrimaryToken::from_raw(raw_token)?);
+    let token = Arc::new(OwnedPrimaryToken::of_session(expected_session_id, rights)?);
     let identity = token.identity();
     if identity.session_id != expected_session_id {
         return Err(anyhow!("Windows terminal token session mismatch"));
@@ -509,13 +509,7 @@ fn validate_launch_authority_value(authority: &TerminalLaunchAuthority) -> Resul
                     ));
                 }
             };
-            let current_token = crate::platform::get_user_token(session_id, true);
-            if current_token.is_null() {
-                return Err(authority_error(
-                    "Windows terminal logon session is no longer active",
-                ));
-            }
-            let current = windows_session_launch_authority(session_id, current_token as usize)
+            let current = windows_session_launch_authority(session_id, token.rights())
                 .map_err(|err| {
                     log::warn!("Windows terminal logon validation failed: {}", err);
                     authority_error("Windows terminal logon validation failed")
@@ -852,6 +846,12 @@ pub fn list_services() -> Vec<ServiceMetadata> {
             })
         })
         .collect()
+}
+
+/// Also one that goes on without its viewer. Whose shell has ended is not in the list any more.
+#[cfg(target_os = "linux")]
+pub(crate) fn has_open_terminal() -> bool {
+    list_services().iter().any(|service| service.terminal_count > 0)
 }
 
 /// Clean up inactive services
@@ -4161,7 +4161,7 @@ mod tests {
         .unwrap();
         let old_epoch = reservation.authority_epoch;
         valid.store(false, std::sync::atomic::Ordering::SeqCst);
-        assert!(loses_authority(&reservation.service));
+        assert!(monitor_service_authority_once(&reservation.service));
         let state = reservation.service.lock().unwrap();
         assert!(state.launch_authority.is_none());
         assert!(state.sessions.is_empty());
@@ -4303,7 +4303,7 @@ mod tests {
         let lease = prepare(service_id.clone(), true, authority, None).unwrap();
         lease.validate_for_activation().unwrap();
         valid.store(false, std::sync::atomic::Ordering::SeqCst);
-        assert!(loses_authority(&lease.service));
+        assert!(monitor_service_authority_once(&lease.service));
         let error = lease.ensure_attached_authority().unwrap_err();
         assert!(is_fatal_authority_error(&error));
         drop(lease);
@@ -4438,11 +4438,6 @@ mod tests {
         .unwrap();
     }
 
-    /// On Windows, the watch over all terminals runs in this process as well, and can be faster.
-    fn loses_authority(service: &std::sync::Arc<std::sync::Mutex<super::PersistentTerminalService>>) -> bool {
-        monitor_service_authority_once(service) || service.lock().unwrap().launch_authority.is_none()
-    }
-
     #[test]
     fn authority_monitor_does_not_wait_for_held_session_mutex() {
         let service_id = generate_service_id();
@@ -4460,14 +4455,13 @@ mod tests {
         let monitored = reservation.service.clone();
         let (done_tx, done_rx) = std::sync::mpsc::sync_channel(0);
         let monitor = std::thread::spawn(move || {
-            done_tx
-                .send(loses_authority(&monitored))
-                .unwrap();
+            // On Windows, the cleanup of the whole process may have been faster.
+            monitor_service_authority_once(&monitored);
+            done_tx.send(()).unwrap();
         });
-        assert!(done_rx
-            .recv_timeout(std::time::Duration::from_millis(250))
-            .unwrap());
+        done_rx.recv_timeout(std::time::Duration::from_millis(250)).unwrap();
         monitor.join().unwrap();
+        assert!(reservation.service.lock().unwrap().launch_authority.is_none());
         drop(session_guard);
         release_service_attachment(
             &service_id,
@@ -5452,6 +5446,8 @@ mod tests {
             state.sessions.insert(92, surviving.clone());
             state.commit_attachment(true);
         }
+        #[cfg(target_os = "linux")]
+        assert!(super::has_open_terminal());
         let proxy = TerminalServiceProxy {
             service: reservation.service.clone(),
             attachment_generation: reservation.attachment_generation,

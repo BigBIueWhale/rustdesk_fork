@@ -1,13 +1,18 @@
 #include "my_application.h"
 
 #include "bump_mouse.h"
+#include "wayland_pointer_lock.h"
+#include "wayland_raise.h"
 
 #include <dlfcn.h>
 #include <flutter_linux/flutter_linux.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
-#if defined(GDK_WINDOWING_WAYLAND) && defined(HAS_KEYBOARD_SHORTCUTS_INHIBIT)
+#ifdef GDK_WINDOWING_WAYLAND
+#include <gdk/gdkwayland.h>
+#endif
+#if defined(GDK_WINDOWING_WAYLAND) && defined(HAS_WAYLAND_PROTOCOLS)
 #include "wayland_shortcuts_inhibit.h"
 #endif
 
@@ -126,7 +131,7 @@ static void side_buttons_init_for_window(GtkWindow* window, FlMethodChannel* cha
 }
 
 static void on_subwindow_created(FlPluginRegistry* registry) {
-#if defined(GDK_WINDOWING_WAYLAND) && defined(HAS_KEYBOARD_SHORTCUTS_INHIBIT)
+#if defined(GDK_WINDOWING_WAYLAND) && defined(HAS_WAYLAND_PROTOCOLS)
   wayland_shortcuts_inhibit_init_for_subwindow(registry);
 #endif
   // Set up side button forwarding for sub-windows.
@@ -138,6 +143,8 @@ static void on_subwindow_created(FlPluginRegistry* registry) {
     if (channel == NULL) return;
     side_buttons_init_for_window(GTK_WINDOW(toplevel), channel);
     g_object_unref(channel);  // window now owns a ref via g_object_set_data_full
+    wayland_pointer_lock_init(GTK_WINDOW(toplevel), fl_view_get_engine(view));
+    wayland_raise_init(GTK_WINDOW(toplevel));
   }
 }
 
@@ -174,6 +181,7 @@ static void my_application_activate(GApplication* application) {
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
   gtk_window_set_decorated(window, FALSE);
+  wayland_raise_init(window);
   // try setting icon for rustdesk, which uses the system cache
   GtkIconTheme* theme = gtk_icon_theme_get_default();
   gint icons[4] = {256, 128, 64, 32};
@@ -217,6 +225,10 @@ static void my_application_activate(GApplication* application) {
   if (gIsConnectionManager) {
     width = 300;
     height = 490;
+#ifdef GDK_WINDOWING_WAYLAND
+    // The desktop chooses the place now, and the window cannot move itself later: `cmSidePageStays` in chat_model.dart.
+    if (GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(GTK_WIDGET(window)))) width = 700;
+#endif
   }
   gtk_window_set_default_size(window, width, height);   // <-- comment this line
   // gtk_widget_show(GTK_WIDGET(window));

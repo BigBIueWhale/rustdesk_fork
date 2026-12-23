@@ -1255,6 +1255,8 @@ pub async fn start_server() {
         }
         #[cfg(windows)]
         hbb_common::platform::windows::start_cpu_performance_monitor();
+        #[cfg(windows)]
+        crate::platform::WallPaperRemover::recover();
     });
     // The password of a service belongs to the service, which looks after it.
     if !crate::common::is_service_owned_server_process() {
@@ -1274,6 +1276,10 @@ pub async fn start_server() {
         .spawn(crate::platform::linux::recover_resolutions)
     {
         log::error!("Nobody looks for a resolution that a viewer has left behind: {err}");
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(pause) = crate::platform::linux::crashes::pause_without_desktop() {
+        tokio::spawn(crate::platform::linux::crashes::end_when_idle(pause));
     }
     // Until the root service has released the credential, this process has none. An ended lease
     // also keeps the user's own stored credential from standing in for it (R-S11b).

@@ -149,7 +149,7 @@ async fn command(peer: &mut ipc::ConnectionTmpl<tokio::net::UnixStream>, fs: ipc
 }
 
 async fn reply(peer: &mut ipc::ConnectionTmpl<tokio::net::UnixStream>, id: i32) -> ipc::CmFileResponseKind {
-    let data = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap().unwrap().unwrap();
+    let data = tokio::time::timeout(Duration::from_secs(2), next_after_login(peer)).await.unwrap().unwrap().unwrap();
     let Data::CmFileResponse(envelope) = data else { panic!("expected typed CM reply: {data:?}"); };
     assert_eq!(envelope.conn_id, id);
     assert_eq!(envelope.cm_auth_token, "test-token");
@@ -216,7 +216,7 @@ fn stalled_retirement_retains_owner_and_keeps_other_connection_responsive() {
             if responsive {
                 tokio::time::timeout(Duration::from_secs(1), listing(&mut other_peer, id + 10, &temp.path)).await.unwrap();
                 if cancel {
-                    assert!(tokio::time::timeout(Duration::from_millis(50), peer.next()).await.is_err(),
+                    assert!(tokio::time::timeout(Duration::from_millis(50), next_after_login(&mut peer)).await.is_err(),
                         "cleanup result preceded native retirement");
                 } else if exit != Exit::Abort {
                     assert!(!task.is_finished(), "connection returned before native retirement");

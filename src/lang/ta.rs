@@ -480,7 +480,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "உள்வரும் அமர்வுகளில் வால்பேப்பர் நீக்கு"),
         ("Test", "சோதனை"),
         ("display_is_plugged_out_msg", "காட்சி அடாப்டர் துண்டிக்கப்பட்டது"),
-        ("No displays", "காட்சிகள் இல்லை"),
         ("Open in new window", "புதிய சாளரத்தில் திற"),
         ("Show displays as individual windows", "காட்சிகளை தனி சாளரங்களாக காட்டு"),
         ("Use all my displays for the remote session", "அனைத்து காட்சிகளையும் தொலை அமர்வுக்கு பயன்படுத்து"),

@@ -55,7 +55,7 @@ impl Channel {
         Ok(Self(mine))
     }
 
-    fn pass(&self, connection: &TcpStream) -> io::Result<()> {
+    pub(super) fn pass(&self, connection: &TcpStream) -> io::Result<()> {
         send(self.0.as_fd(), &[CONNECTION], Some(connection.as_fd()))
     }
 

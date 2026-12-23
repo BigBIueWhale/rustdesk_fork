@@ -953,7 +953,7 @@ static FfsFileSelectorApi* ffs_file_selector_api_new(
   return self;
 }
 
-static void ffs_file_selector_api_show_file_chooser_cb(
+static void show_file_chooser_now(
     FlBasicMessageChannel* channel, FlValue* message_,
     FlBasicMessageChannelResponseHandle* response_handle, gpointer user_data) {
   FfsFileSelectorApi* self = FFS_FILE_SELECTOR_API(user_data);
@@ -984,6 +984,30 @@ static void ffs_file_selector_api_show_file_chooser_cb(
     g_warning("Failed to send response to %s.%s: %s", "FileSelectorApi",
               "showFileChooser", error->message);
   }
+}
+
+static gboolean show_file_chooser_in_main_loop(gpointer data) {
+  GObject* call = G_OBJECT(data);
+  show_file_chooser_now(
+      FL_BASIC_MESSAGE_CHANNEL(g_object_get_data(call, "channel")),
+      static_cast<FlValue*>(g_object_get_data(call, "message")),
+      FL_BASIC_MESSAGE_CHANNEL_RESPONSE_HANDLE(call),
+      g_object_get_data(call, "api"));
+  return G_SOURCE_REMOVE;
+}
+
+// Flutter can call this in the middle of drawing, as ../../window_manager/UPSTREAM.md says, and the dialog has a main loop
+// of its own. So it waits for its turn like every other call that touches a window.
+static void ffs_file_selector_api_show_file_chooser_cb(
+    FlBasicMessageChannel* channel, FlValue* message_,
+    FlBasicMessageChannelResponseHandle* response_handle, gpointer user_data) {
+  GObject* call = G_OBJECT(response_handle);
+  g_object_set_data_full(call, "channel", g_object_ref(channel), g_object_unref);
+  g_object_set_data_full(call, "message", fl_value_ref(message_),
+                         reinterpret_cast<GDestroyNotify>(fl_value_unref));
+  g_object_set_data_full(call, "api", g_object_ref(user_data), g_object_unref);
+  g_idle_add_full(G_PRIORITY_DEFAULT, show_file_chooser_in_main_loop,
+                  g_object_ref(call), g_object_unref);
 }
 
 void ffs_file_selector_api_set_method_handlers(

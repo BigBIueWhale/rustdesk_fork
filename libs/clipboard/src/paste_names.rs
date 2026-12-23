@@ -4,7 +4,8 @@ use crate::ClipboardFile;
 use hbb_common::path_style::{storable_paths, ChangedNames, PathStyle};
 use std::collections::HashMap;
 
-const DESCRIPTOR_BYTES: usize = 592;
+/// The size of a FILEDESCRIPTORW, one for each file in the list.
+pub(crate) const DESCRIPTOR_BYTES: usize = 592;
 const DESCRIPTOR_NAME_OFFSET: usize = 72;
 /// `FLAGS_FD_UNIX_MODE`, which every version for Linux and macOS sets, and none for Windows.
 const FROM_UNIX: u8 = 0x08;

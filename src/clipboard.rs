@@ -159,6 +159,34 @@ fn is_linux_file_clipboard_url_for_side(file: &str, side: ClipboardSide) -> bool
         .any(|component| component.is_empty() || component == "." || component == "..")
 }
 
+/// Files of another computer that we once put here ourselves and that have gone with their session. Plasma brings the last entry of
+/// its clipboard back when it starts, without our mark. While they are still there, somebody may have copied them by hand.
+#[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
+pub fn is_file_url_set_by_rustdesk(files: &Vec<String>) -> bool {
+    are_gone_files_of_ours(files, |file| std::fs::symlink_metadata(file).is_ok())
+}
+
+#[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
+fn are_gone_files_of_ours(files: &[String], exists: impl Fn(&str) -> bool) -> bool {
+    let is_ours = |file: &str| {
+        [ClipboardSide::Host, ClipboardSide::Client].into_iter().any(|side| is_linux_file_clipboard_url_for_side(file, side))
+    };
+    !files.is_empty() && files.iter().all(|file| is_ours(file) && !exists(file))
+}
+
+#[cfg(all(test, target_os = "linux", feature = "unix-file-copy-paste"))]
+#[test]
+fn only_files_of_an_ended_session_are_no_news() {
+    let old = [ClipboardSide::Host, ClipboardSide::Client]
+        .map(|side| format!("{}/letter.txt", clipboard::platform::unix::fuse::get_exclude_paths(side == ClipboardSide::Client)));
+    assert!(are_gone_files_of_ours(&old, |_| false));
+    // Copied by hand out of the folder while they are there.
+    assert!(!are_gone_files_of_ours(&old, |_| true));
+    assert!(!are_gone_files_of_ours(&old, |file| file == old[0]));
+    assert!(!are_gone_files_of_ours(&["/home/owner/letter.txt".to_owned()], |_| false));
+    assert!(!are_gone_files_of_ours(&[], |_| false));
+}
+
 #[cfg(not(target_os = "android"))]
 lazy_static::lazy_static! {
     static ref ARBOARD_MTX: Arc<Mutex<()>> = Arc::new(Mutex::new(()));

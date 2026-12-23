@@ -7,7 +7,7 @@ import 'package:flutter_hbb/desktop/pages/file_manager_page.dart';
 import 'package:flutter_hbb/desktop/widgets/dragable_divider.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/file_model.dart';
-import 'package:flutter_hbb/models/model.dart' show FFI;
+import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/native_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
@@ -31,7 +31,16 @@ class _Binding implements RustdeskImpl {
   }
 }
 
+class _Model extends ChangeNotifier implements FfiModel {
+  @override
+  final pi = PeerInfo();
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class _Session implements FFI {
+  @override
+  final FfiModel ffiModel = _Model();
   @override
   final SessionID sessionId = const Uuid().v4obj();
   @override

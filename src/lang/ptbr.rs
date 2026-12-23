@@ -480,7 +480,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "Remover papel de parede durante sessão remota"),
         ("Test", "Teste"),
         ("display_is_plugged_out_msg", "A tela está desconectada. Mudando para a principal."),
-        ("No displays", "Nenhum display encontrado"),
         ("Open in new window", "Abrir em uma nova janela"),
         ("Show displays as individual windows", "Mostrar as telas como janelas individuais"),
         ("Use all my displays for the remote session", "Usar todas as telas na sessão remota"),

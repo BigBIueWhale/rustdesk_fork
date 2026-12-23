@@ -38,6 +38,7 @@ pub(super) struct PublicPort {
     /// The child that is looked after, and what it was asked last.
     watched: Option<u32>,
     question: Option<Question>,
+    has_answered: bool,
     silence: Silence,
     next_look: Instant,
     next_search: Instant,
@@ -63,6 +64,7 @@ impl PublicPort {
             kept: if stored.has_others { Kept::NotYet } else { Kept::Yes },
             watched: None,
             question: None,
+            has_answered: false,
             silence: Silence::default(),
             next_look: now,
             next_search: now + SEARCH_EVERY,
@@ -100,6 +102,7 @@ impl PublicPort {
         if self.watched != Some(child.id()) {
             self.watched = Some(child.id());
             self.question = None;
+            self.has_answered = false;
             self.silence.begin_anew();
             self.next_look = now + LOOK_EVERY;
         }
@@ -117,6 +120,11 @@ impl PublicPort {
         }
         self.next_look = now + LOOK_EVERY;
         self.hangs(child, now)
+    }
+
+    /// Whether the child that is looked after has ever taken a connection.
+    pub(super) fn has_answered(&self) -> bool {
+        self.has_answered
     }
 
     /// Closes a port that serves only one family although the system has both, here and in the store of
@@ -174,6 +182,7 @@ impl PublicPort {
         let is_open = |question: &Question| !question.is_answered_within(Duration::ZERO);
         if !self.question.as_ref().is_some_and(is_open) {
             if self.question.take().is_some() {
+                self.has_answered = true;
                 self.silence.heard();
             }
             match child.connections.ask() {

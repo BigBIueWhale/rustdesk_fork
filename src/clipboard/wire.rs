@@ -30,6 +30,9 @@ pub(crate) const CLIPBOARD_PARTS_VERSION: u32 = 1;
 /// The most that a clip may have on the wire. It limits what a hostile peer can make us keep.
 const MAX_CLIP_BYTES: usize = MAX_NATIVE_CLIPBOARD_TOTAL_BYTES + 64 * 1024;
 
+#[cfg(feature = "unix-file-copy-paste")]
+const _: () = assert!(clipboard::MAX_UNIX_FILE_LIST_BYTES <= MAX_CLIP_BYTES);
+
 /// The most that this computer takes. Phones put only text on their clipboard.
 const MAX_ARRIVING_BYTES: usize = if cfg!(any(target_os = "android", target_os = "ios")) {
     8 * 1024 * 1024

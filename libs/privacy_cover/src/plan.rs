@@ -2,7 +2,7 @@
 
 /// Desktops that every interactive session has: the user's own, and the secure one that shows UAC
 /// prompts, the lock screen and the Ctrl+Alt+Del screen. Both are covered before the cover reports
-/// that it is ready. `Default` is first: Ctrl+P works only there.
+/// that it is ready.
 pub const STANDING_DESKTOPS: [&str; 2] = ["Default", "Winlogon"];
 
 /// Desktop names are compared as Windows compares them.
@@ -163,9 +163,67 @@ impl Listener {
     }
 }
 
+/// One key, as Windows reports it to the cover.
+#[derive(Clone, Copy, Debug)]
+pub struct Key {
+    /// The virtual key.
+    pub code: u16,
+    pub is_down: bool,
+    /// The server has typed it for the viewer.
+    pub is_of_viewer: bool,
+}
+
+const CONTROL: u16 = 0x11;
+
+/// The way out for the person at the machine: Ctrl+P. What the viewer types is meant for the programs, and
+/// printing something must not show the screens.
+#[derive(Default)]
+pub struct WayOut {
+    is_control_down: bool,
+}
+
+impl WayOut {
+    /// Takes the next key and returns whether the person wants to see the screens.
+    pub fn is_taken(&mut self, key: Key) -> bool {
+        if key.is_of_viewer {
+            return false;
+        }
+        if key.code == CONTROL {
+            self.is_control_down = key.is_down;
+        }
+        self.is_control_down && key.is_down && key.code == u16::from(b'P')
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_person_at_the_machine_takes_the_way_out() {
+        let key = |code, is_down, is_of_viewer| Key { code, is_down, is_of_viewer };
+        let p = u16::from(b'P');
+        for (is_control_of_viewer, is_p_of_viewer) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut way_out = WayOut::default();
+            assert!(!way_out.is_taken(key(p, true, is_p_of_viewer)), "P alone");
+            assert!(!way_out.is_taken(key(CONTROL, true, is_control_of_viewer)));
+            let taken = way_out.is_taken(key(p, true, is_p_of_viewer));
+            assert_eq!(taken, !is_control_of_viewer && !is_p_of_viewer);
+            assert!(!way_out.is_taken(key(p, false, is_p_of_viewer)));
+            assert!(!way_out.is_taken(key(CONTROL, false, is_control_of_viewer)));
+            assert!(!way_out.is_taken(key(p, true, false)), "Ctrl is up again");
+        }
+        // The viewer types while the person holds Ctrl.
+        let mut way_out = WayOut::default();
+        for taken in [
+            way_out.is_taken(key(CONTROL, true, false)),
+            way_out.is_taken(key(CONTROL, true, true)),
+            way_out.is_taken(key(CONTROL, false, true)),
+        ] {
+            assert!(!taken);
+        }
+        assert!(way_out.is_taken(key(p, true, false)));
+    }
 
     fn rect(left: i32, top: i32, right: i32, bottom: i32) -> Rect {
         Rect {

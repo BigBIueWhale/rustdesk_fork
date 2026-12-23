@@ -14,6 +14,10 @@ mod decompress;
 #[cfg(windows)]
 mod package_format;
 #[cfg(windows)]
+mod held_files;
+#[cfg(any(windows, test))]
+mod pending;
+#[cfg(windows)]
 mod protection;
 
 #[cfg(any(windows, test))]
@@ -34,7 +38,7 @@ fn parse_installer_invocation(args: &[std::ffi::OsString]) -> Result<(bool, bool
     }
 }
 
-/// ERROR_SUCCESS_REBOOT_REQUIRED: installed, but Windows must restart to finish replacing files.
+/// ERROR_SUCCESS_REBOOT_REQUIRED: the new version runs, but some files of the one before go only when Windows starts again.
 #[cfg(any(windows, test))]
 const RESTART_REQUIRED: u32 = 3010;
 
@@ -106,16 +110,21 @@ fn main() {
             std::process::exit(1);
         }
     };
+    if !protected {
+        win::keep_console_of_caller();
+    }
     match win::run_protected_installer(package, silent, protected) {
         Ok(code) => {
             // An elevated child leaves the message to the setup process that started it.
-            if code == RESTART_REQUIRED && !silent && !protected {
-                win::tell_user_to_restart();
+            // Somebody may also have chosen in the window of the installer to remove it.
+            if code == RESTART_REQUIRED && !protected && win::new_product().is_some() {
+                let show = if silent { win::say } else { win::tell };
+                show(&win::what_waits_for_a_restart().1);
             }
             std::process::exit(code as i32);
         }
         Err(err) => {
-            eprintln!("{err}");
+            win::say(&err);
             std::process::exit(1);
         }
     }
@@ -132,6 +141,7 @@ mod win {
     use std::{
         ffi::{OsStr, OsString},
         fs,
+        io::{IsTerminal, Write},
         os::windows::{ffi::OsStrExt, ffi::OsStringExt},
         path::{Path, PathBuf},
         time::{Duration, SystemTime, UNIX_EPOCH},
@@ -152,7 +162,11 @@ mod win {
                     RegCloseKey, RegFlushKey, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE,
                     KEY_READ, KEY_WOW64_64KEY, REG_ROUTINE_FLAGS, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY,
                 },
-                ApplicationInstallationAndServicing::MsiGetProductInfoW,
+                ApplicationInstallationAndServicing::{
+                    MsiCloseHandle, MsiDatabaseCommit, MsiDatabaseOpenViewW, MsiGetProductInfoW, MsiOpenDatabaseW,
+                    MsiViewExecute, MSIDBOPEN_TRANSACT, MSIHANDLE,
+                },
+                Console::{AttachConsole, FreeConsole, ATTACH_PARENT_PROCESS},
                 SystemInformation::GetSystemDirectoryW,
                 Threading::{
                     CreateProcessW, GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
@@ -176,7 +190,7 @@ mod win {
     };
 
     use crate::{
-        is_accepted_msi_exit_code, reachable::wait_until_reachable, replace_former::Former, viewer::answering_port, InstallerPackage, ELEVATED_INSTALL_ARG,
+        is_accepted_msi_exit_code, pending, reachable::wait_until_reachable, replace_former::Former, viewer::answering_port, InstallerPackage, ELEVATED_INSTALL_ARG,
         ELEVATED_SILENT_INSTALL_ARG, INSTALLER_MSI_NAME,
     };
 
@@ -184,6 +198,8 @@ mod win {
         ensure_clean_parent_chain, ensure_non_reparse_dir, refuse_dll_redirection, search_system32_only, HandleGuard,
     };
 
+    /// As long as the installed version still runs.
+    pub(crate) const LONG_PATIENCE: Duration = Duration::from_secs(60 * 60);
     const APP_INSTALL_DIR_NAME: &str = "RustDesk";
     const INSTALL_STAGING_PREFIX: &str = "RustDesk-staging";
 
@@ -207,8 +223,65 @@ mod win {
         show_message(text, MB_ICONINFORMATION);
     }
 
-    pub(super) fn tell_user_to_restart() {
-        tell("RustDesk is installed. Restart Windows to finish the installation.");
+    /// Windows gives a program with windows no console, so the RustDesk terminal, in which setup may have been started, would
+    /// not show what it says. The process without administrator rights only waits, and may end with the terminal. The one
+    /// with these rights finds the console through it.
+    pub(super) fn keep_console_of_caller() {
+        if !current_process_is_elevated().unwrap_or(true) {
+            unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.ok();
+        }
+    }
+
+    /// To the terminal, if there is one, and to the file of a script. A process that stayed attached would end with the
+    /// terminal, in the middle of the update.
+    pub(crate) fn say(text: &str) {
+        if !std::io::stderr().is_terminal() {
+            eprintln!("{text}");
+        }
+        let attached = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_ok();
+        if let Ok(mut console) = fs::OpenOptions::new().write(true).open("CONOUT$") {
+            write!(console, "\r\n{text}\r\n").ok();
+        }
+        if attached {
+            unsafe { FreeConsole() }.ok();
+        }
+    }
+
+    /// Before anything is changed. A backup or a virus scanner may hold a file for some minutes, and the installed version
+    /// goes on meanwhile.
+    pub(crate) fn wait_for_free_files(folder: &Path, silent: bool) -> Result<(), String> {
+        let mut patience = Duration::from_secs(10);
+        while let Err(err) = crate::held_files::wait_until_files_are_free(folder, patience) {
+            if !silent {
+                if ask(&format!("RustDesk cannot be updated now: {err}. End that program and choose OK.")) {
+                    continue;
+                }
+                return Err("setup was cancelled".to_owned());
+            }
+            let (kind, text) = if patience < LONG_PATIENCE {
+                ("INFORMATION", format!("Setup waits up to one hour: {err}. The installed RustDesk goes on until then."))
+            } else {
+                ("ERROR", format!("RustDesk was not updated, and the installed one goes on: {err}."))
+            };
+            crate::replace_former::report(kind, &text).map_err(|err| eprintln!("{err}")).ok();
+            if patience >= LONG_PATIENCE {
+                return Err(text);
+            }
+            say(&text);
+            patience = LONG_PATIENCE;
+        }
+        Ok(())
+    }
+
+    /// For the message and the event log, after Windows Installer returned RESTART_REQUIRED.
+    pub(crate) fn what_waits_for_a_restart() -> (&'static str, String) {
+        match installed_folder().and_then(|folder| pending::waiting(&folder)) {
+            Some(file) => {
+                let what = "RustDesk was updated, but another program uses its files. Restart Windows to finish the update";
+                ("WARNING", format!("{what}: {file}"))
+            }
+            None => ("INFORMATION", "RustDesk was updated. Some old files go when Windows starts the next time.".to_owned()),
+        }
     }
 
     pub(crate) struct StagingDir {
@@ -395,7 +468,7 @@ mod win {
         let exit_code = wait_for_exit_code(HandleGuard(info.hProcess))?;
         if !is_accepted_msi_exit_code(exit_code) {
             return Err(format!(
-                "protected installer relaunch exited with code {exit_code}"
+                "Setup with administrator rights ended with code {exit_code}."
             ));
         }
         Ok(exit_code)
@@ -475,6 +548,21 @@ mod win {
     /// Windows Installer reports success even if it took the new files for older ones, left them out, and removed the
     /// program with the former release. So the result is what counts.
     fn install(msi: &Path, silent: bool) -> Result<u32, String> {
+        if let Some(folder) = installed_folder() {
+            wait_for_free_files(&folder, silent)?;
+        }
+        let code = install_and_check(msi, silent)?;
+        if let Some(folder) = installed_folder() {
+            pending::settle(&folder).map_err(|err| eprintln!("{err}")).ok();
+        }
+        if code == crate::RESTART_REQUIRED {
+            let (kind, text) = what_waits_for_a_restart();
+            crate::replace_former::report(kind, &text).map_err(|err| eprintln!("{err}")).ok();
+        }
+        Ok(code)
+    }
+
+    fn install_and_check(msi: &Path, silent: bool) -> Result<u32, String> {
         let code = run_staged_msi(msi, silent)?;
         if !silent && new_product().is_none() {
             // Somebody has chosen in the window of the installer to remove it.
@@ -618,6 +706,55 @@ mod win {
         let name = w!("LocalPackage");
         let found = unsafe { MsiGetProductInfoW(PCWSTR(product.as_ptr()), name, Some(text), Some(&mut length)) };
         (found == 0 && length > 0).then(|| OsString::from_wide(&path[..length as usize]).into())
+    }
+
+    /// Lets the service stay when an installed package is removed. If any program holds a handle of it, like the window
+    /// "Services" or a monitor, Windows only marks a deleted service, and nobody can make it again before the last handle
+    /// is closed. The next package finds this one and changes it.
+    pub(crate) fn keep_service_at_removal(product: &str) -> Result<(), String> {
+        let package = kept_package(product).filter(|package| package.exists());
+        package.map_or(Ok(()), |package| replace_kept_package(product, &package, leave_out_deletion_of_service))
+    }
+
+    /// `change` gets a copy in the same folder, so that the power can fail at any time.
+    pub(crate) fn replace_kept_package(
+        product: &str,
+        by: &Path,
+        change: fn(&Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let Some(package) = kept_package(product) else {
+            return Ok(());
+        };
+        let changed = package.with_extension("new");
+        let failed = |err| format!("the package {} cannot be changed: {err}", package.display());
+        fs::copy(by, &changed).map_err(failed)?;
+        change(&changed)?;
+        fs::OpenOptions::new().write(true).open(&changed).and_then(|file| file.sync_all()).map_err(failed)?;
+        fs::rename(&changed, &package).map_err(failed)
+    }
+
+    pub(crate) fn leave_out_deletion_of_service(package: &Path) -> Result<(), String> {
+        struct Handle(MSIHANDLE);
+        impl Drop for Handle {
+            fn drop(&mut self) {
+                unsafe { MsiCloseHandle(self.0) };
+            }
+        }
+        let check = |code| match code {
+            0 => Ok(()),
+            code => Err(format!("the package {} cannot be changed: error {code}", package.display())),
+        };
+        let path = wide(package.as_os_str());
+        let mut database = Handle(MSIHANDLE(0));
+        check(unsafe { MsiOpenDatabaseW(PCWSTR(path.as_ptr()), MSIDBOPEN_TRANSACT, &mut database.0) })?;
+        // The first is a step of our own in hardened.1 to .5, the second is one of Windows Installer.
+        for step in ["TryStopDeleteService", "DeleteServices"] {
+            let command = wide_text(&format!("DELETE FROM `InstallExecuteSequence` WHERE `Action` = '{step}'"));
+            let mut view = Handle(MSIHANDLE(0));
+            check(unsafe { MsiDatabaseOpenViewW(database.0, PCWSTR(command.as_ptr()), &mut view.0) })?;
+            check(unsafe { MsiViewExecute(view.0, MSIHANDLE(0)) })?;
+        }
+        check(unsafe { MsiDatabaseCommit(database.0) })
     }
 
     pub(crate) fn read_uninstall_text(name: PCWSTR) -> Option<String> {

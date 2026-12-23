@@ -33,6 +33,19 @@ fn open_selected<T>(drive: Option<u64>, open: impl FnOnce() -> io::Result<T>, dr
     Ok((selected, found))
 }
 
+/// What it takes until a new name is on the drive.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum NewName {
+    /// Its folder is synchronized.
+    NeedsFolder,
+    /// The file, too. Over SMB, nothing happens for a folder (`cifs_dir_fsync`), and a file reaches the drive of the other
+    /// computer with its name.
+    NeedsFile,
+    /// The file, before the next rename. On FAT, Linux makes a new entry for the name (`vfat_rename`), which has neither size nor
+    /// content until the file is written once more. The entries of several files share a sector.
+    NeedsFileAtOnce,
+}
+
 #[cfg(unix)]
 #[derive(Debug)]
 pub(super) struct Folder {
@@ -83,15 +96,24 @@ impl Folder {
         self.directory.metadata().map(|found| (found.dev(), found.ino()))
     }
 
+    /// A name in here for a system call.
+    fn name(&self, name: &OsStr, purpose: &str) -> io::Result<std::ffi::CString> {
+        #[cfg(all(test, target_os = "linux"))]
+        let found = super::tests::found_in_any_case(&self.directory, name);
+        #[cfg(all(test, target_os = "linux"))]
+        let name = found.as_deref().unwrap_or(name);
+        super::cstring_from_os_str(name, purpose)
+    }
+
     /// The directory decides about that.
     pub(super) fn can_replace(&self, _name: &OsStr) -> io::Result<()> { Ok(()) }
 
     pub(super) fn create_file(&self, name: &OsStr) -> io::Result<File> {
-        create_new_file(&self.directory, &super::cstring_from_os_str(name, "received file")?)
+        create_new_file(&self.directory, &self.name(name, "received file")?)
     }
 
     pub(super) fn open_file(&self, name: &OsStr) -> io::Result<File> {
-        let name = super::cstring_from_os_str(name, "received file")?;
+        let name = self.name(name, "received file")?;
         super::open_regular_child(&self.directory, &name)
     }
 
@@ -172,7 +194,7 @@ impl Folder {
     /// What has this name. Fails if that is a directory.
     pub(super) fn existing(&self, name: &OsStr) -> io::Result<Option<Existing>> {
         use std::os::unix::io::AsRawFd;
-        let name = super::cstring_from_os_str(name, "destination")?;
+        let name = self.name(name, "destination")?;
         let Some(found) = super::unix_optional_fstatat_no_follow(self.directory.as_raw_fd(), &name)? else {
             return Ok(None);
         };
@@ -193,18 +215,21 @@ impl Folder {
 
     pub(super) fn holds(&self, name: &OsStr, file: &File) -> io::Result<bool> {
         use std::os::unix::io::AsRawFd;
-        let name = super::cstring_from_os_str(name, "received file")?;
+        let name = self.name(name, "received file")?;
         Ok(match super::unix_optional_fstatat_no_follow(self.directory.as_raw_fd(), &name)? {
             Some(named) => super::unix_same_object(&named, &super::unix_fstat(file)?),
             None => false,
         })
     }
 
-    pub(super) fn rename(&self, from: &OsStr, _file: &File, to: &OsStr) -> io::Result<()> {
+    pub(super) fn rename(&self, from: &OsStr, file: &File, to: &OsStr) -> io::Result<()> {
         use std::os::unix::io::AsRawFd;
+        let _ = file;
         let folder = self.directory.as_raw_fd();
-        let from = super::cstring_from_os_str(from, "received file")?;
-        let to = super::cstring_from_os_str(to, "destination")?;
+        let from = self.name(from, "received file")?;
+        let to = self.name(to, "destination")?;
+        #[cfg(all(test, target_os = "linux"))]
+        super::power_cut::is_renamed(&self.directory, file, &from, &to);
         if unsafe { libc::renameat(folder, from.as_ptr(), folder, to.as_ptr()) } != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -212,16 +237,22 @@ impl Folder {
     }
 
     /// Fails with `AlreadyExists` if something has the name.
-    pub(super) fn rename_new(&self, from: &OsStr, _file: &File, to: &OsStr) -> io::Result<()> {
-        super::unix_rename_no_replace(&self.directory, &super::cstring_from_os_str(from, "received file")?,
-            &super::cstring_from_os_str(to, "destination")?)
+    pub(super) fn rename_new(&self, from: &OsStr, file: &File, to: &OsStr) -> io::Result<()> {
+        let _ = file;
+        let (from, to) = (self.name(from, "received file")?, self.name(to, "destination")?);
+        #[cfg(all(test, target_os = "linux"))]
+        super::power_cut::is_renamed(&self.directory, file, &from, &to);
+        let renamed = super::unix_rename_no_replace(&self.directory, &from, &to);
+        #[cfg(all(test, target_os = "linux"))]
+        if renamed.is_err() { super::power_cut::is_not_renamed(&self.directory, &to); }
+        renamed
     }
 
     /// Removes `name` if it is still `file`.
     pub(super) fn remove(&self, name: &OsStr, file: &File) -> io::Result<()> {
         use std::os::unix::io::AsRawFd;
         if !self.holds(name, file)? { return Ok(()); }
-        let name = super::cstring_from_os_str(name, "received file")?;
+        let name = self.name(name, "received file")?;
         if unsafe { libc::unlinkat(self.directory.as_raw_fd(), name.as_ptr(), 0) } != 0 {
             let error = io::Error::last_os_error();
             if error.kind() != io::ErrorKind::NotFound { return Err(error); }
@@ -230,6 +261,46 @@ impl Folder {
     }
 
     pub(super) fn sync(&self) -> io::Result<()> { super::sync_folder(&self.directory) }
+
+    /// What it takes until a new name is on the drive, apart from `sync`.
+    pub(super) fn new_name(&self) -> NewName {
+        #[cfg(all(test, target_os = "linux"))]
+        if super::power_cut::is_fat(&self.directory) { return NewName::NeedsFileAtOnce; }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            use std::os::unix::io::AsRawFd;
+            const MSDOS_SUPER_MAGIC: u32 = 0x4d44;
+            const CIFS_SUPER_MAGIC: u32 = 0xff53_4d42;
+            const SMB2_SUPER_MAGIC: u32 = 0xfe53_4d42;
+            let mut found = std::mem::MaybeUninit::<libc::statfs>::uninit();
+            if unsafe { libc::fstatfs(self.directory.as_raw_fd(), found.as_mut_ptr()) } != 0 { return NewName::NeedsFolder; }
+            match unsafe { found.assume_init() }.f_type as u32 {
+                MSDOS_SUPER_MAGIC => NewName::NeedsFileAtOnce,
+                CIFS_SUPER_MAGIC | SMB2_SUPER_MAGIC => NewName::NeedsFile,
+                _ => NewName::NeedsFolder,
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        NewName::NeedsFolder
+    }
+
+    /// Synchronizes the names and files that are here already. Linux does it for the whole drive.
+    pub(super) fn sync_drive(&self) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::io::{AsRawFd, FromRawFd};
+            // The directory itself may only be open to look for names.
+            let readable = unsafe {
+                libc::openat(self.directory.as_raw_fd(), b".\0".as_ptr().cast(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC)
+            };
+            if readable < 0 { return Ok(()); }
+            let readable = unsafe { File::from_raw_fd(readable) };
+            if unsafe { libc::syncfs(readable.as_raw_fd()) } != 0 { super::unless_unsupported(Err(io::Error::last_os_error()))?; }
+            #[cfg(test)]
+            super::power_cut::drive_is_synced(&readable);
+        }
+        self.sync()
+    }
 
     /// Calls `each` for the names in here until it returns false.
     pub(super) fn each_name(&self, each: &mut dyn FnMut(std::ffi::OsString) -> bool) -> io::Result<()> {
@@ -252,7 +323,13 @@ fn create_new_file(folder: &File, name: &std::ffi::CStr) -> io::Result<File> {
             | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NOCTTY, 0o666 as libc::c_uint)
     };
     if fd < 0 { return Err(io::Error::last_os_error()); }
-    Ok(unsafe { File::from_raw_fd(fd) })
+    let file = unsafe { File::from_raw_fd(fd) };
+    #[cfg(all(test, target_os = "linux"))]
+    {
+        super::power_cut::name_is_new(folder, name);
+        super::power_cut::content_is_new(&file);
+    }
+    Ok(file)
 }
 
 #[cfg(windows)]
@@ -327,6 +404,17 @@ impl Folder {
 
     /// NTFS keeps its directories in a journal, and there is no such operation for them.
     pub(super) fn sync(&self) -> io::Result<()> { Ok(()) }
+
+    /// Nothing can be done for a folder here.
+    pub(super) fn new_name(&self) -> NewName { NewName::NeedsFile }
+
+    /// What is flushed for a file includes all earlier changes of the drive, because they are in one journal.
+    pub(super) fn sync_drive(&self) -> io::Result<()> {
+        let name = super::receive::random_part_name(OsStr::new(""));
+        let file = self.create_file(&name)?;
+        let synced = super::sync_file(&file);
+        self.remove(&name, &file).and(synced)
+    }
 
     pub(super) fn each_name(&self, each: &mut dyn FnMut(std::ffi::OsString) -> bool) -> io::Result<()> {
         super::nt_nofollow::each_name(&self.directory, each)

@@ -27,7 +27,7 @@ use std::{
         mpsc::{Receiver, SyncSender, TrySendError},
         Arc,
     },
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use fuser::{ReplyDirectory, FUSE_ROOT_ID};
@@ -39,6 +39,7 @@ use crate::{
         filetype::{FileDescription, FileType, Inode, MAX_NAME_LEN, PERM_RWX},
         BLOCK_SIZE,
     },
+    read_ahead::{Found, ReadAhead, Request},
     send_data, ClipboardFile, CliprdrError,
 };
 
@@ -73,6 +74,72 @@ struct FuseFileContentResponseRoute {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct FuseFileContentResponseRouter {
     route: Arc<Mutex<Option<FuseFileContentResponseRoute>>>,
+    ahead: Arc<FilesAhead>,
+}
+
+/// Small files that were asked for before the program reads them. The connection brings the answers while the server of
+/// the mount waits.
+#[derive(Debug, Default)]
+struct FilesAhead {
+    /// With the connection that has the files.
+    files: Mutex<Option<(i32, ReadAhead)>>,
+    has_come: Condvar,
+}
+
+impl FilesAhead {
+    fn begin(&self, files: &[FileDescription]) {
+        let sizes = files.iter().map(|file| (file.kind == FileType::File).then_some(file.size)).collect();
+        *self.files.lock() = files.first().map(|file| (file.conn_id, ReadAhead::new(sizes)));
+    }
+
+    /// What is known of the file, and what to ask for now.
+    fn read(&self, conn_id: i32, index: i32, offset: u64, length: u64) -> (Found, Vec<Request>) {
+        let mut files = self.files.lock();
+        let Some((_, files)) = files.as_mut().filter(|(owner, _)| *owner == conn_id) else {
+            return (Found::Nothing, Vec::new());
+        };
+        let now = Instant::now();
+        let found = files.read(index, offset, length, now);
+        let end = offset.saturating_add(length);
+        (found, files.next_requests(end, now, || allocate_fuse_stream_id(&FUSE_STREAM_ID).ok()))
+    }
+
+    /// Returns whether it is the answer to one of these requests.
+    fn take(&self, response: &mut FuseFileContentResponse) -> bool {
+        let ClipboardFile::FileContentsResponse { msg_flags, stream_id, requested_data } = &mut response.clip else {
+            return false;
+        };
+        let mut files = self.files.lock();
+        let Some((_, files)) = files.as_mut().filter(|(owner, _)| *owner == response.conn_id) else { return false };
+        // Only the owner of the request takes the content.
+        if !files.has_asked(*stream_id) { return false; }
+        let content = (*msg_flags == 1).then(|| std::mem::take(requested_data));
+        files.take(*stream_id, content, Instant::now());
+        self.has_come.notify_all();
+        true
+    }
+
+    /// Waits for a file that is on the way. Without one, it has to be asked for again.
+    fn wait(&self, conn_id: i32, index: i32, offset: u64, length: u64, timeout: Duration) -> std::io::Result<Option<Vec<u8>>> {
+        let until = Instant::now() + timeout;
+        let mut files = self.files.lock();
+        loop {
+            let Some((_, ahead)) = files.as_mut().filter(|(owner, _)| *owner == conn_id) else { return Ok(None) };
+            match ahead.read(index, offset, length, Instant::now()) {
+                Found::Content(content) => return Ok(Some(content)),
+                Found::Nothing => return Ok(None),
+                Found::OnTheWay => {}
+            }
+            if self.has_come.wait_until(&mut files, until).timed_out() {
+                if let Some((_, ahead)) = files.as_mut() { ahead.give_up(); }
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+        }
+    }
+
+    fn give_up(&self) {
+        if let Some((_, files)) = self.files.lock().as_mut() { files.give_up(); }
+    }
 }
 
 #[derive(Debug)]
@@ -120,8 +187,11 @@ impl FuseFileContentResponseRouter {
         ))
     }
 
-    pub(crate) fn dispatch(&self, response: FuseFileContentResponse) -> Result<(), CliprdrError> {
+    pub(crate) fn dispatch(&self, mut response: FuseFileContentResponse) -> Result<(), CliprdrError> {
         let key = response.key()?;
+        if self.ahead.take(&mut response) {
+            return Ok(());
+        }
         let route = {
             let mut active = self.route.lock();
             match active.as_ref() {
@@ -322,6 +392,7 @@ impl FuseServer {
 
 impl FuseServer {
     pub fn load_file_list(&mut self, files: Vec<FileDescription>) -> Result<(), CliprdrError> {
+        self.response_router.ahead.begin(&files);
         let tree = FuseNode::build_tree(files)?;
         let give_back = GiveBack::after(tree.len());
         self.files = tree;
@@ -634,6 +705,42 @@ impl FuseServer {
     ) -> Result<Vec<u8>, std::io::Error> {
         let (n_position_high, n_position_low) =
             ((offset >> 32) as i32, (offset & (u32::MAX as i64)) as i32);
+        let ahead = &self.response_router.ahead;
+        let (index, start, length) = (node.index as i32, offset as u64, u64::from(size));
+        let (found, requests) = ahead.read(node.conn_id, index, start, length);
+        let ask_ahead = || {
+            for Request { index, length, stream_id } in requests {
+                let request = ClipboardFile::FileContentsRequest {
+                    stream_id,
+                    list_index: index,
+                    dw_flags: 2,
+                    n_position_low: 0,
+                    n_position_high: 0,
+                    cb_requested: length,
+                    have_clip_data_id: false,
+                    clip_data_id: 0,
+                };
+                if let Err(error) = send_data(node.conn_id, request) {
+                    log::debug!("cannot ask for the next files of a paste: {error}");
+                    return ahead.give_up();
+                }
+            }
+        };
+        let ask_ahead = match found {
+            Found::Content(content) => {
+                ask_ahead();
+                return Ok(content);
+            }
+            Found::OnTheWay => {
+                ask_ahead();
+                if let Some(content) = ahead.wait(node.conn_id, index, start, length, self.timeout)? {
+                    return Ok(content);
+                }
+                None
+            }
+            // Its own request goes first.
+            Found::Nothing => Some(ask_ahead),
+        };
         let (stream_id, rx, _response_route) = self
             .response_router
             .register(node.conn_id)
@@ -655,6 +762,7 @@ impl FuseServer {
             log::error!("failed to send file-content request: {:?}", e);
             std::io::Error::new(std::io::ErrorKind::Other, e)
         })?;
+        if let Some(ask_ahead) = ask_ahead { ask_ahead(); }
         let reply = rx.recv_timeout(self.timeout).map_err(|e| {
             log::error!("failed to receive file-content response: {:?}", e);
             std::io::Error::new(std::io::ErrorKind::TimedOut, e)
@@ -1190,6 +1298,58 @@ mod fuse_test {
         build_tree("🗂");
         build_tree("/🗂");
         build_tree("🗂/test");
+    }
+
+    /// A program copies a folder from the mount. The other computer needs some time for each answer.
+    #[test]
+    fn a_folder_is_read_without_waiting_for_each_file() {
+        const FILES: usize = 300;
+        let (conn_id, mut requests, _route) = crate::register_cliprdr_viewer("read-ahead");
+        let (mut server, router) = FuseServer::new(Duration::from_secs(5));
+        let size = |index: usize| (index * 37 % 3000) as u64;
+        let files = (0..FILES).map(|index| {
+            let mut file = desc_gen_for_conn(conn_id, &format!("folder/{index:03}"), FileType::File);
+            file.size = size(index);
+            file
+        });
+        let mut folder = desc_gen_for_conn(conn_id, "folder", FileType::Directory);
+        folder.size = 0;
+        server.load_file_list(std::iter::once(folder).chain(files).collect()).unwrap();
+
+        // It answers everything that has come until then, and refuses one file for the first time.
+        let host = std::thread::spawn(move || {
+            let (mut ways, mut refused, mut ended) = (0, false, false);
+            while !ended {
+                let mut asked = vec![requests.blocking_recv()];
+                std::thread::sleep(Duration::from_millis(5));
+                while let Ok(Some(next)) = requests.try_next() { asked.push(Some(next)); }
+                ways += 1;
+                for item in asked {
+                    let Some(crate::ClipboardFileEgressItem::Message(clip)) = item else { ended = true; break };
+                    let ClipboardFile::FileContentsRequest { stream_id, list_index, cb_requested, n_position_low: 0, .. } = clip
+                        else { panic!("{clip:?}") };
+                    let refuses = list_index == 100 && !std::mem::replace(&mut refused, true);
+                    let content = vec![list_index as u8; size(list_index as usize - 1).min(cb_requested as u64) as usize];
+                    let clip = ClipboardFile::FileContentsResponse {
+                        msg_flags: if refuses { 2 } else { 1 },
+                        stream_id,
+                        requested_data: if refuses { Vec::new() } else { content },
+                    };
+                    crate::admit_peer_message(conn_id, &clip).unwrap();
+                    router.dispatch(FuseFileContentResponse { conn_id, clip }).unwrap();
+                }
+            }
+            ways
+        });
+        for index in 0..FILES {
+            if size(index) == 0 { continue; }
+            // The system reads whole pages.
+            let content = server.read_node(&server.files[index + 2], 0, 4096).unwrap();
+            assert_eq!(content, vec![(index + 1) as u8; size(index) as usize], "{index}");
+        }
+        drop(_route);
+        let ways = host.join().unwrap();
+        assert!(ways < 40, "{ways} ways for {FILES} files");
     }
 
     #[test]

@@ -3295,6 +3295,12 @@ fn paths_refer_to_same_file(left: &Path, right: &Path) -> bool {
     left.dev() == right.dev() && left.ino() == right.ino()
 }
 
+/// Whether another process, or this one, runs this program.
+#[cfg(target_os = "windows")]
+pub(crate) fn runs_our_program(process_id: u32) -> bool {
+    ensure_peer_executable_matches_current_by_pid(process_id, "").is_ok()
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[inline]
 fn ensure_peer_executable_matches_current_by_pid(peer_pid: u32, postfix: &str) -> ResultType<()> {

@@ -28,8 +28,9 @@ enum Wanted {
 static WANTED: Mutex<Vec<(i32, Wanted, Instant)>> = Mutex::new(Vec::new());
 /// Wakes the thread that answers them.
 static ANSWERER: Mutex<Option<clipboard_listener::Waker>> = Mutex::new(None);
-/// After a start of the system the first connection manager needs a few seconds.
-const MANAGER_STARTS: Duration = Duration::from_secs(20);
+/// After a start of the system the first connection manager needs a few seconds, and after the loss of one the next one
+/// comes half a minute later.
+const MANAGER_STARTS: Duration = Duration::from_secs(45);
 
 /// A viewer asks for the clip that was here when it came, because it has an older one or none. The thread of
 /// the clipboard answers with the clip or with "nothing": a program can take a while to give its clip.

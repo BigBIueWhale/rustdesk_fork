@@ -264,6 +264,9 @@ async fn the_manager_looks_for_files_before_the_viewer_gets_a_clip() {
     assert!(conn.on_message(wanted.clone()).await);
     assert!(matches!(queue.try_recv(), Ok(ipc::Data::AnnounceCopiedFiles)));
     assert!(wire::age_of_copy(&next_message(&mut peer).await.unwrap()).is_some());
+    // What the manager says comes this way, and a kind that is not known there ends the session.
+    let (manager, _session) = crate::ui_cm_interface::cm_egress_channel();
+    assert!(manager.send(ipc::Data::NoCopiedFiles { is_empty: true }).is_ok());
     conn.on_no_copied_files(true).await;
     assert!(wire::is_nothing(&next_message(&mut peer).await.unwrap()));
     // Something else is there, for which the thread of the clipboard asks.

@@ -163,7 +163,7 @@ fn is_cm_egress_data(data: &Data) -> bool {
         | Data::CmFileResponse(_)
         | Data::VoiceCallCommand(_) => true,
         #[cfg(target_os = "windows")]
-        Data::ClipboardFile(_) => true,
+        Data::ClipboardFile(_) | Data::NoCopiedFiles { .. } => true,
         _ => false,
     }
 }
@@ -4044,6 +4044,26 @@ mod tests {
         .await
         .expect("authenticated CM file login must be admitted");
         (task, peer, ui)
+    }
+
+    /// It cannot see that itself on Windows, and the viewer waits for the answer.
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn the_host_learns_whether_files_were_copied() {
+        let (task, mut peer, _ui) = admitted_cm_raw_test(9_300_077, ipc::CmAuthConnType::Remote).await;
+        peer.send(&Data::AnnounceCopiedFiles).await.unwrap();
+        let answer = async {
+            loop {
+                match peer.next().await.unwrap() {
+                    Some(Data::ClipboardFile(clipboard::ClipboardFile::MonitorReady)) => {}
+                    answer => return answer,
+                }
+            }
+        };
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(5), answer).await.unwrap();
+        assert!(matches!(answer, Some(Data::NoCopiedFiles { .. })), "{answer:?}");
+        drop(peer);
+        tokio::time::timeout(std::time::Duration::from_secs(5), task).await.unwrap().unwrap();
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

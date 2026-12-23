@@ -534,7 +534,8 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
   off in the middle, nothing of it stays, and an older one that it was to replace is gone too, as with any copy. The message also comes if
   the connection ends during a paste. Other programs get the errors as they are. Several pastes at the same time do not mix: each has a
   position of its own in every file, and the list of the files stays as it is until the last one has ended. If somebody pastes a newer
-  copy meanwhile, the older paste ends with a message. (read; what the Explorer does was tried with a small program on Windows 11)
+  copy meanwhile, the older paste ends with a message. After a crash of the Explorer in the middle of a paste, the list of that copy stays as
+  it is until something else is copied. (read; what the Explorer does was tried with a small program on Windows 11)
 - Pasted names stay as they are between Linux computers, also `a\b`. On Windows, what it cannot store is changed, for files and
   folders: `a\b` becomes `a_b`, and `README` beside `readme` is numbered. The viewer says how many names it is, with an example.
   (tested on Linux; the notice has not been seen on Windows)

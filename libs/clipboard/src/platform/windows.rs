@@ -323,6 +323,7 @@ pub struct _CLIPRDR_FORMAT_DATA_REQUEST {
     pub msgFlags: UINT16,
     pub dataLen: UINT32,
     pub requestedFormatId: UINT32,
+    pub isRepeated: BOOL,
 }
 pub type CLIPRDR_FORMAT_DATA_REQUEST = _CLIPRDR_FORMAT_DATA_REQUEST;
 #[repr(C)]
@@ -659,6 +660,7 @@ impl CliprdrServiceContext for CliprdrClientContext {
 
     fn release_files(&mut self, conn_id: i32) {
         LEFT_OUT.lock().unwrap().remove(&conn_id);
+        LISTED.lock().unwrap().remove(&conn_id);
         TOLD_NAMES.lock().unwrap().forget(conn_id);
         PASTES.lock().unwrap().forget(conn_id);
         unsafe { release_cliprdr_files(self, conn_id as u32) }
@@ -672,8 +674,37 @@ lazy_static::lazy_static! {
     static ref TOLD_NAMES: Mutex<ToldNames> = Default::default();
     /// Files that are asked for before the program that pastes reads them.
     static ref PASTES: Mutex<Pastes> = Default::default();
-    /// The connections that are getting a list which can have longer paths, and those paths.
-    static ref LONG_PATHS: Mutex<HashMap<i32, Vec<(usize, Vec<u16>)>>> = Default::default();
+    static ref LISTED: Mutex<HashMap<i32, Listed>> = Default::default();
+}
+
+/// The last list that a connection was sent. The C code has its files.
+struct Listed {
+    /// Which copy it was, or 0 if Windows does not say.
+    copy: u32,
+    /// The paths that have no room in the usual list, if the connection has asked for them, with the places of their files.
+    takes_long_paths: bool,
+    long_paths: Vec<(usize, Vec<u16>)>,
+}
+
+impl Listed {
+    /// Returns whether a connection has asked the same before. Then it gets the same list, even if something in the copied
+    /// folders has changed: each file keeps its place for a paste that still goes on, and an answer that comes late is right for
+    /// the next question too.
+    fn is_asked(all: &mut HashMap<i32, Listed>, conn_id: i32, takes_long_paths: bool, copy: u32) -> bool {
+        let is_same = |last: &Listed| copy != 0 && last.copy == copy && last.takes_long_paths == takes_long_paths;
+        if all.get(&conn_id).map_or(false, is_same) { return true; }
+        all.insert(conn_id, Listed { copy, takes_long_paths, long_paths: Vec::new() });
+        false
+    }
+}
+
+/// Another one whenever something is copied.
+fn copy_number() -> u32 {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetClipboardSequenceNumber() -> u32;
+    }
+    unsafe { GetClipboardSequenceNumber() }
 }
 
 /// Some computers ask for the list after each copy. So only a request for the content of a file means a paste,
@@ -710,7 +741,7 @@ unsafe extern "C" fn list_copied_files(
     };
     let copied: Vec<_> = paths.iter().map(|path| PathBuf::from(OsString::from_wide(path))).collect();
     let mut has_file = false;
-    let takes_long_paths = LONG_PATHS.lock().unwrap().contains_key(&conn_id);
+    let takes_long_paths = LISTED.lock().unwrap().get(&conn_id).map_or(false, |listed| listed.takes_long_paths);
     let longest = if takes_long_paths { MAX_LONG_PATH_UNITS } else { MAX_PATH_UNITS };
     let mut long_paths = Vec::new();
     let mut count = 0;
@@ -733,7 +764,7 @@ unsafe extern "C" fn list_copied_files(
         has_file = has_file || metadata.is_file();
         Ok(())
     });
-    if takes_long_paths { LONG_PATHS.lock().unwrap().insert(conn_id, long_paths); }
+    if let Some(listed) = LISTED.lock().unwrap().get_mut(&conn_id) { listed.long_paths = long_paths; }
     match listed {
         Ok(left_out) => {
             if !left_out.is_empty() { LEFT_OUT.lock().unwrap().insert(conn_id, (left_out, has_file)); }
@@ -862,9 +893,8 @@ pub fn server_clip_file(
             let takes_long_paths = requested_format_id == LONG_PATHS_FORMAT_ID;
             let usual = || crate::route_exchange(conn_id)?.lock().unwrap().announced_format_id();
             let requested_format_id = if takes_long_paths { usual() } else { None }.unwrap_or(requested_format_id);
-            if takes_long_paths { LONG_PATHS.lock().unwrap().insert(conn_id, Vec::new()); }
-            ret = server_format_data_request(context, conn_id, requested_format_id);
-            LONG_PATHS.lock().unwrap().remove(&conn_id);
+            let is_repeated = Listed::is_asked(&mut LISTED.lock().unwrap(), conn_id, takes_long_paths, copy_number());
+            ret = server_format_data_request(context, conn_id, requested_format_id, is_repeated);
             tell_left_out(conn_id, true);
             log::debug!(
                 "server_format_data_request called, conn_id {}, requested_format_id {}, return {}",
@@ -1091,6 +1121,7 @@ pub fn server_format_data_request(
     context: &mut CliprdrClientContext,
     conn_id: i32,
     requested_format_id: i32,
+    is_repeated: bool,
 ) -> u32 {
     unsafe {
         let format_data_request = CLIPRDR_FORMAT_DATA_REQUEST {
@@ -1099,6 +1130,7 @@ pub fn server_format_data_request(
             msgFlags: 0 as UINT16,
             dataLen: 0 as UINT32,
             requestedFormatId: requested_format_id as UINT32,
+            isRepeated: if is_repeated { TRUE } else { FALSE },
         };
         if let Some(f) = context.ServerFormatDataRequest {
             f(context, &format_data_request)
@@ -1429,8 +1461,8 @@ extern "C" fn client_format_data_response(
         conn_id,
         msg_flags
     );
-    if let Some(paths) = LONG_PATHS.lock().unwrap().get(&conn_id).filter(|_| msg_flags != RESPONSE_FAIL) {
-        write_long_paths(&mut format_data, paths.iter().map(|(index, path)| (*index, path.as_slice())));
+    if let Some(listed) = LISTED.lock().unwrap().get(&conn_id).filter(|_| msg_flags != RESPONSE_FAIL) {
+        write_long_paths(&mut format_data, listed.long_paths.iter().map(|(index, path)| (*index, path.as_slice())));
     }
     let data = ClipboardFile::FormatDataResponse {
         msg_flags,
@@ -1552,6 +1584,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_list_is_made_anew_only_for_another_copy_or_another_question() {
+        let mut all = HashMap::new();
+        for (conn_id, takes_long_paths, copy, is_repeated) in [
+            (1, true, 5, false), (1, true, 5, true), (2, true, 5, false), (1, false, 5, false), (1, false, 5, true), (1, false, 6, false),
+            // Windows does not say which copy it is.
+            (1, false, 0, false), (1, false, 0, false),
+        ] {
+            let was_asked = Listed::is_asked(&mut all, conn_id, takes_long_paths, copy);
+            assert_eq!(was_asked, is_repeated, "{conn_id} {takes_long_paths} {copy}");
+            if was_asked { assert_eq!(all[&conn_id].long_paths.len(), 1, "the paths are lost"); }
+            all.get_mut(&conn_id).unwrap().long_paths = vec![(0, vec![])];
+        }
+    }
+
+    #[test]
     fn a_long_path_belongs_to_the_file_at_its_place_in_the_list() {
         const ID: i32 = 7_300_001;
         unsafe extern "C" fn add(
@@ -1580,10 +1627,10 @@ mod tests {
         block.extend([0, 0]);
 
         let mut places: Vec<String> = Vec::new();
-        LONG_PATHS.lock().unwrap().insert(ID, Vec::new());
+        assert!(!Listed::is_asked(&mut LISTED.lock().unwrap(), ID, true, 1));
         let list = &mut places as *mut Vec<String>;
         let listed = unsafe { list_copied_files(ID as _, block.as_ptr().cast(), block.len(), list.cast(), add) };
-        let long_paths = LONG_PATHS.lock().unwrap().remove(&ID).unwrap();
+        let long_paths = LISTED.lock().unwrap().remove(&ID).unwrap().long_paths;
         let left_out = LEFT_OUT.lock().unwrap().remove(&ID);
         std::fs::remove_dir_all(&root).unwrap();
 

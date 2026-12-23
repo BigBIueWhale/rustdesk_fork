@@ -20,9 +20,11 @@ fn reason(why: i32) -> &'static str {
 /// How long the other computer may hold the shell in all, beyond what its answers bring, until it asks for a list again.
 const HELD_AT_MOST: Duration = Duration::from_secs(600);
 
-/// How long an answer has held the shell, without what the slowest line needs for it.
-fn held(size: u32, time: Duration) -> Duration {
-    time.saturating_sub(Duration::from_secs(2) + Duration::from_millis(u64::from(size) * 1000 / 4096))
+/// `total` is how long the answers have held the shell, beyond what the slowest line needs for them. Faster ones shorten it by
+/// what they bring, so that short interruptions do not add up over a paste of many hours.
+fn held(total: Duration, size: u32, time: Duration) -> Duration {
+    let needed = Duration::from_millis(u64::from(size) * 1000 / 4096);
+    (total + time.saturating_sub(needed + Duration::from_secs(2))).saturating_sub(needed.saturating_sub(time))
 }
 
 /// All pastes of one connection. They can overlap, because the window of the shell stays usable.
@@ -179,7 +181,7 @@ pub(crate) extern "C" fn cliprdr_list_is_gone(conn_id: u32, list: u32) {
 pub(crate) extern "C" fn cliprdr_piece_came_in_time(conn_id: u32, size: u32, millis: u64) -> i32 {
     let mut pastes = PASTES.lock().unwrap();
     let Some((_, total)) = pastes.lists.get_mut(&(conn_id as i32)) else { return 0 };
-    *total += held(size, Duration::from_millis(millis));
+    *total = held(*total, size, Duration::from_millis(millis));
     (*total < HELD_AT_MOST).into()
 }
 
@@ -231,6 +233,11 @@ mod tests {
         // Many small files over a satellite, and large pieces over the slowest line.
         for _ in 0..100_000 { assert_eq!(cliprdr_piece_came_in_time(conn_id, 10, 1_900), 1); }
         for _ in 0..1_000 { assert_eq!(cliprdr_piece_came_in_time(conn_id, 1 << 20, 256_000), 1); }
+        // Now and then the line is gone for a while, and in between something comes.
+        for _ in 0..1_000 {
+            assert_eq!(cliprdr_piece_came_in_time(conn_id, 100_000, 25_000), 1);
+            for _ in 0..10 { assert_eq!(cliprdr_piece_came_in_time(conn_id, 10_000, 40), 1); }
+        }
         // Each first piece takes some minutes.
         assert_eq!([(); 3].map(|_| cliprdr_piece_came_in_time(conn_id, 10, 299_000)), [1, 1, 0]);
         assert_eq!(cliprdr_piece_came_in_time(other, 10, 299_000), 1, "another computer");

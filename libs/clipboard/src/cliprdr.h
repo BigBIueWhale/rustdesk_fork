@@ -139,6 +139,8 @@ extern "C"
         DEFINE_CLIPRDR_HEADER_COMMON();
 
         UINT32 requestedFormatId;
+        /* Of a host: nothing was copied since it has answered the same question of this connection. */
+        BOOL isRepeated;
     };
     typedef struct _CLIPRDR_FORMAT_DATA_REQUEST CLIPRDR_FORMAT_DATA_REQUEST;
 

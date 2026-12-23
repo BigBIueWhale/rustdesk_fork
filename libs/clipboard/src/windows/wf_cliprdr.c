@@ -495,9 +495,10 @@ static ULONG STDMETHODCALLTYPE CliprdrStream_Release(IStream *This)
 #define CLIPRDR_PIECE_LIST_GONE 2
 
 /* The shell asks for the content before it touches an older file with the same name. If the user keeps many of those, only the
- * second amount comes for nothing. */
+ * second amount of a larger file comes for nothing. Small ones are asked for ahead, as a whole (SMALL in read_ahead.rs). */
 #define CLIPRDR_FIRST_PIECE_BYTES (1024 * 1024)
 #define CLIPRDR_FIRST_PIECE_AFTER_LEFT_BYTES (4 * 1024)
+#define CLIPRDR_SMALL_FILE_BYTES (128 * 1024)
 
 /* The other computer names the size from its list, without opening the file. */
 static BOOL cliprdr_list_answers(wfClipboard *clipboard, CliprdrStream *instance)
@@ -566,7 +567,8 @@ static BOOL cliprdr_stream_begins(CliprdrStream *instance)
 {
 	wfClipboard *clipboard = (wfClipboard *)instance->m_pData;
 	ULARGE_INTEGER size = instance->m_lSize;
-	UINT32 length = clipboard->was_left ? CLIPRDR_FIRST_PIECE_AFTER_LEFT_BYTES : CLIPRDR_FIRST_PIECE_BYTES;
+	UINT32 length = clipboard->was_left && size.QuadPart > CLIPRDR_SMALL_FILE_BYTES ? CLIPRDR_FIRST_PIECE_AFTER_LEFT_BYTES
+																				   : CLIPRDR_FIRST_PIECE_BYTES;
 
 	if (size.QuadPart < length)
 		length = size.LowPart;
@@ -814,9 +816,7 @@ static CliprdrStream *CliprdrStream_New(UINT32 connID, UINT32 list, ULONG index,
 {
 	IStream *iStream = NULL;
 	BOOL success = FALSE;
-	BOOL isDir = FALSE;
 	CliprdrStream *instance = NULL;
-	wfClipboard *clipboard = (wfClipboard *)pData;
 
 	if (!(pData && dsc))
 	{
@@ -854,34 +854,10 @@ static CliprdrStream *CliprdrStream_New(UINT32 connID, UINT32 list, ULONG index,
 			instance->m_connID = connID;
 			instance->m_list = list;
 
-			if (instance->m_Dsc.dwFlags & FD_ATTRIBUTES)
-			{
-				if (instance->m_Dsc.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-					isDir = TRUE;
-			}
-
-			/* Windows computers have always written the size into the list without its flag, for the sake of older ones. To ask for
-			 * each file would take as many ways there and back before a paste begins. */
-			if (((instance->m_Dsc.dwFlags & FD_FILESIZE) == 0) && !isDir &&
-				((instance->m_Dsc.nFileSizeLow | instance->m_Dsc.nFileSizeHigh) == 0 ||
-				 instance->m_Dsc.nFileSizeLow == INVALID_FILE_SIZE))
-			{
-				/* get content size of this stream */
-				if (cliprdr_send_request_filecontents(clipboard, instance->m_connID, (void *)instance,
-													  instance->m_lIndex, FILECONTENTS_SIZE, 0, 0,
-													  sizeof(LONGLONG)) == CHANNEL_RC_OK &&
-					clipboard->req_fdata != NULL && clipboard->req_fsize == sizeof(LONGLONG))
-				{
-					CopyMemory(&instance->m_lSize.QuadPart, clipboard->req_fdata, sizeof(LONGLONG));
-					success = TRUE;
-				}
-				wf_cliprdr_clear_file_response(clipboard);
-			}
-			else {
-				instance->m_lSize.QuadPart =
-				    ((UINT64)instance->m_Dsc.nFileSizeHigh << 32) | instance->m_Dsc.nFileSizeLow;
-				success = TRUE;
-			}
+			/* Windows computers have always written the size without its flag, for the sake of older ones. To ask for each file would
+			 * take as many ways there and back before a paste begins. */
+			instance->m_lSize.QuadPart = ((UINT64)instance->m_Dsc.nFileSizeHigh << 32) | instance->m_Dsc.nFileSizeLow;
+			success = TRUE;
 		}
 	}
 
@@ -1255,8 +1231,11 @@ static HRESULT cliprdr_get_data(CliprdrDataObject *instance, FORMATETC *pFormatE
 		UINT32 number;
 
 		/* If something newer was copied, a question would get the newer list, and take it away from its own paste. */
-		if (isPasting && (clipboard->data_obj != (LPDATAOBJECT)&instance->iDataObject ||
-						  cliprdr_list_is_in_force(instance->m_connID, instance->m_list)))
+		const BOOL isReplaced = clipboard->data_obj != (LPDATAOBJECT)&instance->iDataObject;
+
+		if (isReplaced && instance->m_nStreams == 0)
+			return E_UNEXPECTED;
+		if (isReplaced || (isPasting && cliprdr_list_is_in_force(instance->m_connID, instance->m_list)))
 			return cliprdr_repeat_list(instance, pMedium);
 		// DWORD remote_format_id = get_remote_format_id(clipboard, instance->m_pFormatEtc[idx].cfFormat);
 		// FIXME: origin code may be failed here???
@@ -1299,8 +1278,17 @@ static HRESULT cliprdr_get_data(CliprdrDataObject *instance, FORMATETC *pFormatE
 			return wf_cliprdr_fail_locked_file_descriptor_data(
 			    clipboard, pMedium, instance, NULL, 0, E_UNEXPECTED);
 
+		/* Another program that is still reading keeps its place. The shell says when it is, others do not. */
+		if (instance->m_nStreams > 0 && cliprdr_is_same_list(instance, dsc))
+		{
+			cliprdr_list_is_asked(instance->m_connID, instance->m_list);
+			instance->m_keepsList = instance->m_nPastes > 0;
+			GlobalUnlock(clipboard->hmem);
+			wf_cliprdr_forget_hmem_response(clipboard);
+			return S_OK;
+		}
 		/* The other computer has not answered for a while, and the paste before still goes on. */
-		if (isPasting && !cliprdr_is_same_list(instance, dsc))
+		if (isPasting)
 		{
 			cliprdr_list_is_gone(instance->m_connID, number);
 			GlobalUnlock(clipboard->hmem);
@@ -2590,6 +2578,25 @@ static wfFileList *find_file_list(wfClipboard *clipboard, UINT32 connID)
 	return NULL;
 }
 
+/* Whoever takes it has to free it, or to put it back. */
+static wfFileList *take_file_list(wfClipboard *clipboard, UINT32 connID)
+{
+	wfFileList **link;
+
+	for (link = &clipboard->file_lists; *link; link = &(*link)->next)
+	{
+		if ((*link)->connID == connID)
+		{
+			wfFileList *list = *link;
+
+			*link = list->next;
+			list->next = NULL;
+			return list;
+		}
+	}
+	return NULL;
+}
+
 static void remove_file_list(wfClipboard *clipboard, UINT32 connID)
 {
 	wfFileList **link = &clipboard->file_lists;
@@ -3026,11 +3033,34 @@ wf_cliprdr_server_format_data_request(CliprdrClientContext *context,
 		goto exit;
 	}
 
+	requestedFormatId = formatDataRequest->requestedFormatId;
+	list = formatDataRequest->isRepeated ? take_file_list(clipboard, formatDataRequest->connID) : NULL;
 	/* The answer replaces the connection's list. If it fails, there is none. */
 	remove_file_list(clipboard, formatDataRequest->connID);
-	requestedFormatId = formatDataRequest->requestedFormatId;
 
-	if (requestedFormatId == RegisterClipboardFormat(CFSTR_FILEDESCRIPTORW))
+	if (requestedFormatId == RegisterClipboardFormat(CFSTR_FILEDESCRIPTORW) && list)
+	{
+		/* Nothing else was copied since then. A look into the folders could give each file another place, and an answer that comes
+		 * late may be taken for the one to this question. */
+		size_t i;
+		FILEGROUPDESCRIPTORW *groupDsc = NULL;
+
+		if (wf_cliprdr_file_group_descriptor_response_size(list->nFiles, &size))
+			groupDsc = (FILEGROUPDESCRIPTORW *)malloc(size);
+		if (!groupDsc)
+		{
+			rc = ERROR_INTERNAL_ERROR;
+			goto exit;
+		}
+		groupDsc->cItems = (UINT)list->nFiles;
+		for (i = 0; i < list->nFiles; i++)
+			groupDsc->fgd[i] = *list->fileDescriptor[i];
+		buff = groupDsc;
+		list->next = clipboard->file_lists;
+		clipboard->file_lists = list;
+		list = NULL;
+	}
+	else if (requestedFormatId == RegisterClipboardFormat(CFSTR_FILEDESCRIPTORW))
 	{
 		size_t i;
 		BOOL listed;

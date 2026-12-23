@@ -9,8 +9,9 @@ const ACCESS: &str = "O:SYG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)";
 /// none then, so it needs no package.
 ///
 /// Windows Installer has the file `OPEN` until an installation is over. Without it, the task only deletes itself, and Windows
-/// does that when it `expires`. With it, the `service` is stopped after the way back, and `/fp` does not start it. One that
-/// the owner has stopped ends again by itself.
+/// does that when it `expires`. With it, a `service` of the new version may already run, or just be starting. It is stopped
+/// before the way back, so that no file is in use, and in any case after it. Then the one of the version before starts. One
+/// that the owner has stopped ends again by itself.
 ///
 /// `system` is the folder System32.
 pub(crate) fn definition(system: &str, products: [&str; 2], service: &str, expires: &str) -> Option<String> {
@@ -24,13 +25,14 @@ pub(crate) fn definition(system: &str, products: [&str; 2], service: &str, expir
         return None;
     }
     let repair = |product| format!(r#"start "" /wait "{system}\msiexec.exe" /fp {product} /qn REBOOT=ReallySuppress"#);
+    let stop = format!(r#""{system}\net.exe" stop {service}"#);
     let step = |command: String| {
         let command = command.replace('&', "&amp;");
         format!("<Exec><Command>{system}\\cmd.exe</Command><Arguments>/d /c {command}</Arguments></Exec>")
     };
     let steps = [
         step(format!(
-            r#"if exist {OPEN} ({} & (if exist {OPEN} {}) & "{system}\sc.exe" start {service})"#,
+            r#"if exist {OPEN} ({stop} & {} & (if exist {OPEN} {}) & {stop} & "{system}\sc.exe" start {service})"#,
             repair(products[0]),
             repair(products[1])
         )),
@@ -90,11 +92,14 @@ mod tests {
         let task = define([FORMER, NEW], "RustDesk").unwrap();
         let steps: Vec<_> = task.split("<Exec>").skip(1).collect();
         assert_eq!(steps.len(), 2);
+        let stop = r#""C:\Windows\System32\net.exe" stop RustDesk"#;
         let place = |text: &str| steps[0].find(text).unwrap_or_else(|| panic!("{text} is missing in {}", steps[0]));
         assert!(steps[0].contains("/c if exist "));
         assert!(place(&format!("/fp {FORMER} ")) < place(&format!("/fp {NEW} ")));
-        // It has to come after both, and must not depend on the second one.
-        assert!(place(&format!("/fp {NEW} ")) < place(") &amp; ") && place(") &amp; ") < place("sc.exe\" start RustDesk)"));
+        // These have to come after both, and must not depend on the second one.
+        let rest = format!(") &amp; {stop} &amp; \"C:\\Windows\\System32\\sc.exe\" start RustDesk)");
+        assert!(place(&format!("/fp {NEW} ")) < place(&rest));
+        assert!(place(stop) < place("msiexec.exe"));
         assert!(steps[1].contains("/c if not exist ") && steps[1].contains("/delete"));
         // The text of the file must not end early.
         assert!(!task.replace("&amp;", "").contains('&'));

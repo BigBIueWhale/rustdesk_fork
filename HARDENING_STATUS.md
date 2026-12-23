@@ -271,6 +271,13 @@ control only. (tested on Linux; read elsewhere)
 - When the main monitor is unplugged or switched off, the next session begins with the one that is left. With a host up to `hardened.6`,
   which goes on naming the former one, the viewer asks for the first. (tested on Linux with displays that do not exist; not with real
   monitors)
+- While nobody is connected, the server process waits for events and does not look for them: a session, a new password or another port
+  counts at once, and it looks once a minute all the same, also while no password is set. With a password but without an open port it goes on
+  looking. On Windows and macOS it still looks once a second: the service of Windows counts that as a sign of life, and macOS does not tell of
+  every change. The Linux service looks at the desktop twice a second. It starts one process each time while the desktop is on the screen, and
+  some more without one or with xrdp. With Debian 12 and Xfce all processes together wake up ten times a second instead of 340. (used there:
+  after 25 minutes of rest, a restart of logind, another address, a clock that jumped by days, and sleep, the next session began within 0.7
+  seconds; elsewhere tested or compiled)
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
 - The window that shows the incoming sessions opens in the taskbar. It covers nothing and does not take the keyboard; a message
@@ -826,7 +833,7 @@ app over a dangerous button, and twenty crashes of the entry in a row.
 - When the screen got dim and bright again twice within five minutes, Android itself keeps it on for up to ten minutes, also
   after the session. (seen on 14, and read)
 - Not tried yet: a consent that is used only hours later, and crashes on another version than Android 14.
-- The service holds the processor awake all the time, also without a connection.
+- The service holds the processor awake all the time, also without a connection, although it has nothing to do then.
 - An app with hostile controls can hold the main thread for about 12 seconds for one key on Android 11 and 12.
 - The app counts a touch that another program makes, such as Android's service for remote control, as two fingers
   (`AccessibilityListener` in `flutter/lib/common.dart`). Whoever controls a phone and uses RustDesk on it to control a third

@@ -8,7 +8,7 @@ use crate::clipboard_file::*;
 use crate::clipboard::{gate::Gate, wire};
 use crate::input::{MOUSE_TYPE_MASK, MOUSE_TYPE_TRACKPAD, MOUSE_TYPE_WHEEL};
 #[cfg(target_os = "linux")]
-use crate::platform::linux_desktop_manager;
+use crate::platform::{linux::own_child::OwnChild, linux_desktop_manager};
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 use crate::platform::WallPaperRemover;
 // R-X9 (slices 2-4): the `portable_service::client as portable_client` import is excised
@@ -918,28 +918,20 @@ impl CmOwnedProcess for MacosCmProcess {
     }
 }
 
-/// The number of a child in `CHILD_PROCESS`, where those that have ended are removed.
 #[cfg(target_os = "linux")]
-struct LinuxCmProcess(u32);
-
-#[cfg(target_os = "linux")]
-impl CmOwnedProcess for LinuxCmProcess {
+impl CmOwnedProcess for OwnChild {
     type Identity = u32;
 
     fn identity(&self) -> Self::Identity {
-        self.0
+        self.id()
     }
 
     fn try_reap_exited(&mut self) -> ResultType<bool> {
-        let mut children = super::CHILD_PROCESS.lock().unwrap();
-        let child = children.iter_mut().find(|child| child.id() == self.0);
-        child.map_or(Ok(true), |child| Ok(child.try_wait()?.is_some()))
+        Ok(self.try_wait()?.is_some())
     }
 
     fn end(&mut self) -> ResultType<()> {
-        let mut children = super::CHILD_PROCESS.lock().unwrap();
-        let child = children.iter_mut().find(|child| child.id() == self.0);
-        child.map_or(Ok(()), |child| child.kill().map_err(Into::into))
+        self.kill().map_err(Into::into)
     }
 }
 
@@ -965,7 +957,7 @@ type PlatformCmProcess = MacosCmProcess;
 #[cfg(target_os = "windows")]
 type PlatformCmProcess = crate::platform::WindowsConnectionManagerProcess;
 #[cfg(target_os = "linux")]
-type PlatformCmProcess = LinuxCmProcess;
+type PlatformCmProcess = OwnChild;
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 lazy_static::lazy_static! {
@@ -5259,8 +5251,7 @@ mod cm_process_generation_tests {
     #[test]
     fn a_child_that_hangs_is_ended() {
         let child = std::process::Command::new("sleep").arg("600").spawn().unwrap();
-        let mut process = LinuxCmProcess(child.id());
-        crate::server::CHILD_PROCESS.lock().unwrap().push(child);
+        let mut process = OwnChild::new(child);
         assert!(!process.try_reap_exited().unwrap());
         process.end().unwrap();
         let start = Instant::now();
@@ -5268,8 +5259,6 @@ mod cm_process_generation_tests {
             assert!(start.elapsed() < Duration::from_secs(5), "it still runs");
             std::thread::sleep(Duration::from_millis(10));
         }
-        crate::server::CHILD_PROCESS.lock().unwrap().retain(|child| child.id() != process.0);
-        assert!(process.try_reap_exited().unwrap(), "the server has removed it");
     }
 
     #[test]
@@ -14735,9 +14724,7 @@ fn lease_or_launch_platform_cm(
     lease_or_launch_cm_process(owned_cm_process(expected_role), expected_role, || {
         let child =
             crate::common::run_me_with_env_and_parent_death(vec![expected_role], cm_launch_env())?;
-        let process = LinuxCmProcess(child.id());
-        super::CHILD_PROCESS.lock().unwrap().push(child);
-        Ok(process)
+        Ok(OwnChild::new(child))
     })
 }
 
@@ -15118,11 +15105,6 @@ async fn open_cm(
                 lease_or_launch_platform_cm("--cm")?;
                 #[cfg(target_os = "windows")]
                 lease_or_launch_platform_cm("--cm")?;
-                #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-                super::CHILD_PROCESS
-                    .lock()
-                    .unwrap()
-                    .push(crate::run_me(vec![role])?);
             }
             for _ in 0..20 {
                 if rx_to_cm.is_closed() {

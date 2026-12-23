@@ -257,7 +257,9 @@ impl Config {
         // As with every change, the copy goes first.
         next.store_result_without(Some(&file()))?;
         *config = next;
+        drop(config);
         advance_permanent_password_credential_generation(&mut generation);
+        Self::publish_permanent_password_state(&generation);
         Ok(true)
     }
 
@@ -536,7 +538,9 @@ pub(super) mod tests {
             set("password of a release that was removed");
             Config::set_public_ports(&[4443]).unwrap();
             fs::write(&former_options, "damaged").unwrap();
+            let news = Config::watch_permanent_password_state();
             assert!(Config::take_former_settings(&folder).unwrap());
+            assert!(news.has_changed().unwrap());
             assert_eq!(after_restart(), prs("former password"));
             assert_eq!(Config::public_ports(), [DIRECT_PORT as u16]);
             assert_eq!(Config::get_option("allow-auto-disconnect"), "Y");

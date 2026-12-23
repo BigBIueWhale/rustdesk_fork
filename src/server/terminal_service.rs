@@ -4161,7 +4161,7 @@ mod tests {
         .unwrap();
         let old_epoch = reservation.authority_epoch;
         valid.store(false, std::sync::atomic::Ordering::SeqCst);
-        assert!(monitor_service_authority_once(&reservation.service));
+        assert!(is_revoked(&reservation.service));
         let state = reservation.service.lock().unwrap();
         assert!(state.launch_authority.is_none());
         assert!(state.sessions.is_empty());
@@ -4212,6 +4212,11 @@ mod tests {
             .opening_sessions
             .is_empty());
         TERMINAL_SERVICES.lock().unwrap().remove(&service_id);
+    }
+
+    /// On Windows, a thread of the program looks every second as well, and can be faster than the test.
+    fn is_revoked(service: &std::sync::Arc<std::sync::Mutex<super::PersistentTerminalService>>) -> bool {
+        monitor_service_authority_once(service) || service.lock().unwrap().launch_authority.is_none()
     }
 
     #[test]
@@ -4303,7 +4308,7 @@ mod tests {
         let lease = prepare(service_id.clone(), true, authority, None).unwrap();
         lease.validate_for_activation().unwrap();
         valid.store(false, std::sync::atomic::Ordering::SeqCst);
-        assert!(monitor_service_authority_once(&lease.service));
+        assert!(is_revoked(&lease.service));
         let error = lease.ensure_attached_authority().unwrap_err();
         assert!(is_fatal_authority_error(&error));
         drop(lease);
@@ -4456,7 +4461,7 @@ mod tests {
         let (done_tx, done_rx) = std::sync::mpsc::sync_channel(0);
         let monitor = std::thread::spawn(move || {
             done_tx
-                .send(monitor_service_authority_once(&monitored))
+                .send(is_revoked(&monitored))
                 .unwrap();
         });
         assert!(done_rx

@@ -1058,7 +1058,8 @@ class OverlayDialogManager {
   }
 }
 
-makeMobileActionsOverlayEntry(VoidCallback? onHide, {FFI? ffi}) {
+makeMobileActionsOverlayEntry(VoidCallback? onHide,
+    {FFI? ffi, Widget Function(Widget child)? onThePicture}) {
   makeMobileActions(BuildContext context, double s) {
     final scale = s < 0.85 ? 0.85 : s;
     final session = ffi ?? gFFI;
@@ -1087,6 +1088,7 @@ makeMobileActionsOverlayEntry(VoidCallback? onHide, {FFI? ffi}) {
       onHomePressed: session.inputModel.onMobileHome,
       onRecentPressed: session.inputModel.onMobileApps,
       onHidePressed: onHide,
+      onThePicture: onThePicture,
     );
   }
 

@@ -443,6 +443,8 @@ class RemoteToolbar extends StatefulWidget {
   final ToolbarState state;
   final Function(int, Function(bool)) onEnterOrLeaveImageSetter;
   final Function(int) onEnterOrLeaveImageCleaner;
+  /// Makes the bar a part of the session that it lies on, for the keyboard. A camera takes no keys.
+  final Widget Function(Widget child)? onThePicture;
   final Function(VoidCallback) setRemoteState;
 
   RemoteToolbar({
@@ -452,6 +454,7 @@ class RemoteToolbar extends StatefulWidget {
     required this.state,
     required this.onEnterOrLeaveImageSetter,
     required this.onEnterOrLeaveImageCleaner,
+    this.onThePicture,
     required this.setRemoteState,
   }) : super(key: key);
 
@@ -669,6 +672,8 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     });
   }
 
+  Widget _onThePicture(Widget child) => widget.onThePicture?.call(child) ?? child;
+
   _debouncerHideProc(int v) {
     if (!pin && collapse.isFalse && _isCursorOverImage && _dragging.isFalse) {
       collapse.value = true;
@@ -712,9 +717,9 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
         alignment: _alignmentForEdge(edge, _fraction.value),
         child: KeyedSubtree(
           key: _toolbarKey,
-          child: collapse.isFalse
+          child: _onThePicture(collapse.isFalse
               ? _buildToolbar(context, edge, isHorizontal)
-              : _buildDraggableCollapse(context, edge, isHorizontal),
+              : _buildDraggableCollapse(context, edge, isHorizontal)),
         ),
       );
 

@@ -382,9 +382,11 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   before the paste. If one of two viewers pastes, the rate for both follows what his line takes. (used)
 - When the network has room again, the quality is back within ten seconds, also if somebody only reads or types, and as far as the line
   is known to carry it. A new viewer does not begin with the quality that a dead one has left. (tested, not yet used)
-- Open: on a line of 1 Mbit/s one piece of a paste takes half a second, and a letter that is typed beside it 1 to 2 seconds. If the
-  paste goes from the viewer to the host, the answers behind it look like a bad network: 7 to 9 pictures a second at 4 Mbit/s, and some
-  4 at 2 Mbit/s or less. (used, except for the last number, which is simulated)
+- The pieces of a paste are as large as the line carries in a seventh of a second, between 8 and 64 KiB. So a letter that is typed beside
+  it at 1 Mbit/s is there after 0.3 seconds, and an upload leaves 16 to 19 pictures a second at 1 to 4 Mbit/s. (simulated, not yet used)
+  With a peer up to 1.4.7-hardened.6 the pieces have 64 KiB, and that letter takes 1 to 2 seconds.
+- Open: how the pictures go beside an upload in real use. With pieces of 64 KiB there were 7 to 9 a second at 4 Mbit/s, where the simulation
+  says 17.
 - The viewer decodes only the displays that its windows show.
 - A viewer whose decoder or window is slower than the line gets no queue: it tells the host which pictures its decoder has taken, and
   the host lets no more wait there than it takes in a round trip. The decoder waits until the window has taken the last picture, so a

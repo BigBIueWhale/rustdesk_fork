@@ -86,13 +86,17 @@ A Windows 11 and a Debian 12 computer, each controlling the other:
 - the update from the published `hardened.1`, installed by its setup program or its MSI, and from the MSI of `hardened.5`, with the new setup
   program: by hand, without questions, and in the RustDesk terminal of the former release while its server process hung. The password, the
   options, the choice about Remote Desktop and the port stayed. Nobody could connect for 5 to 10 seconds.
+- the same update from afar with the viewers of `hardened.1` and `.5`: setup opened by a double click in the remote window, the question for
+  administrator rights and that of setup answered there. The old viewer came back by itself and showed that RustDesk was updated.
 - the same update with the power cut while no release was installed, in the middle of the installation, and right after it: after the boot the
-  new release ran
+  new release ran, also on a computer with one processor
 - the same update with a damaged package, a password that could not be read, a server process that ended again and again, and a port that was
   still reserved: the former release came back by itself, after 5 seconds to 6 minutes, and setup worked when it was started again
 - the same update while another program was being installed, with the firewall service off, with the service stopped, and without a password
 - an ordinary user who starts a repair of the package to bring in a password of his own: Windows refuses, and nothing changes
 - an older setup program over a newer release: it refuses and changes nothing
+- a local user who opens the pipes of the service from eight threads, 43 million times in 20 minutes: the service and its server process went on,
+  and a viewer could connect. The log says how many visitors it left out, and keeps what was written before.
 - a package that Windows Installer takes for older than the installed files: it reports success and removes the program. Setup notices that and
   installs once more.
 

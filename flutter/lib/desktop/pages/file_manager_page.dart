@@ -429,6 +429,36 @@ class FileManagerView extends StatefulWidget {
   State<StatefulWidget> createState() => _FileManagerViewState();
 }
 
+/// The buttons above a list of files. In a narrow window "Send" and "Receive" move below the others, so that they cover none.
+class FileButtons extends StatelessWidget {
+  const FileButtons(
+      {super.key,
+      required this.isLocal,
+      required this.buttons,
+      required this.send});
+
+  final bool isLocal;
+  final List<Widget> buttons;
+  final List<Widget> send;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: double.infinity,
+        child: Wrap(
+          textDirection: isLocal ? TextDirection.ltr : TextDirection.rtl,
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Wrap(children: buttons),
+            Wrap(
+                textDirection: isLocal ? TextDirection.ltr : TextDirection.rtl,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: send),
+          ],
+        ),
+      );
+}
+
 class _FileManagerViewState extends State<FileManagerView> {
   static const _dividerThickness = 1.0;
   static const _dividerPadding = EdgeInsets.all(1.0);
@@ -762,170 +792,164 @@ class _FileManagerViewState extends State<FileManagerView> {
               ),
             ],
           ),
-          Row(
-            textDirection: isLocal ? TextDirection.ltr : TextDirection.rtl,
-            children: [
-              Expanded(
-                child: Row(
-                  mainAxisAlignment:
-                      isLocal ? MainAxisAlignment.start : MainAxisAlignment.end,
-                  children: [
-                    MenuButton(
-                      tooltip: translate('Home'),
-                      padding: EdgeInsets.only(
-                        right: 3,
-                      ),
-                      onPressed: () {
-                        controller.goToHomeDirectory(
-                            expectedSessionId: expectedSessionId);
-                      },
-                      child: SvgPicture.asset(
-                        "assets/home.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
-                      color: Theme.of(context).cardColor,
-                      hoverColor: Theme.of(context).hoverColor,
-                    ),
-                    MenuButton(
-                      tooltip: translate('Create Folder'),
-                      onPressed: () {
-                        if (!isCurrentSession) return;
-                        final directoryPath = controller.directory.value.path;
-                        final targetIsWindows =
-                            controller.options.value.isWindows;
-                        final name = TextEditingController();
-                        String? errorText;
-                        final dialog =
-                            _ffi.dialogManager.show((setState, close, context) {
-                          submit() async {
-                            if (!isCurrentSession) return;
-                            if (name.value.text.isNotEmpty) {
-                              if (!PathUtil.validName(name.value.text,
-                                  targetIsWindows)) {
-                                setState(() {
-                                  errorText = translate("Invalid folder name");
-                                });
-                                return;
-                              }
-                              late final bool created;
-                              try {
-                                created = await controller.createDir(PathUtil.join(
-                                  directoryPath,
-                                  name.value.text,
-                                  targetIsWindows,
-                                ), expectedSessionId: expectedSessionId);
-                              } catch (e) {
-                                if (!mounted ||
-                                    !_ffi.isCurrentSession(
-                                        expectedSessionId)) return;
-                                setState(() {
-                                  errorText = fileErrorText(e);
-                                });
-                                return;
-                              }
-                              if (!created ||
-                                  !mounted ||
-                                  !_ffi.isCurrentSession(
-                                      expectedSessionId)) return;
-                              close();
-                            }
-                          }
-
-                          cancel() => close(false);
-                          return CustomAlertDialog(
-                            title: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                SvgPicture.asset("assets/folder_new.svg",
-                                    colorFilter: svgColor(MyTheme.accent)),
-                                Text(
-                                  translate("Create Folder"),
-                                ).paddingOnly(
-                                  left: 10,
-                                ),
-                              ],
-                            ),
-                            content: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                TextFormField(
-                                  decoration: InputDecoration(
-                                    labelText: translate(
-                                      "Please enter the folder name",
-                                    ),
-                                    errorText: errorText,
-                                    errorMaxLines: 5,
-                                  ),
-                                  controller: name,
-                                  autofocus: true,
-                                  onChanged: (_) {
-                                    if (errorText != null &&
-                                        mounted &&
-                                        isCurrentSession) {
-                                      setState(() {
-                                        errorText = null;
-                                      });
-                                    }
-                                  },
-                                ),
-                              ],
-                            ),
-                            actions: [
-                              dialogButton(
-                                "Cancel",
-                                icon: Icon(Icons.close_rounded),
-                                onPressed: cancel,
-                                isOutline: true,
-                              ),
-                              dialogButton(
-                                "Ok",
-                                icon: Icon(Icons.done_rounded),
-                                onPressed: submit,
-                              ),
-                            ],
-                            onSubmit: submit,
-                            onCancel: cancel,
-                          );
-                        });
-                        unawaited(dialog.whenComplete(name.dispose));
-                      },
-                      child: SvgPicture.asset(
-                        "assets/folder_new.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
-                      color: Theme.of(context).cardColor,
-                      hoverColor: Theme.of(context).hoverColor,
-                    ),
-                    Obx(() => MenuButton(
-                          tooltip: translate('Delete'),
-                          onPressed: SelectedItems.valid(selectedItems.items)
-                              ? () async {
-                                  if (!isCurrentSession) return;
-                                  final completed = await (controller
-                                      .removeAction(selectedItems,
-                                          expectedSessionId:
-                                              expectedSessionId));
-                                  if (!completed ||
-                                      !mounted ||
-                                      !_ffi.isCurrentSession(
-                                          expectedSessionId)) return;
-                                  selectedItems.clear();
-                                }
-                              : null,
-                          child: SvgPicture.asset(
-                            "assets/trash.svg",
-                            colorFilter: svgColor(
-                                Theme.of(context).tabBarTheme.labelColor),
-                          ),
-                          color: Theme.of(context).cardColor,
-                          hoverColor: Theme.of(context).hoverColor,
-                        )),
-                    menu(isLocal: isLocal),
-                  ],
+          FileButtons(
+            isLocal: isLocal,
+            buttons: [
+              MenuButton(
+                tooltip: translate('Home'),
+                padding: EdgeInsets.only(
+                  right: 3,
                 ),
+                onPressed: () {
+                  controller.goToHomeDirectory(
+                      expectedSessionId: expectedSessionId);
+                },
+                child: SvgPicture.asset(
+                  "assets/home.svg",
+                  colorFilter:
+                      svgColor(Theme.of(context).tabBarTheme.labelColor),
+                ),
+                color: Theme.of(context).cardColor,
+                hoverColor: Theme.of(context).hoverColor,
               ),
+              MenuButton(
+                tooltip: translate('Create Folder'),
+                onPressed: () {
+                  if (!isCurrentSession) return;
+                  final directoryPath = controller.directory.value.path;
+                  final targetIsWindows =
+                      controller.options.value.isWindows;
+                  final name = TextEditingController();
+                  String? errorText;
+                  final dialog =
+                      _ffi.dialogManager.show((setState, close, context) {
+                    submit() async {
+                      if (!isCurrentSession) return;
+                      if (name.value.text.isNotEmpty) {
+                        if (!PathUtil.validName(name.value.text,
+                            targetIsWindows)) {
+                          setState(() {
+                            errorText = translate("Invalid folder name");
+                          });
+                          return;
+                        }
+                        late final bool created;
+                        try {
+                          created = await controller.createDir(PathUtil.join(
+                            directoryPath,
+                            name.value.text,
+                            targetIsWindows,
+                          ), expectedSessionId: expectedSessionId);
+                        } catch (e) {
+                          if (!mounted ||
+                              !_ffi.isCurrentSession(
+                                  expectedSessionId)) return;
+                          setState(() {
+                            errorText = fileErrorText(e);
+                          });
+                          return;
+                        }
+                        if (!created ||
+                            !mounted ||
+                            !_ffi.isCurrentSession(
+                                expectedSessionId)) return;
+                        close();
+                      }
+                    }
+
+                    cancel() => close(false);
+                    return CustomAlertDialog(
+                      title: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          SvgPicture.asset("assets/folder_new.svg",
+                              colorFilter: svgColor(MyTheme.accent)),
+                          Text(
+                            translate("Create Folder"),
+                          ).paddingOnly(
+                            left: 10,
+                          ),
+                        ],
+                      ),
+                      content: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          TextFormField(
+                            decoration: InputDecoration(
+                              labelText: translate(
+                                "Please enter the folder name",
+                              ),
+                              errorText: errorText,
+                              errorMaxLines: 5,
+                            ),
+                            controller: name,
+                            autofocus: true,
+                            onChanged: (_) {
+                              if (errorText != null &&
+                                  mounted &&
+                                  isCurrentSession) {
+                                setState(() {
+                                  errorText = null;
+                                });
+                              }
+                            },
+                          ),
+                        ],
+                      ),
+                      actions: [
+                        dialogButton(
+                          "Cancel",
+                          icon: Icon(Icons.close_rounded),
+                          onPressed: cancel,
+                          isOutline: true,
+                        ),
+                        dialogButton(
+                          "Ok",
+                          icon: Icon(Icons.done_rounded),
+                          onPressed: submit,
+                        ),
+                      ],
+                      onSubmit: submit,
+                      onCancel: cancel,
+                    );
+                  });
+                  unawaited(dialog.whenComplete(name.dispose));
+                },
+                child: SvgPicture.asset(
+                  "assets/folder_new.svg",
+                  colorFilter:
+                      svgColor(Theme.of(context).tabBarTheme.labelColor),
+                ),
+                color: Theme.of(context).cardColor,
+                hoverColor: Theme.of(context).hoverColor,
+              ),
+              Obx(() => MenuButton(
+                    tooltip: translate('Delete'),
+                    onPressed: SelectedItems.valid(selectedItems.items)
+                        ? () async {
+                            if (!isCurrentSession) return;
+                            final completed = await (controller
+                                .removeAction(selectedItems,
+                                    expectedSessionId:
+                                        expectedSessionId));
+                            if (!completed ||
+                                !mounted ||
+                                !_ffi.isCurrentSession(
+                                    expectedSessionId)) return;
+                            selectedItems.clear();
+                          }
+                        : null,
+                    child: SvgPicture.asset(
+                      "assets/trash.svg",
+                      colorFilter: svgColor(
+                          Theme.of(context).tabBarTheme.labelColor),
+                    ),
+                    color: Theme.of(context).cardColor,
+                    hoverColor: Theme.of(context).hoverColor,
+                  )),
+              menu(isLocal: isLocal),
+            ],
+            send: [
               if (isWeb)
                 Obx(() => ElevatedButton.icon(
                       style: ButtonStyle(

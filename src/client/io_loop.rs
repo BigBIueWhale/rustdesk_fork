@@ -31,6 +31,8 @@ use hbb_common::futures::{future::BoxFuture, stream::FuturesUnordered, FutureExt
 use super::recording::{RecordingAttempt, RecordingStatus};
 use super::network_return::{kind_of, Keeper, Next};
 use super::silence::{self, Silence};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use crate::clipboard::age::HostClip;
 use hbb_common::ResultType;
 use hbb_common::{
     allow_err,
@@ -55,7 +57,6 @@ use hbb_common::{
 use scrap::CodecFormat;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    ffi::c_void,
     num::NonZeroI64,
     path::PathBuf,
     sync::{
@@ -103,6 +104,8 @@ mod voice_call_tests;
 #[cfg(all(test, target_os = "linux", feature = "unix-file-copy-paste"))]
 mod hostile_host_tests;
 
+mod files_in;
+use files_in::FilesIn;
 mod transfer_queue;
 use transfer_queue::{NewTransfer, QueuedTransfer, TransferQueue};
 
@@ -416,15 +419,15 @@ async fn recv_voice_call_audio(voice_call: &mut Option<VoiceCallAudio>) -> Optio
     std::future::pending().await
 }
 
-// R-S11ed: this is the sole owner of the delayed OS-password sequence admitted by one
+// R-S11ed: this is the sole owner of the delayed click for a picture that was admitted by one
 // Remote/network round. Normal replacement and final teardown abort and await the exact task;
 // hard-drop still aborts it, and the task carries only that Remote's exact sender.
 #[derive(Default)]
-struct OwnedInputOsPasswordTask {
+struct OwnedWakingClickTask {
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
-impl OwnedInputOsPasswordTask {
+impl OwnedWakingClickTask {
     async fn replace<F>(&mut self, future: F)
     where
         F: std::future::Future<Output = ()> + Send + 'static,
@@ -442,13 +445,13 @@ impl OwnedInputOsPasswordTask {
             Ok(()) => {}
             Err(err) if err.is_cancelled() => {}
             Err(err) => {
-                log::error!("OS-password input task failed: {err}");
+                log::error!("the click for a picture failed: {err}");
             }
         }
     }
 }
 
-impl Drop for OwnedInputOsPasswordTask {
+impl Drop for OwnedWakingClickTask {
     fn drop(&mut self) {
         if let Some(task) = self.task.take() {
             task.abort();
@@ -607,6 +610,24 @@ struct ViewerFileWriteTracker {
     limits: ViewerFileWriteLimits,
     contexts: HashMap<u64, (ViewerFileWriteContext, usize)>,
     completions: FuturesUnordered<BoxFuture<'static, (u64, Result<(), FileFlowFailure>)>>,
+}
+
+/// Whether a download can take so many files now. What comes for one that has ended needs no room.
+fn has_room(jobs: &mut [fs::TransferJob], id: i32, files: usize) -> bool {
+    jobs.iter_mut().find(|job| job.id() == id).map_or(true, |job| job.has_room(files))
+}
+
+/// Waits until the drive has done what it had to do for one of the downloads.
+async fn next_saved(jobs: &mut [fs::TransferJob]) -> (i32, ResultType<()>) {
+    std::future::poll_fn(|context| {
+        for job in jobs.iter_mut().filter(|job| job.is_busy()) {
+            if let std::task::Poll::Ready(result) = job.poll_saved(context) {
+                return std::task::Poll::Ready((job.id(), result));
+            }
+        }
+        std::task::Poll::Pending
+    })
+    .await
 }
 
 /// Why the file transfer of this session cannot go on.
@@ -795,7 +816,7 @@ pub struct Remote<T: InvokeUiSession> {
     receiver: ViewerCommandReceiver,
     sender: ViewerCommandSender,
     video_refresh: ViewerVideoRefreshReceiver,
-    input_os_password_task: OwnedInputOsPasswordTask,
+    waking_click_task: OwnedWakingClickTask,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     clipboard_writer: Option<ClipboardWriter>,
     clip_peer: wire::Peer,
@@ -807,6 +828,14 @@ pub struct Remote<T: InvokeUiSession> {
     /// The newest copy of another peer that this one was offered.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     offered_copy: u64,
+    /// The clip that was on the host before this session, if it is newer than the one here. The host was asked
+    /// for it. It may take any time: its user may have to choose a session first, or it lists very many files. As
+    /// long as it does not say that nothing is there, the older clip from here must not replace the newer one.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    asked_clip: Option<HostClip>,
+    /// The copy that the host has announced, and that was made some time ago.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    told_clip: Option<HostClip>,
     /// When the user may be told next that a clip is still on its way.
     clip_hint_at: Option<Instant>,
     // Stop sending local audio to remote client.
@@ -817,6 +846,8 @@ pub struct Remote<T: InvokeUiSession> {
     // Transfers that have failed or were cancelled. What still arrives for them is ignored, so that the
     // user keeps the first reason.
     ended_jobs: HashSet<i32>,
+    /// What has come for downloads whose drive is still at work.
+    files_in: FilesIn,
     read_confirmations: fs::FileConfirmations,
     write_confirmations: fs::FileConfirmations,
     read_confirmation_checkpoint: Vec<fs::TransferJobMeta>,
@@ -868,6 +899,8 @@ pub struct Remote<T: InvokeUiSession> {
     has_shown_pictures: bool,
     /// For how many seconds a display has lacked memory.
     lacks_memory_for: usize,
+    /// What arrives now may have waited while the network was away (`Keeper::catches_up`).
+    catches_up: bool,
     chroma: Arc<RwLock<Option<Chroma>>>,
     recording: Option<Arc<RecordingAttempt>>,
     recording_changed: Arc<tokio::sync::Notify>,
@@ -1391,7 +1424,7 @@ impl<T: InvokeUiSession> Remote<T> {
             receiver,
             sender,
             video_refresh,
-            input_os_password_task: Default::default(),
+            waking_click_task: Default::default(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             clipboard_writer: None,
             clip_peer: Default::default(),
@@ -1404,10 +1437,15 @@ impl<T: InvokeUiSession> Remote<T> {
             },
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             offered_copy: 0,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            asked_clip: None,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            told_clip: None,
             clip_hint_at: None,
             read_jobs: Vec::new(),
             write_jobs: Vec::new(),
             ended_jobs: HashSet::new(),
+            files_in: Default::default(),
             read_confirmations: Default::default(),
             write_confirmations: Default::default(),
             read_confirmation_checkpoint: Vec::new(),
@@ -1450,6 +1488,7 @@ impl<T: InvokeUiSession> Remote<T> {
             no_picture_because: Default::default(),
             has_shown_pictures: false,
             lacks_memory_for: 0,
+            catches_up: false,
             chroma: Default::default(),
             recording: None,
             recording_changed: Arc::new(tokio::sync::Notify::new()),
@@ -1528,6 +1567,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 value.file_num,
                 "confirm file transfer",
             ),
+            Some(file_action::Union::AheadAnswers(value)) => {
+                ViewerFileWriteContext::control(Some(value.id), -1, "answer for announced files")
+            }
             Some(file_action::Union::Rename(value)) => {
                 ViewerFileWriteContext::control(Some(value.id), -1, "rename remote file")
             }
@@ -1823,6 +1865,8 @@ impl<T: InvokeUiSession> Remote<T> {
                         break;
                     }
                     let file_goes_on = self.read_jobs.iter().any(|job| job.is_read_step_ready());
+                    let drive_is_busy = self.write_jobs.iter().any(|job| job.is_busy());
+                    let takes_files = !self.files_in.is_full();
                     let handler = &self.handler;
                     let last = peer.remote_addr();
                     let find = || Client::find_again(handler.clone(), last).boxed();
@@ -1846,7 +1890,18 @@ impl<T: InvokeUiSession> Remote<T> {
                                 break;
                             }
                         }
-                        next = keeper.next(&mut peer, true, find), if terminal_output.may_read() => {
+                        saved = next_saved(&mut self.write_jobs), if drive_is_busy => {
+                            let goes_on = self.files_are_saved(
+                                Some(saved),
+                                &mut peer,
+                                #[cfg(not(target_os = "ios"))]
+                                clipboard_session.as_ref(),
+                            );
+                            if !goes_on.await {
+                                break;
+                            }
+                        }
+                        next = keeper.next(&mut peer, takes_files, find), if terminal_output.may_read() => {
                             let res = match next {
                                 Next::Read(res) => res,
                                 Next::LogIn => {
@@ -1897,6 +1952,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                     Ok(ref bytes) => {
                                         let received_at = std::time::Instant::now();
                                         last_recv_time = Instant::now();
+                                        self.catches_up = keeper.catches_up();
                                         self.data_count.fetch_add(bytes.len(), Ordering::Relaxed);
                                         #[cfg(not(target_os = "ios"))]
                                         let keep_running = self
@@ -1951,7 +2007,8 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         // One at a time, and only when the last request has left this computer.
-                        _ = std::future::ready(()), if self.file_writes.is_empty()
+                        // Before the login is answered, nobody knows what the host can do.
+                        _ = std::future::ready(()), if self.is_connected && self.file_writes.is_empty()
                             && self.transfers.has_next(self.retiring_transfers()) => {
                             if !self.start_next_transfer(&mut peer).await {
                                 break;
@@ -2115,14 +2172,14 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         _ = silence_timer.tick(), if self.is_connected => {
-                            let reads = terminal_output.may_read().then(|| peer.reads());
+                            let reads = (terminal_output.may_read() && takes_files).then(|| peer.reads());
                             if let Some(seconds) = self.silence.tick(reads) {
                                 self.handler.show_silence(Some(seconds));
                             }
                         }
                         _ = status_timer.tick() => {
-                            if !terminal_output.may_read() {
-                                // It is the window that is behind, and not the host that is silent.
+                            if !terminal_output.may_read() || !takes_files {
+                                // It is the window or the drive that is behind, and not the host that is silent.
                                 last_recv_time = Instant::now();
                             }
                             let elapsed = fps_instant.elapsed().as_millis();
@@ -2143,6 +2200,14 @@ impl<T: InvokeUiSession> Remote<T> {
                             for (id, file_num, error) in failed {
                                 goes_on = goes_on && self.fail_download(id, file_num, error, &mut peer).await;
                             }
+                            // A tick can have found that the drive is ready.
+                            goes_on = goes_on && self.files_are_saved(
+                                None,
+                                &mut peer,
+                                #[cfg(not(target_os = "ios"))]
+                                clipboard_session.as_ref(),
+                            )
+                            .await;
                             let waiting: Vec<_> = self.write_jobs.iter().filter_map(fs::TransferJob::waiting_digest).collect();
                             for digest in waiting {
                                 goes_on = goes_on && self.take_download_digest(digest, &mut peer).await;
@@ -2239,6 +2304,11 @@ impl<T: InvokeUiSession> Remote<T> {
         if self.handler.is_default() && _set_disconnected_ok {
             crate::clipboard::try_empty_clipboard_files(ClipboardSide::Client, self.client_conn_id);
         }
+        // The program may end after the last window. What has arrived is on the drive then.
+        let jobs = std::mem::take(&mut self.write_jobs);
+        if let Err(error) = tokio::task::spawn_blocking(move || jobs.into_iter().for_each(fs::TransferJob::end)).await {
+            log::error!("The files of the downloads are not saved: {error}");
+        }
     }
 
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -2258,7 +2328,9 @@ impl<T: InvokeUiSession> Remote<T> {
             // Only names on this computer. The host has no use for them.
             clipboard::ClipboardFile::Files { .. } => {}
             clip => {
-                if self.is_connected && self.file_clipboard_open() {
+                // Files that are older than the clip of the host wait until that is here.
+                let waits = self.waits_for_asked_clip() && matches!(clip, clipboard::ClipboardFile::FormatList { .. });
+                if self.is_connected && self.file_clipboard_open() && !waits {
                     #[cfg(target_os = "windows")]
                     if let Err(e) = ContextSend::make_sure_enabled() {
                         log::error!("failed to restart clipboard context: {}", e);
@@ -2312,6 +2384,9 @@ impl<T: InvokeUiSession> Remote<T> {
 
         if !self.is_connected || !self.file_clipboard_open() {
             self.file_clipboard_open_since = None;
+            return;
+        }
+        if self.waits_for_asked_clip() {
             return;
         }
         let since = self
@@ -2510,7 +2585,7 @@ impl<T: InvokeUiSession> Remote<T> {
         if let Some(attempt) = &self.recording {
             attempt.stop();
         }
-        self.input_os_password_task.stop_and_join().await;
+        self.waking_click_task.stop_and_join().await;
         let mut workers = Vec::with_capacity(self.video_threads.len());
         if let Some(mut voice_call_audio) = self.voice_call_audio.take() {
             voice_call_audio.stop();
@@ -2715,15 +2790,83 @@ impl<T: InvokeUiSession> Remote<T> {
         if !self.is_connected || !is_from_another || newest.number == self.offered_copy {
             return;
         }
-        let (version, platform) = {
-            let lc = self.handler.lc.read().unwrap();
-            let Some(peer) = lc.peer_info.as_ref() else {
-                return;
-            };
-            (peer.version.clone(), peer.platform.clone())
-        };
         self.offered_copy = newest.number;
-        self.send_initial_clipboard(version, platform);
+        self.send_initial_clipboard();
+    }
+
+    /// Two computers have a clip when a session begins, and the newest one wins. The host gets the one that is
+    /// here, or is asked for its own.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    async fn exchange_first_clips(&mut self, age: Option<ClipAge>, peer: &mut Stream) -> ResultType<()> {
+        self.offered_copy = crate::clipboard::newest_copy().number;
+        let is_open = self.handler.get_permission_config().waits_for_copy(true);
+        // Only the ages. They tell later why one of the two has won.
+        log::info!("copied on the host: {age:?}, here: {:?}", crate::clipboard::age::of_own_clip());
+        match HostClip::wanted(age.as_ref()).filter(|_| is_open) {
+            Some(clip) => {
+                self.asked_clip = Some(clip);
+                peer.send(&wire::wanted(crate::clipboard::age::of_own_clip())).await
+            }
+            None => {
+                self.send_initial_clipboard();
+                Ok(())
+            }
+        }
+    }
+
+    /// The host has something newer that it cannot send, or that was copied just now. What is here must not
+    /// replace that.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn leave_newer_clip(&mut self) {
+        let Some(clip) = self.asked_clip.take() else { return };
+        #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+        if clip.is_still_wanted() {
+            self.unannounced_files = None;
+        }
+        log::info!("the host keeps what was copied there: {:?}", clip.age());
+    }
+
+    /// The host has nothing to give. Then it gets what is here.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn give_up_asked_clip(&mut self) {
+        if self.asked_clip.take().is_some() {
+            self.send_initial_clipboard();
+        }
+    }
+
+    /// A clip or files come from the host. Returns whether they may replace what is here.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn takes_copy(&mut self) -> bool {
+        let asked = self.asked_clip.take();
+        let told = self.told_clip.take();
+        // What this session may not put on the clipboard changes nothing here.
+        if !self.handler.get_permission_config().waits_for_copy(true) {
+            return true;
+        }
+        // What the host has said last counts. Something else can have been copied there since the login.
+        let older = told.or(asked);
+        if older.is_some_and(|clip| !clip.is_still_wanted()) {
+            log::info!("something newer than the clip of the host was copied here");
+            return false;
+        }
+        // The files that wait here were copied before that.
+        #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+        {
+            self.unannounced_files = None;
+        }
+        crate::clipboard::age::brings(older.map_or_else(crate::clipboard::age::just_now, |clip| clip.copied()));
+        if let Some(clip) = older.filter(|clip| asked.is_some() && clip.is_new_to_user(&self.handler.get_id())) {
+            let ago = crate::clipboard::age::in_words(&clip.age()).map_or(String::new(), |age| format!(" {age} ago"));
+            self.handler
+                .toast(&format!("What was copied on the remote computer{ago} can be pasted here now."));
+        }
+        true
+    }
+
+    /// Whether files that are announced here now are older than the clip that the host was asked for.
+    #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+    fn waits_for_asked_clip(&self) -> bool {
+        self.asked_clip.is_some_and(|clip| clip.is_still_wanted())
     }
 
     /// Gives up the rest of what is on its way if it may not be sent any more.
@@ -2751,7 +2894,14 @@ impl<T: InvokeUiSession> Remote<T> {
     /// Sends what was copied before the session began. This has a thread of its own, because the picture
     /// and the input must not wait for the program that owns the clipboard.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    fn send_initial_clipboard(&self, peer_version: String, peer_platform: String) {
+    fn send_initial_clipboard(&self) {
+        let (peer_version, peer_platform) = {
+            let lc = self.handler.lc.read().unwrap();
+            let Some(peer) = lc.peer_info.as_ref() else {
+                return;
+            };
+            (peer.version.clone(), peer.platform.clone())
+        };
         let sender = self.sender.clone();
         let config = self.handler.get_permission_config();
         #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -2769,7 +2919,10 @@ impl<T: InvokeUiSession> Remote<T> {
                 return;
             }
             // The user may paste at once.
-            send(wire::news(clipboard_news::Kind::Copied));
+            send(match crate::clipboard::age::of_clip() {
+                Some(age) => wire::news_of_copy(age),
+                None => wire::news(clipboard_news::Kind::Copied),
+            });
             // A clip that another peer has just sent may still be on its way to the clipboard.
             let (set, is_set) = std::sync::mpsc::channel::<()>();
             crate::clipboard::after_clipboard_updates(move || drop(set));
@@ -2795,13 +2948,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     .handle_login_from_ui(password, remember, peer)
                     .await;
             }
-            Data::InputOsPassword { password, activate } => {
-                let sequence =
-                    client::prepare_input_os_password_sequence(password, activate, &self.handler);
-                let sender = self.sender.clone();
-                self.input_os_password_task
-                    .replace(client::run_input_os_password_sequence(sequence, sender))
-                    .await;
+            Data::WakingClick => {
+                let click = client::prepare_waking_click(&self.handler);
+                self.waking_click_task.replace(client::run_waking_click(click, self.sender.clone())).await;
             }
             #[cfg(all(target_os = "windows", not(feature = "flutter")))]
             Data::ToggleClipboardFile => {
@@ -3249,6 +3398,8 @@ impl<T: InvokeUiSession> Remote<T> {
 
     async fn cancel_transfer_job(&mut self, id: i32, peer: &mut Stream) -> bool {
         self.transfers.cancelled(id);
+        self.files_in.forget_job(id);
+        peer.tcp().withhold_reports(self.files_in.has_enough());
         self.changed_names.remove(&id);
         self.read_confirmations.cancel(id);
         self.write_confirmations.cancel(id);
@@ -3276,6 +3427,36 @@ impl<T: InvokeUiSession> Remote<T> {
             );
         }
         sent
+    }
+
+    /// The host asks about files of a download before their turn.
+    async fn take_files_ahead(&mut self, ahead: FileTransferAhead, peer: &mut Stream) -> bool {
+        let Some(job) = fs::get_job(ahead.id, &mut self.write_jobs) else { return true };
+        // What the user has decided is known here, whatever the host says.
+        let (overwrite, resumes) = (job.default_overwrite_strategy(), job.is_resume);
+        match job.look_ahead(&ahead, overwrite, resumes).await {
+            Ok(answers) => {
+                let mut action = FileAction::new();
+                action.set_ahead_answers(answers);
+                let mut message = Message::new();
+                message.set_file_action(action);
+                self.send_tracked_file_action(peer, &message).await
+            }
+            Err(error) => {
+                let file_num = job.file_num();
+                self.fail_download(ahead.id, file_num, fs::explain(&error, fs::Task::Write), peer).await
+            }
+        }
+    }
+
+    async fn take_bundle(&mut self, bundle: FileTransferBundle, peer: &mut Stream) -> bool {
+        let Some(job) = fs::get_job(bundle.id, &mut self.write_jobs) else { return true };
+        let (id, file_num) = (bundle.id, bundle.files.first().copied().unwrap_or(0));
+        if let Err(error) = job.write_bundle(bundle).await {
+            return self.fail_download(id, file_num, fs::explain(&error, fs::Task::Write), peer).await;
+        }
+        self.update_jobs_status();
+        true
     }
 
     /// The host announces the next file of a download.
@@ -3556,6 +3737,7 @@ impl<T: InvokeUiSession> Remote<T> {
             job
         };
         if let Some(saved) = saved { job.restore(&saved); }
+        if self.handler.lc.read().unwrap().takes_files_ahead() { job.announce_ahead(); }
         Ok(job)
     }
 
@@ -3672,6 +3854,23 @@ impl<T: InvokeUiSession> Remote<T> {
             Ok(()) => true,
             Err(error) => self.record_file_flow_failure(context, error.to_string()),
         }
+    }
+
+    /// The host has compared a file that this viewer wants to continue.
+    async fn begin_file_at(&mut self, start: FileTransferStart, peer: &mut Stream) -> bool {
+        if let Some(job) = fs::get_job(start.id, &mut self.read_jobs) {
+            if let Err(error) = job.begins_at(&start).await {
+                fs::remove_job(start.id, &mut self.read_jobs);
+                let context = ViewerFileWriteContext::control(Some(start.id), start.file_num, "begin a file again");
+                return self.record_file_flow_failure(context, fs::explain(&error, fs::Task::Read));
+            }
+            self.timer = crate::rustdesk_interval(time::interval(crate::common::FILE_CLOCK));
+        } else if let Some(job) = fs::get_job(start.id, &mut self.write_jobs) {
+            if let Err(error) = job.begins_at(&start).await {
+                return self.fail_download(start.id, start.file_num, fs::explain(&error, fs::Task::Write), peer).await;
+            }
+        }
+        true
     }
 
     async fn complete_file_confirmation(
@@ -4013,6 +4212,20 @@ impl<T: InvokeUiSession> Remote<T> {
                 return false;
             }
         };
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if wire::is_nothing(&msg_in) {
+            // It can also mean that no files are there, and the answer to an earlier question is still on its way.
+            self.told_clip = wire::age_of_kept_clip(&msg_in).map(|age| HostClip::told(&age));
+            if self.told_clip.is_some() {
+                self.leave_newer_clip();
+            }
+            self.give_up_asked_clip();
+        } else if let Some(age) = wire::age_of_copy(&msg_in) {
+            self.told_clip = age.map(|age| HostClip::told(&age));
+            if self.told_clip.is_none() {
+                self.leave_newer_clip();
+            }
+        }
         let whole = self.clips_in.receive(msg_in);
         if self.clips_in.take_news_of_files() {
             #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -4021,6 +4234,66 @@ impl<T: InvokeUiSession> Remote<T> {
         let Some(msg_in) = whole else {
             return true;
         };
+        let jobs = &mut self.write_jobs;
+        let Some(msg_in) = self.files_in.admit(msg_in, |id, files| has_room(jobs, id, files)) else {
+            peer.tcp().withhold_reports(self.files_in.has_enough());
+            return true;
+        };
+        self.handle_message(
+            msg_in,
+            received_at,
+            peer,
+            #[cfg(not(target_os = "ios"))]
+            clipboard_session,
+        )
+        .await
+    }
+
+    /// The drive has done something for a download, which may take what has come for it meanwhile. Returns whether the
+    /// session goes on.
+    async fn files_are_saved(
+        &mut self,
+        saved: Option<(i32, ResultType<()>)>,
+        peer: &mut Stream,
+        #[cfg(not(target_os = "ios"))] clipboard_session: Option<&ClientClipboardSession>,
+    ) -> bool {
+        if let Some((id, Err(error))) = saved {
+            let file_num = fs::get_job(id, &mut self.write_jobs).map_or(-1, |job| job.file_num());
+            if !self.fail_download(id, file_num, fs::explain(&error, fs::Task::Write), peer).await {
+                return false;
+            }
+        }
+        loop {
+            let jobs = &mut self.write_jobs;
+            let message = self.files_in.next(|id, files| has_room(jobs, id, files));
+            peer.tcp().withhold_reports(self.files_in.has_enough());
+            let Some(message) = message else {
+                return true;
+            };
+            let goes_on = self.handle_message(
+                message,
+                std::time::Instant::now(),
+                peer,
+                #[cfg(not(target_os = "ios"))]
+                clipboard_session,
+            );
+            if !goes_on.await {
+                return false;
+            }
+        }
+    }
+
+    async fn handle_message(
+        &mut self,
+        msg_in: Message,
+        received_at: std::time::Instant,
+        peer: &mut Stream,
+        #[cfg(not(target_os = "ios"))] clipboard_session: Option<&ClientClipboardSession>,
+    ) -> bool {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if wire::brings_copy(&msg_in) && !self.takes_copy() {
+            return true;
+        }
         {
             match msg_in.union {
                 Some(message::Union::VideoFrame(vf)) => {
@@ -4215,6 +4488,8 @@ impl<T: InvokeUiSession> Remote<T> {
                         self.video_receipts = receipts;
                         let peer_version = pi.version.clone();
                         let peer_platform = pi.platform.clone();
+                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                        let clipboard_age = pi.clipboard_age.clone().into_option();
                         self.set_peer_info(&pi);
                         if self.handler.is_view_camera() {
                             if !self.check_view_camera_support(&peer_version, &peer_platform) {
@@ -4228,6 +4503,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 return false;
                             }
                         }
+                        let waits_for_logon = crate::ui_session_interface::waits_for_logon(&pi);
                         // The window shows it when it has taken away what it showed while connecting.
                         let missing = self.handler.lc.read().unwrap().missing_administrator_rights(&pi);
                         pi.features.mut_or_insert_default().no_administrator = missing.unwrap_or_default();
@@ -4269,9 +4545,9 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
 
                             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                            {
-                                self.offered_copy = crate::clipboard::newest_copy().number;
-                                self.send_initial_clipboard(peer_version, peer_platform);
+                            if let Err(err) = self.exchange_first_clips(clipboard_age, peer).await {
+                                log::error!("failed to ask the host for its clip: {err}");
+                                return false;
                             }
                             // Android sends its clip itself when the app is in front.
 
@@ -4283,7 +4559,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             crate::flutter::update_file_clipboard_required();
                         }
 
-                        if self.handler.is_file_transfer() {
+                        if self.handler.is_file_transfer() && !waits_for_logon {
                             let session = self.handler.lc.read().unwrap().session_id;
                             self.transfer_list = TransferList::claim(self.handler.get_id(), session);
                             if self.transfer_list.is_some() {
@@ -4475,7 +4751,8 @@ impl<T: InvokeUiSession> Remote<T> {
                                         if let Some(overwrite) = job.continues(&digest, host_tells) {
                                             overwrite_strategy = Some(overwrite);
                                         }
-                                        if digest.is_identical { offset = digest.transferred_size; }
+                                        // An older host does not know what a later part is, and would begin the file with it.
+                                        if digest.is_identical && host_tells { offset = digest.transferred_size; }
                                         job.resume_offset = offset;
                                         if let Some(overwrite) = overwrite_strategy {
                                             if overwrite {
@@ -4524,6 +4801,25 @@ impl<T: InvokeUiSession> Remote<T> {
                                 return self.take_download_digest(digest, peer).await;
                             }
                         }
+                        Some(file_response::Union::Ahead(FileTransferAhead { id, .. }))
+                            | Some(file_response::Union::Bundle(FileTransferBundle { id, .. }))
+                            if self.write_confirmations.contains(id) =>
+                        {
+                            self.write_confirmations.cancel(id);
+                            return self.record_file_flow_failure(
+                                ViewerFileWriteContext::control(Some(id), -1, "receive files ahead"),
+                                "files arrived before confirmation completed",
+                            );
+                        }
+                        Some(file_response::Union::Ahead(ahead)) => {
+                            return self.take_files_ahead(ahead, peer).await;
+                        }
+                        Some(file_response::Union::Bundle(bundle)) => {
+                            return self.take_bundle(bundle, peer).await;
+                        }
+                        Some(file_response::Union::Start(start)) => {
+                            return self.begin_file_at(start, peer).await;
+                        }
                         Some(file_response::Union::Block(block)) => {
                             if self.write_confirmations.contains(block.id) {
                                 self.write_confirmations.cancel(block.id);
@@ -4553,6 +4849,17 @@ impl<T: InvokeUiSession> Remote<T> {
                             log::warn!("the host ended upload {} too early", d.id);
                         }
                         Some(file_response::Union::Done(d)) => {
+                            let mut finished = Ok(());
+                            if let Some(job) = fs::get_job(d.id, &mut self.write_jobs) {
+                                finished = job.finish_files(d.file_num).await;
+                                if finished.is_ok() && job.is_busy() {
+                                    // The last files get their names. This message comes once more after that.
+                                    let mut message = Message::new();
+                                    message.mut_file_response().set_done(d.clone());
+                                    self.files_in.put_back(d.id, message);
+                                    return true;
+                                }
+                            }
                             self.transfers.ended(d.id);
                             if self.write_confirmations.contains(d.id) {
                                 self.write_confirmations.cancel(d.id);
@@ -4563,7 +4870,11 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                             let err =
                                 if let Some(mut job) = fs::remove_job(d.id, &mut self.write_jobs) {
-                                    match job.finalize_write(d.file_num).await {
+                                    let finalized = match finished {
+                                        Ok(()) => job.finalize_write(d.file_num).await,
+                                        Err(error) => Err(error),
+                                    };
+                                    match finalized {
                                         Ok(()) => job.job_error(),
                                         Err(error) => {
                                             let mut error = fs::explain(&error, fs::Task::Write);
@@ -4882,7 +5193,8 @@ impl<T: InvokeUiSession> Remote<T> {
                     _ => {}
                 },
                 Some(message::Union::TestDelay(t)) => {
-                    if self.silence.is_back() {
+                    // What arrives before that may be from before the outage, also a question of the host.
+                    if !self.catches_up && self.silence.is_back() {
                         self.handler.show_silence(None);
                     }
                     self.handler.handle_test_delay(t, peer).await;
@@ -4924,6 +5236,23 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 }
                 Some(message::Union::FileAction(action)) => match action.union {
+                    Some(file_action::Union::AheadAnswers(answers)) => {
+                        let id = answers.id;
+                        if self.file_confirmation_pending(id) {
+                            self.read_confirmations.cancel(id);
+                            self.write_confirmations.cancel(id);
+                            return self.record_file_flow_failure(
+                                ViewerFileWriteContext::control(Some(id), -1, "take answers for announced files"),
+                                "file confirmation is already pending",
+                            );
+                        }
+                        let Some(job) = fs::get_job(id, &mut self.read_jobs) else { return true };
+                        if let Err(error) = job.take_answers_ahead(&answers) {
+                            let file_num = job.file_num();
+                            if !self.cancel_transfer_job(id, peer).await { return false; }
+                            self.handle_job_status(id, file_num, Some(error.to_string()));
+                        }
+                    }
                     Some(file_action::Union::SendConfirm(c)) => {
                         if self.file_confirmation_pending(c.id) {
                             self.read_confirmations.cancel(c.id);
@@ -5783,15 +6112,9 @@ impl<T: InvokeUiSession> Remote<T> {
             picture.clone(),
             // An older host would send more meanwhile, and all of that would wait.
             self.video_receipts == Some(VideoReceipts::Exact),
-            move |display: usize,
-                  data: &mut scrap::ImageRgb,
-                  _texture: *mut c_void,
-                  pixelbuffer: bool| {
+            move |display: usize, data: &mut scrap::ImageRgb| {
                 *decoder_frame_count.write().unwrap() += 1;
-                if pixelbuffer {
-                    handler.on_rgba(display, data)?;
-                }
-                Ok(())
+                handler.on_rgba(display, data)
             },
         );
         let video_thread = VideoThread {
@@ -6492,18 +6815,14 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn r_s11e148_os_password_input_is_cancelled_and_joined_before_round_replacement() {
-        let mut owner = OwnedInputOsPasswordTask::default();
+    async fn r_s11e148_waking_click_is_cancelled_and_joined_before_round_replacement() {
+        let mut owner = OwnedWakingClickTask::default();
         let (old_sender, mut old_receiver) = client::viewer_command_channel();
         let (replacement_sender, mut replacement_receiver) = client::viewer_command_channel();
 
         owner
-            .replace(client::run_input_os_password_sequence(
-                client::prepare_input_os_password_sequence(
-                    "test-password".to_owned(),
-                    true,
-                    &InputSequenceTestInterface::default(),
-                ),
+            .replace(client::run_waking_click(
+                client::prepare_waking_click(&InputSequenceTestInterface::default()),
                 old_sender,
             ))
             .await;

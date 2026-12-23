@@ -248,8 +248,9 @@ impl FileClipboardExchange {
 
     /// A piece of an answer has come, so nobody has to give up waiting for it. A large one takes longer than the deadline on a slow
     /// line.
-    pub(crate) fn answer_is_coming(&mut self) {
-        let now = Instant::now();
+    pub(crate) fn answer_is_coming(&mut self) { self.answer_comes_at(Instant::now()) }
+
+    fn answer_comes_at(&mut self, now: Instant) {
         let requests = self.contents_requests.iter_mut().map(|request| (request.asked, &mut request.deadline))
             .chain(self.list_requests.iter_mut().map(|request| (request.asked, &mut request.deadline)));
         for (asked, deadline) in requests.filter(|(_, deadline)| **deadline > now) {
@@ -639,12 +640,13 @@ mod tests {
         assert!(exchange.list_requests[0].deadline >= now + RESPONSE_DEADLINE);
         assert!(exchange.admit(&contents(1, 100)).is_err(), "nobody waits for it any more");
         // A peer that sends a little now and then holds nobody for ever.
-        let long_ago = now.checked_sub(LONGEST_ANSWER - Duration::from_secs(5)).unwrap();
+        // A computer that has just been started knows no moment ten minutes ago, so this one is later.
         exchange.record_local(&contents_request(3, 2, 100));
-        exchange.contents_requests[1].asked = long_ago;
-        exchange.contents_requests[1].deadline = now + Duration::from_secs(1);
-        exchange.answer_is_coming();
-        assert_eq!(exchange.contents_requests[1].deadline, long_ago + LONGEST_ANSWER);
+        let asked = exchange.contents_requests[1].asked;
+        let later = asked + LONGEST_ANSWER - Duration::from_secs(5);
+        exchange.contents_requests[1].deadline = later + Duration::from_secs(1);
+        exchange.answer_comes_at(later);
+        assert_eq!(exchange.contents_requests[1].deadline, asked + LONGEST_ANSWER);
         assert!(exchange.admit(&contents(2, 100)).is_ok());
     }
 }

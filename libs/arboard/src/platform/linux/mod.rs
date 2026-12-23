@@ -112,6 +112,14 @@ impl Clipboard {
 		}
 	}
 
+	pub(crate) fn note_on_window(&self, name: &str, data: &[u8]) -> Result<(), Error> {
+		match self {
+			Self::X11(clipboard) => clipboard.note_on_window(name, data),
+			#[cfg(feature = "wayland-data-control")]
+			Self::WlDataControl(_) => Ok(()),
+		}
+	}
+
 	pub(crate) fn new() -> Result<Self, Error> {
 		#[cfg(feature = "wayland-data-control")]
 		{

@@ -22,7 +22,7 @@ computers and in an emulator. Nobody has used it on real devices yet. macOS and 
 | --- | --- | --- | --- |
 | Linux, x86_64, Xorg | used | used | A Debian package. Two builds from the same source are equal. |
 | Linux, Wayland | used with GNOME 46 to 50 and Plasma 6.6 | used with Plasma 6.6, read with GNOME | In the same package. Never tried with a real graphics card. See "Linux". |
-| Windows 11, x86_64 | used | used | A setup program and an MSI, without a signature. Not built twice yet to compare. Windows 10 not tried. |
+| Windows 11, x86_64 | used | used | A setup program and an MSI, without a signature. Two builds from the same source are equal. Windows 10 not tried. |
 | Android, arm64 | used in emulators with Android 11, 14 and 16; the arm64 code itself on 11 and 14, translated | the same, arm64 on 14 | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
 | macOS | read | read | The source is kept in step. No computer to build it on. |
 | iOS | not offered | read | As macOS. |
@@ -79,6 +79,11 @@ A Windows 11 and a Debian 12 computer, each controlling the other:
 - the sound and the camera of the Windows computer, seen and heard from Linux; a voice call in both directions
 - the file manager from Windows to Linux over a line of 10 Mbit/s: 200 MB, 5,000 small files, two downloads of which one was cancelled, and the
   cable out for ten seconds; a tunnel with 300 MB
+- the file manager in both directions with either one as the viewer, 40 ms apart: 3,000 small files in four to eight seconds, 186 MB in many
+  sizes, sticks with FAT32 and exFAT, a drive of 3 MB/s with other folders opened meanwhile, a transfer that was cancelled, a window that was
+  closed and opened again, and the cable out for 20 seconds
+- the power of the Windows computer cut in the middle of an upload, nine times on NTFS, exFAT and FAT32, once with minutes at the login screen
+  after it, and that of the viewer's computer in the middle of a download: the transfer went on by itself, and all 3,000 files arrived whole
 - the file manager and the terminal of Windows with ordinary and with administrator rights: files and folders below `Program Files`, one with a
   path of 382 characters, created, renamed and deleted, an installer started in the terminal, and the files three seconds after a restart. A
   standard user gets ordinary rights and reads why. Nothing of a session runs on after it.
@@ -367,6 +372,17 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   the host's real loop over a delayed connection, not yet used)
 - After an outage the picture is fresh within 2.5 seconds because the session goes on with a new connection. TCP alone would take
   longer to notice that the network is back.
+- If the old connection speaks again after an outage, it first delivers what has waited in it. So the viewer asks something on it and
+  goes on looking for a new one until the answer comes, behind all that. The faster one wins, and until then the window says that the
+  computer does not answer. Files, a terminal and a tunnel stay with the old connection if that speaks first. (tested with real code
+  on both sides and a modelled network, not yet used) A line that falls silent for more than three seconds again and again moves the
+  session each time, for the price of a key frame.
+- Beside a paste the pictures get up to a third of the line. (used: 13 to 15 a second at 4 Mbit/s) The quality falls only if pictures
+  have to wait and use a real part of the line, and then comes back to what it was before the paste. If one of two viewers pastes, the
+  rate for both follows what his line takes. (both simulated, not yet used)
+- Open: on a line of 1 Mbit/s one piece of a paste takes half a second, and a letter that is typed beside it 1 to 2 seconds. If the
+  paste goes from the viewer to the host on 2 Mbit/s or less, the answers behind it look like a bad network, and only some 4 pictures a
+  second come. (the first one used, the second simulated)
 - The viewer decodes only the displays that its windows show.
 - A viewer whose decoder or window is slower than the line gets no queue: it tells the host which pictures its decoder has taken, and
   the host lets no more wait there than it takes in a round trip. The decoder waits until the window has taken the last picture, so a
@@ -458,7 +474,7 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   rate lower than necessary (`RttCalculator` in `src/server/video_qos.rs`). The picture stays fresh. `FramePacer` measures the way
   itself and could tell it.
 - No measurement of the time from capture to the visible picture exists for Windows, macOS, Android or iOS.
-- Only software VP8 and VP9 are used. See "Functions that are missing".
+- Only VP8 and VP9 in software are used, on purpose: see "Left out on purpose".
 
 ## Keyboard and mouse
 
@@ -489,6 +505,25 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 - A controlled phone sends the text that was copied on it when the user of the viewer leaves the picture. Only then the phone
   looks at its clipboard, because Android shows it only to the app that has the focus. A person at the phone reads "RustDesk
   pasted from your clipboard" then. (used from Linux with Android 14 and 16 in an emulator: 0.2 seconds)
+- When a session begins, the newest copy wins, whichever computer it is on. What was copied at the office can be pasted at home:
+  text, pictures, files and folders. The viewer says so, with the age. A clip keeps its age on its way, so nothing old comes
+  back after a reconnect or goes on to another computer, and in doubt the viewer keeps its own. This needs the same version on
+  both sides. (used between Linux desktops with X11, with two sessions, with an interruption of 75 seconds during which both sides
+  copied, and with a host as in a container, without service and logind: a quarter of a second after connecting. Used with Windows
+  11 as the host and as the viewer of a Linux computer, also in the first session after a start of the service, after the loss of the
+  connection manager and over an interruption. Used with Plasma 6.6 on Wayland as the viewer and as the host)
+- It does not matter how long the host needs for its answer. Only a host that has nothing gets the older clip of the viewer. While the
+  user chooses between several sessions of a Windows host, nothing is exchanged. (used with the choice made after 20 seconds, and made
+  by itself after an interruption)
+- What a session has brought to a computer keeps its age there, also files on Windows. A newer text on a second computer wins over them.
+  (used with a Windows viewer of two computers) A viewer gets what another viewer has brought to the host, except files. (used on Linux;
+  on Windows with two viewers whose newer text wins; there the text of the first one for the second one is only tested)
+- A newer clip that the host cannot send, such as a drawing of one program, stays there; the older one of the viewer does not replace it.
+  (used on Linux and Windows)
+- A secret of a password manager keeps its mark on the other computer. When the manager puts an empty text with the same mark in its
+  place, as KeePassXC does, it disappears there as well, as long as the session lasts. (used with KeePassXC on Linux; on Windows with
+  the same formats, not with the program)
+- A program that hangs while it has the clipboard does not hold up the next copy. (used on Linux with X11)
 - Several computers: what was copied on one is there to paste on the next one that the user enters. Files are the exception.
 - A clip can have 256 MiB, on Windows 90 MiB for the list of files, which are about 159,000 files. Large ones travel in parts
   beside input and picture. A clip never ends a session.
@@ -503,6 +538,9 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
   (tested on Linux; the notice has not been seen on Windows)
 - A paste that the other computer does not serve ends at once. A Windows program can read any length of a pasted file at once.
   (tested on Linux; the part in C is only type-checked)
+- Many small files of a pasted folder come without a pause between them: when a program reads them in their order, up to 32 are
+  asked for ahead, also from an older computer. A slow line gets fewer, because the picture uses it too. (used between two Linux
+  computers with 40 ms of delay: 3,000 files in five seconds; on Windows only type-checked)
 - On Linux, copied files are found under any name, also with `%`, `#` or `?` in it, and in all forms in which programs write
   their list. (tested with an emulated X server, not with the file managers themselves)
 - On Wayland, no program can end ours or hold up the clipboard: not by adding a type to its copy while that is read, not by asking for ours without
@@ -516,8 +554,23 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 - A path of more than 259 characters inside of a copied folder can be pasted on Linux and macOS, also if it was copied on Windows. (used
   on Linux) On Windows it is left out and named, because the Explorer takes the list in a format that has no more room. The file
   transfer has no such limit.
-- What was copied on a controlled computer or phone before the login does not come to the viewer. The host only reports
-  what is copied from then on, and the clip that the viewer brings replaces the older one.
+- A controlled phone can give an older copy only if the viewer has nothing or something still older, and only when its user
+  leaves the picture. When a session begins, the phone gets the text of the viewer without being asked for its own: Android
+  would have to take the focus from the app in front for that.
+- A phone as the viewer does not ask for what was copied on the computer before; it sends its own text. An app that is not in
+  front sees an empty clipboard, so "nothing is here" must first be told apart from "Android does not say".
+- On macOS a program knows the age of a clip only from its own start. What was copied at the viewer before that wins over the clip of
+  the host, also if it is older. It is the same on Windows and Wayland, and on X11 with programs that do not say since when they have the
+  clipboard, if no host of the same desktop runs beside the viewer that could say it.
+- A host on Windows takes a text or a picture that a viewer on the same computer has brought for newly copied: Windows does not show it
+  our mark. A third computer that connects then can get something older than its own clip. Files are only taken for newer than the clip
+  before them, if the viewer is the installed program. (read; the files tested)
+- Plasma never leaves the clipboard empty: it puts something from its history there. That counts as copied at an unknown time, so the
+  viewer keeps it. (used)
+- A password manager that only empties the clipboard, without a mark, does not take its secret back from the other computer.
+- Something that puts a clip back without saying so, such as the tools of a virtual machine, makes it look new.
+- After a password manager at the viewer has emptied the clipboard, that counts as the newest copy there: something older of the host does not
+  come by itself. A secret that the viewer has brought stays on the host if the session ends before the manager empties the clipboard.
 - A controlled phone sends its clipboard only while Input Control is on and the screen is unlocked. Pictures stay on it.
   Never used: a phone, Windows or macOS as the viewer of a phone from which something is copied.
 - The iOS viewer gets text only.
@@ -543,7 +596,23 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
   used)
 - A transfer does its next step as soon as the line has taken the last one. A Windows host reads a file only as fast as the line
   takes it. (used)
-- Small files are written to the drive in groups. After a power failure, a file that has its name has its content.
+- Many small files go as fast as large ones, also over a line that is slow to answer: up to 256 files are announced ahead, and
+  small ones share a message. Before a file is written, the receiver looks again whether there is one with its name. With an
+  older computer on the other side, each file waits for its answer. (used between two Linux computers with 40 ms of delay: 3,000
+  files in two seconds, also with the cable pulled for 40 seconds, and with Windows on either side; tested in thousands of random
+  courses with interruptions)
+- Small files are written to the drive in groups. After a power failure, a file that has its name has its content, and a
+  transfer goes on at the first file that has none. An unfinished file that has its size without its content begins again. (used with
+  Linux and Windows computers that were reset, also with FAT, and tested with an emulated power cut at random places)
+- A drive may be slower than the line. The computer that receives goes on answering while it saves, takes no more than some
+  megabytes ahead, and a cancellation works at once. A large file goes to the drive while it arrives, so the progress is
+  what is saved. (used on Linux and Windows with a drive of 3 MB/s, uploads and downloads) The process that has administrator rights on
+  Windows works in the same way. (tested on Linux, not yet used with a slow drive or a power cut)
+- Two files whose names differ only in their case both arrive on a drive that does not tell them apart, such as many network
+  drives: one of them gets a number, and the end of the transfer says so. (used with ext4 without case, not with a network drive)
+- Versions up to hardened.5 can be on the other side. They go file by file as before, and begin an interrupted file anew.
+  (used with hardened.1 and .5 as the viewer, and with hardened.1 as a Windows host, also with an outage)
+- A file session with a Windows computer on which nobody is logged on tries again until somebody is, and its transfers go on then. (used)
 - A file that appears under the same name during a transfer stays, and the new one becomes `name (1)`. A transfer that goes on
   by itself does not replace what was changed at the destination since it began, also after "overwrite all": such a file
   stays and is named at the end. (tested)
@@ -568,8 +637,6 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 **Open.**
 
 - The window cannot show a single folder with more than about 325,000 entries, but it can copy one.
-- Each file of a folder is sent only when the other computer has answered for it, so many small files take one way there and
-  back each. The same holds for a pasted folder.
 - A file that a program rewrites in place while it is sent arrives as a mix of both versions, as in any copy.
 - If the receiving computer has an older version, a file that goes on in its middle can replace one that appeared there
   meanwhile. That version does not tell that there is one.
@@ -578,7 +645,7 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 - File names from the other computer are shown as they are. Characters that turn the direction of writing can disguise the ending of
   a name.
 - When the cancellation of a transfer fails, the button does nothing visible.
-- Never run: NTFS and shares on Windows, NFS, shared storage on Android, macOS.
+- Never run: shares on Windows, NFS, shared storage on Android, macOS.
 - *Still refused, on purpose:* on Windows, a process with administrator rights does not follow a link that other accounts can
   change, if it leads to a directory that they cannot change; the user himself counts as another one, because his programs
   without these rights have the same account. On Unix, root does not follow another user's link to a directory
@@ -588,8 +655,8 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 
 **Works** (tested on Linux; terminal used there):
 
-- A terminal as the user of the desktop, or as root at a login screen without a user, with the `PATH` and the language of the
-  system and all rights of that user. It survives a lost connection and the end of the viewer.
+- A terminal as the user of the desktop, or as the account of the login screen while nobody has logged in, with the `PATH` and the language
+  of the system and all rights of that user. It survives a lost connection and the end of the viewer.
 - Tunnels to any address that the host reaches, encrypted, several mappings per computer. Remote Desktop through a tunnel.
 - A connection that the system cannot hand over, as on Windows when a program resets it early, or without free descriptors, does not end
   the tunnel and its other connections. A tunnel that can accept nothing for good ends after some seconds and says so. (tested on Linux)
@@ -640,7 +707,7 @@ with errors that are shown and can be repeated, all languages, right to left as 
 ## Linux
 
 **Works.** The package installs a service that starts at boot. It runs one server process, as the user of the desktop or as
-root at the login screen, and replaces it when it ends or when the desktop changes. (used with systemd)
+the account of the login screen, for example `gdm-greeter`, and replaces it when it ends or when the desktop changes. (used with systemd)
 
 - Ordinary desktops of Debian and Ubuntu with GDM, LightDM or SDDM and Xorg. A session for which the system names no display is
   found through its X server. (tested; used with LightDM)
@@ -707,7 +774,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   list of system calls, and only while their session is on display. A key brings the desktop back from an empty text console. (used with
   GNOME 48 on Debian 13, and most of it with GNOME 46 and 50 on Ubuntu 24.04 and 26.04, in virtual machines)
 - Wayland: several monitors, turned and scaled ones, one that is plugged in or pulled out during a session, also the last one, changing the
-  resolution, files and folders by copy and paste in both directions. (used in the same way)
+  resolution, files and folders by copy and paste in both directions. (used in the same way, with GNOME 50 at 125, 150 and 200 %)
 - Wayland with Plasma 6: the same, at SDDM's login screen on Wayland and on X11, also when accounts are switched and after a logout or restart
   from Plasma's own menu, with sound, and without a question to anybody at the computer. (used with Kubuntu 26.04, KWin 6.6, in a virtual machine)
 - KWin keeps a changed resolution for good. If the desktop or the computer ends during a session, the monitor gets its own one back at the next login,
@@ -715,7 +782,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   alone. (tested)
 - A viewer on Wayland: typing with an English, a German and a Hebrew layout, AltGr, dead keys, a held key, the shortcuts of the desktop, full
   screen, a turned monitor at 150 %, a call, and text, pictures and folders in both directions. What is typed at the viewer's own lock screen stays
-  there. (used with Plasma 6.6)
+  there. (used with Plasma 6.6, and with GNOME 50 on two monitors at 100, 125 and 150 %, none of them turned)
 - The relative mouse of a viewer on Wayland: the desktop holds the pointer in place and tells how the mouse moves. Ctrl+Alt frees it, also when
   the host hangs, and it is free when the viewer dies. It works towards Linux computers too, from every viewer. (used with Plasma 6.6, towards
   and from X11, and with GNOME 50 towards X11)
@@ -739,7 +806,9 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   the viewer and the log say which card, driver and format it was.
 - Wayland, not tried yet: Plasma 6.3 of Debian 13, Plasma's own login manager, and other desktops than GNOME and Plasma. Changing the resolution
   is built for these two only.
-- A viewer on Wayland, not tried yet: GNOME since the keyboard works there, and the relative mouse towards Windows.
+- A viewer on Wayland, not tried yet: GNOME 46 since the keyboard works there, and the relative mouse towards Windows.
+- A viewer on Wayland at 125, 150 or 175 %: "Scale original" shows the picture smaller than it is, at 62, 75 or 87 %. GTK 3 draws for 200 % there,
+  and the desktop shrinks that. "Scale adaptive" and "Scale custom" fill the window.
 - Plasma lets a real computer sleep after 15 minutes without a user, also on mains power, and GNOME does so in some distributions. Nobody can
   connect then. The owner has to switch it off once; the guide says how. (read)
 - "Show my cursor" draws the pointer on a Linux computer without the name beside it, if neither Courier New nor Arial is installed.
@@ -819,19 +888,22 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   the computer, and leaves the password, recordings and logs in place when it is removed.
 - The fork refuses to install over the original RustDesk and the other way round.
 - Only the setup program replaces `hardened.1` to `.6`, not the MSI. A service of its own does the work: the new release has to answer a viewer
-  within five minutes, or the former one comes back. It goes on after a power cut and never goes to and fro. (used) After such a way back the
+  within five minutes, or the former one comes back. It goes on after a power cut and never goes to and fro. The service of RustDesk is changed
+  and not deleted, because Windows could not make it again while any program holds a handle of it. If something else has deleted it and it
+  cannot be made again for five minutes, this service restarts the computer, which nobody can reach then anyway. After such a way back the
   former release has no shortcuts and does not open `rustdesk://` links until setup has run again. An update from `hardened.2`, `.3` or `.4`,
   which were never published, was not tried.
 - After each installation, setup looks whether the program is there, the service runs and, if a password is set, somebody answers. (used)
+- Setup changes nothing as long as another program holds a file of RustDesk so that Windows cannot rename it. If one comes in between, setup says
+  that Windows has to be restarted, and no new file is deleted then.
 
 **Open.** In this order:
 
 1. Not tried yet: sound to the Windows computer, recording on it, unplugging the last monitor, Windows 10,
    and a real graphics card.
-2. Two builds from the same source, to compare them.
-3. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
+2. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
    setup.
-4. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
+3. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
 
 Known limits:
 
@@ -970,6 +1042,9 @@ only by the service. (read, tested on Linux)
 - If the saved settings of a host cannot be read, the viewer starts with view-only and without the clipboard, says so with the
   name of the file, and leaves the file as it is. Both can be switched on at once. (tested)
 - A saved password that this computer cannot decrypt is asked for again. (tested)
+- The password of the remote system can be saved at the viewer too, in a field of its own. A click in the menu of a session types it, into this session and
+  without Enter; nothing else opens it, and the remote computer gets it as typed text and cannot ask for it. The dialog says that programs of the same
+  account can read it. "Forget password" removes it as well. (tested; not yet used at a login screen)
 - On Linux, Windows and macOS an update keeps the computers that `hardened.1` to `.6` have saved, with their passwords, settings and
   favourites. (tested with their files; the folders are read) On Android the new signing key makes it necessary to remove the old app, and
   everything in it goes with it.
@@ -1016,7 +1091,6 @@ No byte of a peer reaches the picture decoders of Flutter.
 
 **Open.**
 
-- `libs/scrap/src/common/mediacodec.rs`, `hwcodec.rs` and `vram.rs` are in no build. Delete or replace them.
 - `scripts/known-holes` finds no known hole in a Rust or Dart package that is not accepted with a reason in `deny.toml`. Nobody runs
   it regularly. For Git packages and our own copies it only says how far their origin has moved on; somebody has to read
   what changed there. It does not look at the Java libraries of the Android app.
@@ -1060,7 +1134,7 @@ measured.
 
 **Open.**
 
-- The Windows packages are built in a virtual machine by hand, once. `scripts/build` cannot do it yet.
+- The Windows packages are built by `scripts/build-windows.ps1` in a virtual machine that is started by hand. `scripts/build` cannot do it yet.
 - No mode uses two finished programs with each other, on Linux or in the Android emulator (`scripts/build apk-x86_64`, a VM of 6 GiB).
   That is done by hand.
 - The patched Flutter engine for Linux is not built with the present Flutter version, so the package uses the stock one. Its faults
@@ -1075,22 +1149,29 @@ measured.
 
 ## Functions that are missing
 
-The original has them and this program does not. All of them are wanted; none is started. "Later, if small" means that it comes only
-if it does not make the program much larger or easier to attack.
+The original has them and this program does not yet. All of these are wanted and being built.
 
 | Function | Decision |
 | --- | --- |
 | A Windows computer without a monitor shows nothing | The viewer says so and names the way out: a dummy plug. No driver of others is shipped. Every account can change the settings of the Virtual Display Driver through its pipe and crash it, and that of Amyuni requires that the user accepts advertisements. One of our own would be a small one from the source of the first (MIT, IddCx), without its pipe and its settings file, and needs a signature that Windows accepts without a question. |
-| Video coding by the graphics hardware | Back: encoding first, decoding with the system's own decoders later. AV1 stays out. |
 | Using it on Windows without installation | Back as a portable viewer. |
-| Sending a stored system password by a click | Later. Only by a click, never by itself. |
-| Files and pictures from the host to an iOS viewer | Back, with a limit of size. |
-| Permissions per connection | Later, if small |
-| Remote printing, switching sides, SOCKS proxy | Later, if small |
-| "Stop service" in the window; packages for other Linux systems | Undecided |
+| A proxy | At the viewer, SOCKS5 and HTTP CONNECT, only for its outgoing connections. |
+| "Stop service" and "Start service" in the window | With the question for administrator rights, as for the password. |
 
-Not missing but left out on purpose: finding computers in the local network, servers, relays and accounts of others, address books,
-automatic updates, host-key fingerprints and one-time passwords.
+**Left out on purpose:**
+
+- finding computers in the local network, servers, relays and accounts of others, address books, automatic updates, host-key fingerprints and
+  one-time passwords
+- *H.264, H.265 and AV1, and coding by the graphics card:* decoding in hardware would feed the data of a hostile computer to a driver in the
+  kernel. Encoding alone would only help with VP9, which some Intel chips can do and no AMD or NVIDIA card.
+- *Printing at the viewer:* it worked only between two Windows computers and needs a signed printer driver, which the source of the original does not
+  contain. Print into a PDF there, copy the file, and print it here.
+- *Switching sides:* the controlled computer came back without a password, which would be a second way in, and somebody has to sit in front of it.
+- *Permissions for each connection* in the window on the controlled computer: nobody sits there, and whoever knows the password has a terminal and
+  can undo them. The viewer itself can only look on, or leave out the clipboard, the sound and the files.
+- *Files and pictures for an iOS viewer:* the original only gave it text as well, and there is no app for iOS, because we have no Mac to build it.
+- *Packages for other Linux systems:* a Debian package with systemd is the one way that is tried. For others there are the
+  [files for their service managers](docs/DEPLOYMENT.md#other-ways-to-run-it-on-linux).
 
 ## Accepted risks
 

@@ -37,14 +37,14 @@ the window of the program.
 
 - The original RustDesk has to be uninstalled first. The two do not install over each other.
 - `hardened.1` to `.6` are replaced only by the setup program, not by the MSI ([what happens then](RELEASE-NOTES.md#windows)).
-- `rustdesk-setup.exe --silent-install` asks nothing and returns 0 for success, 3010 if Windows has to be restarted to finish, and
-  another number for a failure. It never restarts Windows itself.
+- `rustdesk-setup.exe --silent-install` asks nothing and returns 0 for success, 3010 if some old files go only when Windows starts again, and
+  another number for a failure. It does not restart Windows, with one exception: while `hardened.1` to `.6` are replaced, another program
+  deletes the service of RustDesk, and Windows cannot make it again.
 - **An update tries itself.** The new version logs in to itself with your password before the service starts, and Windows Installer looks for
   another 15 seconds whether the service stays. If either fails, the version before comes back by itself, with its settings, after five minutes
-  at most, or eight if the service crashes at every start. The start page and the first viewer say so. The reason is in the event log of Windows:
+  at most. The start page and the first viewer say so. The reason is in the event log of Windows, under *Application*:
   `Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='RustDesk'} -MaxEvents 3 | % { $_.Properties.Value }`
-- **If the power fails** during an update, start the same setup or MSI once more afterwards, even if everything works. Windows Installer
-  otherwise undoes the unfinished update when the next program is installed.
+- **If the power fails** during an update, the version before is back about a minute after Windows has started. Then update once more.
 
 ### Without a monitor
 
@@ -95,6 +95,11 @@ other kinds of session.
 **Saved passwords.** Every program that runs under your account can read the passwords that the viewer has saved, and log in to those computers. No system
 prevents that without asking you each time. So do not save the password of an important computer, or use an account of its own for RustDesk. If the
 computer in front of you was infected, set new passwords on all computers that were saved there.
+
+**The login screen.** "Type system password" in the menu of the session types the password of your account there, so that you do not have to do it after
+each restart. The first time it asks for the password, and saves it if you want that; the pencil beside it changes or deletes it. Click into the field for the
+password on the remote computer first, and press Enter yourself: the password goes to wherever the cursor is. It is never typed without that click. What was
+said about saved passwords holds here as well.
 
 ## Wake it from afar
 

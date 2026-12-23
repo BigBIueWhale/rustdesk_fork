@@ -172,6 +172,17 @@ pub fn is_prelogin() -> bool {
     false
 }
 
+/// Whether this program serves the login screen, and not the desktop of a user.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn is_login_screen() -> bool {
+    #[cfg(target_os = "linux")]
+    if !is_root() {
+        // Each desktop has a program of its own, with the account of its user.
+        return linux::is_login_screen();
+    }
+    is_prelogin()
+}
+
 // True on a headless direct-`--server` box that has no console/seat0 user at all — and where none
 // will ever arrive — so the connection-manager (`--cm`) and whiteboard subprocesses MUST run as the
 // `--server` process owner (the service user) instead of blocking forever on `is_prelogin()` waiting

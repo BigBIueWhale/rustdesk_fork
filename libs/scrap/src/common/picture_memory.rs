@@ -43,6 +43,11 @@ impl Budget {
 
 static BUDGET: Mutex<Budget> = Mutex::new(Budget::EMPTY);
 
+/// For tests: how much memory this computer has, and how much of it is free. What is really free changes while they run, because other
+/// programs run as well. The finished program does not have this.
+#[cfg(debug_assertions)]
+pub static PRETENDED: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+
 /// The memory of this computer, and how much of it is free or can be swapped out. With swap or a page file the system moves out what
 /// rests, before it ends a program. Zero if the system does not say it. A program that finds no memory for a small thing ends, and
 /// this is asked just then, so it needs none.
@@ -102,6 +107,8 @@ impl Budget {
         for fresh in self.fresh.iter_mut().filter(|fresh| fresh.at.map_or(false, |at| at.elapsed() >= IN_USE_AFTER)) {
             fresh.bytes = 0;
         }
+        #[cfg(debug_assertions)]
+        let of_this_computer = || PRETENDED.lock().unwrap().or_else(of_this_computer);
         let Some((total, free)) = of_this_computer() else {
             return false;
         };

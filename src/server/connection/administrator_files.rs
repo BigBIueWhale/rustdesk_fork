@@ -62,10 +62,19 @@ impl AdministratorFiles {
         });
         Self { commands, terminal: Some(terminal), _owner: owner }
     }
+
+    #[cfg(test)]
+    pub(super) fn with_commands(commands: mpsc::Sender<ipc::Data>) -> Self {
+        Self { commands, terminal: None, _owner: oneshot::channel().0 }
+    }
 }
 
 #[cfg(windows)]
-pub(super) struct AdministratorProcess(Arc<CmProcessGeneration<PlatformCmProcess>>);
+pub(super) struct AdministratorProcess {
+    process: Arc<CmProcessGeneration<PlatformCmProcess>>,
+    /// Whether the session has spoken with it.
+    is_reached: bool,
+}
 
 #[cfg(windows)]
 impl AdministratorProcess {
@@ -78,12 +87,13 @@ impl AdministratorProcess {
         let process =
             crate::platform::run_connection_manager_user_helper(role, SessionRights::Administrator)
                 .map_err(|err| err.to_string())?;
-        Ok(Self(Arc::new(CmProcessGeneration {
+        let process = Arc::new(CmProcessGeneration {
             role,
             identity: process.identity(),
             process: StdMutex::new(process),
             silent_since: StdMutex::new(None),
-        })))
+        });
+        Ok(Self { process, is_reached: false })
     }
 }
 
@@ -93,15 +103,18 @@ impl CmSource for AdministratorProcess {
 
     async fn open(&mut self, rx_to_cm: &mut CmBacklog) -> ResultType<OpenCm> {
         let begin = Instant::now();
-        let endpoint = self.0.process.lock().unwrap().endpoint().to_owned();
+        let endpoint = self.process.process.lock().unwrap().endpoint().to_owned();
         loop {
             let connected =
-                crate::ipc::connect_authenticated_windows_cm(1000, &endpoint, self.0.role, self.0.identity);
+                crate::ipc::connect_authenticated_windows_cm(1000, &endpoint, self.process.role, self.process.identity);
             let err = match connected.await {
-                Ok(stream) => return Ok(OpenCm { stream, process: Arc::downgrade(&self.0) }),
+                Ok(stream) => {
+                    self.is_reached = true;
+                    return Ok(OpenCm { stream, process: Arc::downgrade(&self.process) });
+                }
                 Err(err) => err,
             };
-            let has_ended = self.0.process.lock().unwrap().try_reap_exited()?;
+            let has_ended = self.process.process.lock().unwrap().try_reap_exited()?;
             if has_ended || rx_to_cm.is_closed() || begin.elapsed() > self.patience() {
                 return Err(err);
             }
@@ -110,17 +123,24 @@ impl CmSource for AdministratorProcess {
     }
 }
 
-/// It ends by itself after the session, when it has put its files in order.
+/// It ends by itself after the session, as soon as its files are in order. A slow drive can need minutes for the last ones,
+/// and whoever ends it before that leaves them without their names. One whose drive hangs does not keep its rights for good.
 #[cfg(windows)]
 impl Drop for AdministratorProcess {
     fn drop(&mut self) {
-        let process = self.0.clone();
+        const PATIENCE: Duration = Duration::from_secs(5 * 60);
+        // Without a session it has no files, and it ends here.
+        let is_silent = self.process.silent_since.lock().unwrap().is_some();
+        if !self.is_reached || is_silent { return; }
+        let process = self.process.clone();
         std::thread::spawn(move || {
-            for _ in 0..100 {
+            let begin = Instant::now();
+            while begin.elapsed() < PATIENCE {
                 match process.process.lock().unwrap().try_reap_exited() {
-                    Ok(false) => std::thread::sleep(Duration::from_millis(100)),
+                    Ok(false) => {}
                     _ => return,
                 }
+                std::thread::sleep(Duration::from_millis(100));
             }
             log::warn!("The process {:?} for the files of a session is ended", process.identity);
         });

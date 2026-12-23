@@ -24,6 +24,8 @@ use tokio::sync::watch;
 mod former_passwords;
 mod permanent_password;
 mod last_password;
+mod system_password;
+pub use system_password::check_system_password;
 
 #[cfg(target_os = "linux")]
 mod linux_directory;
@@ -2206,6 +2208,9 @@ pub struct PeerConfig {
     // the file until the user saves another credential or forgets this one.
     #[serde(skip)]
     undecryptable_password_prs: Vec<u8>,
+    /// See `system_password`. Always sealed, here as well.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    system_password: Vec<u8>,
     #[serde(default)]
     pub size: Size,
     #[serde(default)]
@@ -2359,6 +2364,7 @@ impl Default for PeerConfig {
         Self {
             password_prs: Default::default(), // R-S16 viewer twin
             undecryptable_password_prs: Default::default(),
+            system_password: Default::default(),
             size: Default::default(),
             size_ft: Default::default(),
             size_pf: Default::default(),
@@ -5757,6 +5763,8 @@ pub struct PeerCredentialStatus {
 struct PeerCredentialFile {
     #[serde(default)]
     password_prs: Vec<u8>,
+    #[serde(default)]
+    system_password: Vec<u8>,
     #[serde(rename = "password", default, deserialize_with = "discard_retired_peer_password")]
     retired_password_present: bool,
 }
@@ -5979,14 +5987,16 @@ impl PeerConfig {
         }
     }
 
-    /// Stores the settings of a peer, but not its interrupted transfers: another window to the same computer
-    /// can have saved them since this copy was read. Only `set_transfer` changes them.
+    /// Stores the settings of a peer, but not its interrupted transfers and its system password: another window to
+    /// the same computer can have saved them since this copy was read. Only their own functions change them.
     pub fn store(&self, id: &str) -> crate::ResultType<()> {
         let _order = PEER_STORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut config = self.clone();
         let saved = Self::load_path_with_status(Self::path(id));
         if matches!(saved.status, ConfigLoadStatus::Loaded) {
-            config.transfer = saved.into_value().transfer;
+            let saved = saved.into_value();
+            config.transfer = saved.transfer;
+            config.system_password = saved.system_password;
         }
         config.store_all(id)
     }
@@ -6065,17 +6075,21 @@ impl PeerConfig {
         })
     }
 
+    /// The one for connecting, and the one of the system.
     pub fn forget_password(id: &str) -> crate::ResultType<()> {
+        let _order = PEER_STORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let loaded = Self::load_for_write_with_status(id)?;
         let mut config = loaded.value;
         if config.password_prs.is_empty()
             && config.undecryptable_password_prs.is_empty()
+            && config.system_password.is_empty()
             && !loaded.retired_password_present
         {
             return Ok(());
         }
         config.forget_credential();
-        config.store(id)
+        config.system_password.clear();
+        config.store_all(id)
     }
 
     pub fn set_transfer(id: &str, transfer: &TransferSerde) -> crate::ResultType<()> {
@@ -6154,7 +6168,7 @@ impl PeerConfig {
         let has_saved_prs = !file.password_prs.is_empty();
         Ok(PeerCredentialStatus {
             has_saved_prs,
-            can_forget: has_saved_prs || file.retired_password_present,
+            can_forget: has_saved_prs || file.retired_password_present || !file.system_password.is_empty(),
         })
     }
 
@@ -7188,7 +7202,6 @@ pub mod keys {
     pub const OPTION_ALLOW_REMOVE_WALLPAPER: &str = "allow-remove-wallpaper";
     pub const OPTION_ALLOW_ALWAYS_SOFTWARE_RENDER: &str = "allow-always-software-render";
     pub const OPTION_ALLOW_LINUX_HEADLESS: &str = "allow-linux-headless";
-    pub const OPTION_ENABLE_HWCODEC: &str = "enable-hwcodec";
     pub const OPTION_APPROVE_MODE: &str = "approve-mode";
     pub const OPTION_VERIFICATION_METHOD: &str = "verification-method";
     pub const OPTION_CUSTOM_RENDEZVOUS_SERVER: &str = "custom-rendezvous-server";
@@ -7352,7 +7365,6 @@ pub mod keys {
         OPTION_ALLOW_REMOVE_WALLPAPER,
         OPTION_ALLOW_ALWAYS_SOFTWARE_RENDER,
         OPTION_ALLOW_LINUX_HEADLESS,
-        OPTION_ENABLE_HWCODEC,
         OPTION_APPROVE_MODE,
         OPTION_VERIFICATION_METHOD,
         OPTION_PROXY_URL,

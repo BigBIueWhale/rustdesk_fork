@@ -1,0 +1,282 @@
+//! The folder that holds the program of the viewer while it runs. It lies below the local folder of the account, gets
+//! another name each time, and only this account can open it. If setup's user runs the viewer as administrator, only
+//! administrators can: other programs of the user could change the files otherwise, and get his rights that way.
+//!
+//! Each file stays open until the end, and nobody else can write, rename or delete it meanwhile. It is compared after
+//! that begins, so what runs is what was packed.
+//!
+//! If the computer loses its power, the folder stays, and the next start removes it. It holds only the program.
+
+use crate::protection::HandleGuard;
+use std::{
+    collections::hash_map::RandomState,
+    ffi::OsString,
+    fs::{self, File, OpenOptions},
+    hash::{BuildHasher, Hasher},
+    io::{self, Read, Write},
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::OpenOptionsExt,
+        io::AsRawHandle,
+    },
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Duration, Instant},
+};
+use windows::{
+    core::{PCWSTR, PWSTR},
+    Win32::{
+        Foundation::{LocalFree, ERROR_SHARING_VIOLATION, HANDLE, HLOCAL},
+        Security::{
+            Authorization::{
+                ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+            },
+            GetTokenInformation, TokenElevation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ELEVATION,
+            TOKEN_QUERY, TOKEN_USER,
+        },
+        Storage::FileSystem::{
+            CreateDirectoryW, GetFinalPathNameByHandleW, DELETE, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE,
+        },
+        System::{
+            Com::CoTaskMemFree,
+            JobObjects::{
+                AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+                SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+            },
+            Threading::{GetCurrentProcess, OpenProcessToken},
+        },
+        UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
+    },
+};
+
+const FOLDER: &str = "RustDesk Viewer";
+/// For somebody who has just looked at a new file, such as a virus scanner.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+fn text_of(text: PWSTR) -> OsString {
+    OsString::from_wide(unsafe { text.as_wide() })
+}
+
+/// Where the folders of all copies lie that run at the moment.
+fn place() -> Result<PathBuf, String> {
+    let path = unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None) }
+        .map_err(|err| format!("Windows names no folder for local files: {err}"))?;
+    let local = PathBuf::from(text_of(path));
+    unsafe { CoTaskMemFree(Some(path.0 as _)) };
+    Ok(local.join(FOLDER))
+}
+
+/// Who may open the folder, in the language of Windows for that.
+fn permissions() -> windows::core::Result<String> {
+    let mut token = HANDLE::default();
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }?;
+    let token = HandleGuard(token);
+    let mut size = 0;
+    let mut elevation = TOKEN_ELEVATION::default();
+    unsafe {
+        let length = std::mem::size_of_val(&elevation) as u32;
+        GetTokenInformation(token.0, TokenElevation, Some(&mut elevation as *mut _ as _), length, &mut size)?;
+    }
+    let owner = if elevation.TokenIsElevated != 0 {
+        "BA".to_owned()
+    } else {
+        // A SID has at most 68 bytes. The words align what the structure points into.
+        let mut user = [0u64; 32];
+        unsafe {
+            let length = std::mem::size_of_val(&user) as u32;
+            GetTokenInformation(token.0, TokenUser, Some(user.as_mut_ptr() as _), length, &mut size)?;
+            let mut sid = PWSTR::null();
+            ConvertSidToStringSidW((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut sid)?;
+            let text = text_of(sid).to_string_lossy().into_owned();
+            LocalFree(Some(HLOCAL(sid.0 as _)));
+            text
+        }
+    };
+    Ok(format!("O:{owner}D:P(A;OICI;FA;;;{owner})(A;OICI;FA;;;SY)"))
+}
+
+/// Fails if there is something with this name.
+fn create_private(path: &Path) -> windows::core::Result<()> {
+    let wide = |text: &std::ffi::OsStr| text.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    let permissions = wide(permissions()?.as_ref());
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    unsafe {
+        let text = PCWSTR(permissions.as_ptr());
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(text, SDDL_REVISION_1, &mut descriptor, None)?;
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor.0,
+            bInheritHandle: false.into(),
+        };
+        let result = CreateDirectoryW(PCWSTR(wide(path.as_os_str()).as_ptr()), Some(&attributes));
+        LocalFree(Some(HLOCAL(descriptor.0)));
+        result
+    }
+}
+
+/// Holds a folder: nobody can delete it, or rename it or a folder that contains it.
+fn hold(folder: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY.0)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(folder)
+}
+
+/// Where this folder really lies. Links on the way there could lead to another one later.
+fn real_path(folder: &File) -> Result<PathBuf, String> {
+    let mut buffer = [0; 1024];
+    let length = unsafe { GetFinalPathNameByHandleW(HANDLE(folder.as_raw_handle()), &mut buffer, FILE_NAME_NORMALIZED) };
+    let path = buffer
+        .get(..length as usize)
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| format!("the folder of the viewer has no name: {}", io::Error::last_os_error()))?;
+    let path = String::from_utf16(path).map_err(|_| "the folder of the viewer has a name that is no text".to_owned())?;
+    // Few programs know this notation, and Flutter is none of them.
+    Ok(match path.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}").into(),
+        None => path.strip_prefix(r"\\?\").unwrap_or(&path).into(),
+    })
+}
+
+/// Repeats what fails because somebody else has the file open for a moment.
+fn patiently<T>(mut action: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        match action() {
+            Err(err) if err.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
+pub(crate) struct OwnFolder {
+    path: PathBuf,
+    /// The folder, and then its files.
+    held: Vec<File>,
+}
+
+impl OwnFolder {
+    pub(crate) fn create() -> Result<Self, String> {
+        let place = place()?;
+        let failed = |err: &dyn std::fmt::Display| format!("No folder can be created in {}: {err}", place.display());
+        let mut last = None;
+        for _ in 0..8 {
+            // A copy that ends at this moment removes it.
+            fs::create_dir_all(&place).map_err(|err| failed(&err))?;
+            let random = || RandomState::new().build_hasher().finish();
+            let path = place.join(format!("{:016x}{:016x}", random(), random()));
+            if let Err(err) = create_private(&path) {
+                last = Some(failed(&err));
+                continue;
+            }
+            match hold(&path) {
+                Ok(folder) => {
+                    let mut own = Self { path, held: Vec::new() };
+                    let real = real_path(&folder);
+                    own.held.push(folder);
+                    own.path = real?;
+                    return Ok(own);
+                }
+                // Another copy that starts at this moment takes it for one that was left behind.
+                Err(err) => last = Some(failed(&err)),
+            }
+        }
+        Err(last.unwrap_or_else(|| failed(&"no name is free")))
+    }
+
+    /// Writes one of the files, and holds it.
+    pub(crate) fn add(&mut self, path: &str, content: &[u8]) -> Result<(), String> {
+        let target = self.path.join(path.replace('/', r"\"));
+        let write = || -> io::Result<File> {
+            fs::create_dir_all(target.parent().unwrap_or(&self.path))?;
+            let mut file = OpenOptions::new().write(true).create_new(true).share_mode(0).open(&target)?;
+            file.write_all(content)?;
+            drop(file);
+            // From here on, nobody can change it any more. So this is the time to compare it.
+            let mut held = patiently(|| {
+                let mut options = OpenOptions::new();
+                options.read(true).share_mode(FILE_SHARE_READ.0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0);
+                options.open(&target)
+            })?;
+            let mut written = Vec::with_capacity(content.len());
+            held.read_to_end(&mut written)?;
+            if !held.metadata()?.is_file() || written != content {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "somebody has changed it"));
+            }
+            Ok(held)
+        };
+        let held = write().map_err(|err| format!("{} cannot be used: {err}", target.display()))?;
+        self.held.push(held);
+        Ok(())
+    }
+
+    /// Runs one of the files until it ends, and returns its exit code. It ends with this process as well.
+    pub(crate) fn run(&self, program: &str, arguments: impl Iterator<Item = OsString>) -> io::Result<i32> {
+        let mut program = Command::new(self.path.join(program)).args(arguments).current_dir(&self.path).spawn()?;
+        let _job = end_together(HANDLE(program.as_raw_handle()));
+        Ok(program.wait()?.code().unwrap_or(1))
+    }
+}
+
+impl Drop for OwnFolder {
+    fn drop(&mut self) {
+        self.held.clear();
+        remove(&self.path);
+        if let Some(place) = self.path.parent() {
+            // Not while there are others in it.
+            fs::remove_dir(place).ok();
+        }
+    }
+}
+
+/// The program ends when the last handle of the job is closed, however this process ends. What the program starts, such
+/// as a browser, goes on. An old Windows may refuse this; then only the end of the program ends it.
+fn end_together(program: HANDLE) -> windows::core::Result<HandleGuard> {
+    unsafe {
+        let job = HandleGuard(CreateJobObjectW(None, PCWSTR::null())?);
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+        let length = std::mem::size_of_val(&limits) as u32;
+        SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, &limits as *const _ as _, length)?;
+        AssignProcessToJobObject(job.0, program)?;
+        Ok(job)
+    }
+}
+
+/// The system may need a moment to let go of a program that has ended, and a virus scanner may look at it once more.
+fn remove(folder: &Path) {
+    let deadline = Instant::now() + PATIENCE;
+    while let Err(err) = fs::remove_dir_all(folder) {
+        if err.kind() == io::ErrorKind::NotFound || Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Removes the folders of copies that could not do it themselves, for example because the power failed.
+pub(crate) fn remove_abandoned() {
+    let is_ours = |name: &str| name.len() == 32 && name.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let entries = place().and_then(|place| fs::read_dir(place).map_err(|err| err.to_string()));
+    for entry in entries.into_iter().flatten().flatten() {
+        if !entry.file_name().to_str().map_or(false, is_ours) {
+            continue;
+        }
+        // A copy that runs does not allow this, see `hold`.
+        let is_abandoned = OpenOptions::new()
+            .access_mode(DELETE.0)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(entry.path())
+            .is_ok();
+        if is_abandoned {
+            fs::remove_dir_all(entry.path()).ok();
+        }
+    }
+}

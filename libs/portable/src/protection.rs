@@ -12,17 +12,17 @@ pub(super) fn search_system32_only() -> Result<(), String> {
         .map_err(|err| format!("SetDefaultDllDirectories failed: {err}"))
 }
 
-/// Windows can take a DLL of a side-by-side assembly, such as comctl32.dll, from "<setup>.local".
+/// Windows can take a DLL of a side-by-side assembly, such as comctl32.dll, from "<program>.local".
 pub(super) fn refuse_dll_redirection() -> Result<(), String> {
     let mut redirection = std::env::current_exe()
-        .map_err(|err| format!("failed to resolve current installer executable: {err}"))?
+        .map_err(|err| format!("failed to resolve the current program: {err}"))?
         .into_os_string();
     redirection.push(".local");
     match fs::symlink_metadata(&redirection) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         _ => Err(format!(
-            "Setup cannot run beside \"{}\", because Windows could load changed system files from it. \
-             Delete it or move the setup file, then run setup again.",
+            "This file cannot run beside \"{}\", because Windows could load changed system files from that. \
+             Delete that or move this file, then open it again.",
             redirection.to_string_lossy()
         )),
     }

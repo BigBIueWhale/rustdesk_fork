@@ -1606,6 +1606,33 @@ mod tests {
         fn EmptyClipboard() -> BOOL;
         fn IsClipboardFormatAvailable(format: u32) -> BOOL;
         fn RegisterClipboardFormatW(name: *const u16) -> u32;
+        fn PeekMessageA(message: *mut Message, window: isize, first: u32, last: u32, remove: u32) -> BOOL;
+        fn DispatchMessageA(message: *const Message) -> isize;
+    }
+
+    #[repr(C)]
+    struct Message {
+        window: isize,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        time: u32,
+        x: i32,
+        y: i32,
+    }
+
+    /// The owner of the clipboard is asked before anybody takes it from him, and answers only while it handles its
+    /// messages, as every program does.
+    fn wait(time: std::time::Duration) {
+        let end = Instant::now() + time;
+        let mut message = unsafe { std::mem::zeroed::<Message>() };
+        while Instant::now() < end {
+            // PM_REMOVE
+            while unsafe { PeekMessageA(&mut message, 0, 0, 0, 1) } != 0 {
+                unsafe { DispatchMessageA(&message) };
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     /// Another program, or a locked computer, can keep the clipboard from everybody. The files of a peer get there
@@ -1642,36 +1669,36 @@ mod tests {
             clear();
             hold();
             context.server_clip_file(conn_id, list.clone()).unwrap();
-            std::thread::sleep(pause);
+            wait(pause);
             assert!(!offered());
         };
 
         begin(&mut context);
         release();
-        std::thread::sleep(pause);
+        wait(pause);
         assert!(offered(), "the files are lost");
 
         // Somebody copies something else before the clipboard is free.
         begin(&mut context);
         unsafe { assert!(EmptyClipboard() != 0) };
         release();
-        std::thread::sleep(pause);
+        wait(pause);
         assert!(!offered());
 
         // A newer clip has come some other way.
         begin(&mut context);
         context.forget_unset_files();
-        std::thread::sleep(pause);
+        wait(pause);
         release();
-        std::thread::sleep(pause);
+        wait(pause);
         assert!(!offered());
 
         // Their session has ended.
         begin(&mut context);
         context.empty_clipboard(conn_id).unwrap();
-        std::thread::sleep(pause);
+        wait(pause);
         release();
-        std::thread::sleep(pause);
+        wait(pause);
         assert!(!offered());
 
         unsafe { DestroyWindow(holder) };

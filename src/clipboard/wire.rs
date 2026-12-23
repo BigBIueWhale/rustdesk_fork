@@ -352,8 +352,11 @@ pub(crate) struct Way {
     /// All that was sent so far, and how much of it was on the line at the last look.
     sent: u64,
     on_line: usize,
-    /// The peer confirms something so long at once, and what is shorter only after a while, so that says nothing.
+    /// The peer confirms something so long at once, and what is shorter only after a while, so that says nothing. But small
+    /// messages that follow each other are confirmed as soon as so much has come together.
     parts: VecDeque<Part>,
+    /// How much of small messages was sent since the last part.
+    small: usize,
     /// How long a part takes that waits for nothing, and when that was seen.
     fastest: Option<(Duration, Instant)>,
     /// Until then the room grows fast.
@@ -379,7 +382,7 @@ struct Round {
 
 impl Default for Way {
     fn default() -> Self {
-        Self { room: 4 * PART_BYTES, ramp: Self::BEGIN, sent: 0, on_line: 0, parts: VecDeque::new(), fastest: None, was_full: false, round: None }
+        Self { room: 4 * PART_BYTES, ramp: Self::BEGIN, sent: 0, on_line: 0, parts: VecDeque::new(), small: 0, fastest: None, was_full: false, round: None }
     }
 }
 
@@ -402,7 +405,9 @@ impl Way {
     pub(crate) fn sends(&mut self, bytes: usize, now: Instant) {
         let was_empty = self.parts.is_empty();
         self.on_line += bytes;
-        if bytes >= PART_BYTES {
+        self.small += bytes;
+        if self.small >= PART_BYTES {
+            self.small = 0;
             self.parts.push_back(Part { sent: now, before: self.sent, on_line: self.on_line });
             if was_empty {
                 self.round = Some(self.round_from(now));
@@ -1505,6 +1510,67 @@ mod tests {
             }
             let got = small as f64 * 8.0 / 20.0 / 1e6;
             lines.push((got > least_mbits, format!("{bytes} bytes, {mbits} Mbit/s, {round_trip_ms} ms: {got:.1} Mbit/s, {sending} messages")));
+        }
+        let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(lines.iter().all(|(good, _)| *good), "\n{text}");
+        println!("{text}");
+    }
+
+    /// The viewer asks for 32 small files ahead, and for the next one when one has come. A paste that has the line for itself
+    /// needs hardly longer than without any limit here, and a key does not wait long behind it.
+    #[test]
+    fn a_folder_of_small_files_uses_the_line() {
+        const FILES: usize = 3_000;
+        const AHEAD: usize = 32;
+        const BYTES: usize = 10_600;
+        let mut lines = Vec::new();
+        for (mbits, round_trip_ms, most_ms) in [(1000.0, 1.0, 20.0), (1000.0, 41.0, 20.0), (1000.0, 200.0, 20.0), (100.0, 20.0, 60.0),
+            (100.0, 100.0, 60.0), (10.0, 40.0, 300.0), (2.0, 40.0, 1_500.0)] {
+            let way_back = round_trip_ms / 2000.0;
+            let takes = BYTES as f64 * 8.0 / (mbits * 1e6);
+            // How long it takes, and how long a message waits at the longest before it is on the line.
+            let paste = |is_limited: bool| {
+                let start = Instant::now();
+                let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
+                let mut way = Way::default();
+                let (mut now, mut free, mut longest) = (0.0f64, 0.0f64, 0.0f64);
+                let mut arrived: Vec<f64> = Vec::new();
+                // What the peer reports when: at once when 64 KiB have come together, and otherwise after a tenth of a second.
+                let mut reports: VecDeque<(f64, usize)> = VecDeque::new();
+                let (mut unreported, mut first_unreported, mut unconfirmed) = (0usize, 0.0f64, 0usize);
+                while arrived.len() < FILES {
+                    if unreported > 0 && now >= first_unreported + 0.1 {
+                        reports.push_back((first_unreported + 0.1 + way_back, std::mem::take(&mut unreported)));
+                    }
+                    while reports.front().map_or(false, |(time, _)| *time <= now) {
+                        unconfirmed -= reports.pop_front().unwrap().1;
+                    }
+                    way.learn(unconfirmed, at(now));
+                    let is_asked = arrived.len() < AHEAD || arrived[arrived.len() - AHEAD] + way_back <= now;
+                    if !is_asked || is_limited && unconfirmed > way.limit(false, at(now)) {
+                        now += 0.000_1;
+                        continue;
+                    }
+                    way.sends(BYTES, at(now));
+                    unconfirmed += BYTES;
+                    free = free.max(now) + takes;
+                    longest = longest.max(free - now);
+                    let arrives = free + way_back;
+                    arrived.push(arrives);
+                    if unreported > 0 && arrives >= first_unreported + 0.1 {
+                        reports.push_back((first_unreported + 0.1 + way_back, std::mem::take(&mut unreported)));
+                    }
+                    if unreported == 0 { first_unreported = arrives; }
+                    unreported += BYTES;
+                    if unreported >= PART_BYTES { reports.push_back((arrives + way_back, std::mem::take(&mut unreported))); }
+                    now += 0.000_02;
+                }
+                (arrived[FILES - 1], longest * 1000.0)
+            };
+            let (alone, _) = paste(false);
+            let (time, waits) = paste(true);
+            lines.push((time < alone * 1.15 + 0.3 && waits < most_ms, format!(
+                "{mbits} Mbit/s, {round_trip_ms} ms: {time:.1} s, {alone:.1} without a limit, and a key waits {waits:.0} ms at most")));
         }
         let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
         assert!(lines.iter().all(|(good, _)| *good), "\n{text}");

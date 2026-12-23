@@ -19,8 +19,17 @@
 		<ui:WixUI Id="UI_MyInstallDialog" InstallDirectory="App.InstallFolder" />
 		<UIRef Id="WixUI_ErrorProgressText" />
 
+		<!--
+			The new files, the service and the registry come first, and the version before goes last. Both have the same component
+			codes, so its service is changed and not deleted. In the other order, Windows deletes the service of the version before
+			and makes a new one. If any program holds a handle of the service, like the window "Services" or a monitor, Windows
+			cannot make it again, neither for the new version nor on the way back, and nobody reaches the computer any more.
+			Every account that is logged in at the computer may open such a handle.
+		-->
 		<InstallExecuteSequence>
-			<InstallExecute After="RemoveExistingProducts" />
+			<InstallExecute Before="InstallFinalize" />
+			<!-- The version before has a rule of the same name. If something fails behind this step, the way back deletes it. -->
+			<Custom Action="Wix4SchedFirewallExceptionsInstall_X64" After="RemoveExistingProducts" Condition="VersionNT &gt;= 600" />
 
 			<!--Only do InstallValidate if is not Uninstall-->
 			<!--<InstallValidate Condition="NOT (Installed AND REMOVE AND NOT UPGRADINGPRODUCTCODE )" />-->
@@ -40,7 +49,13 @@
 			removes hardened.5 for an update, that package starts its service, although its program is gone. Windows
 			then goes back, but the service stays deleted, and nobody reaches the computer any more.
 		-->
-		<MajorUpgrade DowngradeErrorMessage="!(loc.DowngradeError)" Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" IgnoreLanguage="yes" />
+		<MajorUpgrade DowngradeErrorMessage="!(loc.DowngradeError)" Schedule="afterInstallExecute" AllowSameVersionUpgrades="yes" IgnoreLanguage="yes" />
+		<!-- "a": a file of the version before gives way in any case. By default, one with the same version number stays, and a
+			library of a plugin and the font with the symbols have the same one in every release. -->
+		<Property Id="REINSTALLMODE" Value="amus" />
+		<!-- If a RustDesk window is open, its files can only be deleted at the next start of Windows. That can wait: without this,
+			msiexec /qn restarts the computer. -->
+		<Property Id="REBOOT" Value="ReallySuppress" />
 		<Launch Condition="Installed OR NOT WIX_UPGRADE_DETECTED ~= &quot;{$(var.FirstReleasesProductCode)}&quot;" Message="!(loc.FirstReleases)" />
 		<Launch Condition="Installed OR NOT WIX_UPGRADE_DETECTED OR WIX_UPGRADE_DETECTED ~= HARDENED_PRODUCT_CODE" Message="!(loc.NotThisFork)" />
 		<!-- rustdesk-setup.exe up to hardened.5 installed itself, like the original before 1.5.0. The present one looks

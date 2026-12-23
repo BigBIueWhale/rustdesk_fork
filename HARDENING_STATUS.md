@@ -99,6 +99,9 @@ A Windows 11 and a Debian 12 computer, each controlling the other:
   and a viewer could connect. The log says how many visitors it left out, and keeps what was written before.
 - a package that Windows Installer takes for older than the installed files: it reports success and removes the program. Setup notices that and
   installs once more.
+- an update of the MSI, good or failing, while another program has the service open, as the window "Services" does: the service stays, and after a
+  failure the version before runs again with all its files and its firewall rule. Before, Windows deleted the service then, and nobody could
+  connect any more.
 
 What was found there and is still wrong:
 

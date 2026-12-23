@@ -851,7 +851,7 @@ fn core_main_invoke_new_connection(args: std::env::Args) -> Option<Vec<String>> 
 
 /// The link to the computer that the command line names.
 #[cfg(feature = "flutter")]
-fn connection_link(mut args: impl Iterator<Item = String>) -> Option<String> {
+pub(crate) fn connection_link(mut args: impl Iterator<Item = String>) -> Option<String> {
     let mut authority = None;
     let mut id = None;
     let mut relay_requested = false;

@@ -91,6 +91,8 @@ mod ui_cm_interface;
 mod ui_interface;
 mod password_mutation;
 mod public_port_change;
+#[cfg(all(feature = "flutter", any(windows, test)))]
+mod viewer_file;
 mod wake_outcome;
 pub mod password_rules;
 mod terminal_flow;

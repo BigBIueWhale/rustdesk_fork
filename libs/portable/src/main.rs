@@ -138,7 +138,7 @@ mod win {
     use std::{
         ffi::{OsStr, OsString},
         fs,
-        io::Write,
+        io::{IsTerminal, Write},
         os::windows::{ffi::OsStrExt, ffi::OsStringExt},
         path::{Path, PathBuf},
         time::{Duration, SystemTime, UNIX_EPOCH},
@@ -229,12 +229,15 @@ mod win {
         }
     }
 
-    /// In the terminal, if there is one. A process that stayed attached would end with it, in the middle of the update.
+    /// To the terminal, if there is one, and to the file of a script. A process that stayed attached would end with the
+    /// terminal, in the middle of the update.
     pub(crate) fn say(text: &str) {
+        if !std::io::stderr().is_terminal() {
+            eprintln!("{text}");
+        }
         let attached = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_ok();
-        match fs::OpenOptions::new().write(true).open("CONOUT$") {
-            Ok(mut console) => _ = write!(console, "\r\n{text}\r\n"),
-            Err(_) => eprintln!("{text}"),
+        if let Ok(mut console) = fs::OpenOptions::new().write(true).open("CONOUT$") {
+            write!(console, "\r\n{text}\r\n").ok();
         }
         if attached {
             unsafe { FreeConsole() }.ok();

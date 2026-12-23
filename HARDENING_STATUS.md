@@ -156,15 +156,15 @@ directions.
   owner then sets the same one. The guide says that he should not.
 - If the server process of a desktop on Linux fails three times in a row, or the service itself crashes three times, the next server runs without
   this desktop, as the same user and with the same password: the terminal and the files work, the picture does not, and the viewer says so. When nobody
-  has been logged in for ten minutes, the desktop is tried again. A server that hangs after more than five minutes does not count. (used on Debian 12,
-  also with the passwords of `hardened.5`; the login screen of GDM and SDDM on Wayland only tested in part)
+  has been logged in for ten minutes, the desktop is tried again. A server that hangs after more than five minutes does not count. (used on Debian 12
+  and, at the login screen of GDM on Wayland, on Ubuntu 24.04, both also with the password of `hardened.5`)
 - An update on Linux that does not serve gives its place back to the version before it. Before the new service opens anything for others, it logs
   in to a server process of its own with the stored password. If that has not worked after five minutes, because the program ends, hangs, refuses the
   password, does not find it or cannot open its port, the former version comes back with its settings. So it does if a power cut has left
   half of the new files. Once the login has worked, nothing leads back, whatever crashes later. No other account can reach the
   service before, so none can cause a way back, except by taking all memory or processor time for five minutes. The start page, a message in the
   viewer and the log say what happened. (used on Debian 12 with ten kinds of faulty versions, from `hardened.1`, `.5` and `.7`, with the power cut
-  at many points of the update and of the way back, a full disk, 3 % of one processor, and two updates in a row; from `.7` also on Ubuntu 26.04)
+  at many points of the update and of the way back, a full disk, 3 % of one processor, and two updates in a row; from `.5` and `.7` also on Ubuntu 24.04, from `.7` on 26.04)
 - The old version ends everything in its RustDesk terminal when it is updated. If `apt` runs there, the new package starts the
   same command once more outside of it before anything has changed. `dpkg -i` cannot do that, nor can `apt` without `apt-utils`:
   then nobody can connect until a restart. The viewer says so in every terminal that it opens on such a computer. (used on

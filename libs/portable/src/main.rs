@@ -13,6 +13,8 @@ mod bin_reader;
 mod decompress;
 #[cfg(windows)]
 mod package_format;
+#[cfg(windows)]
+mod held_files;
 #[cfg(any(windows, test))]
 mod pending;
 #[cfg(windows)]
@@ -115,8 +117,9 @@ fn main() {
         Ok(code) => {
             // An elevated child leaves the message to the setup process that started it.
             // Somebody may also have chosen in the window of the installer to remove it.
-            if code == RESTART_REQUIRED && !silent && !protected && win::new_product().is_some() {
-                win::tell(&win::what_waits_for_a_restart().1);
+            if code == RESTART_REQUIRED && !protected && win::new_product().is_some() {
+                let show = if silent { win::say } else { win::tell };
+                show(&win::what_waits_for_a_restart().1);
             }
             std::process::exit(code as i32);
         }
@@ -248,7 +251,7 @@ mod win {
     /// goes on meanwhile.
     pub(crate) fn wait_for_free_files(folder: &Path, silent: bool) -> Result<(), String> {
         let mut patience = Duration::from_secs(10);
-        while let Err(err) = pending::wait_until_files_are_free(folder, patience) {
+        while let Err(err) = crate::held_files::wait_until_files_are_free(folder, patience) {
             if !silent {
                 if ask(&format!("RustDesk cannot be updated now: {err}. End that program and choose OK.")) {
                     continue;

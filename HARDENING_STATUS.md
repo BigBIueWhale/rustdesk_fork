@@ -511,13 +511,14 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
   both sides. (used between Linux desktops with X11, with two sessions, with an interruption of 75 seconds during which both sides
   copied, and with a host as in a container, without service and logind: a quarter of a second after connecting. Used with Windows
   11 as the host and as the viewer of a Linux computer, also in the first session after a start of the service, after the loss of the
-  connection manager and over an interruption. Used with Plasma 6.6 on Wayland as the viewer and as the host)
+  connection manager and over an interruption. Used with Plasma 6.6 and with GNOME 50 on Wayland, each as the viewer and as the
+  host)
 - It does not matter how long the host needs for its answer. Only a host that has nothing gets the older clip of the viewer. While the
   user chooses between several sessions of a Windows host, nothing is exchanged. (used with the choice made after 20 seconds, and made
   by itself after an interruption)
 - What a session has brought to a computer keeps its age there, also files on Windows. A newer text on a second computer wins over them.
-  (used with a Windows viewer of two computers) A viewer gets what another viewer has brought to the host, except files. (used on Linux;
-  on Windows with two viewers whose newer text wins; there the text of the first one for the second one is only tested)
+  (used with a Windows viewer of two computers) A viewer gets what another viewer has brought to the host, except files. (used on Linux and
+  on Windows)
 - A newer clip that the host cannot send, such as a drawing of one program, stays there; the older one of the viewer does not replace it.
   (used on Linux and Windows)
 - A secret of a password manager keeps its mark on the other computer. When the manager puts an empty text with the same mark in its
@@ -565,6 +566,9 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 - A host on Windows takes a text or a picture that a viewer on the same computer has brought for newly copied: Windows does not show it
   our mark. A third computer that connects then can get something older than its own clip. Files are only taken for newer than the clip
   before them, if the viewer is the installed program. (read; the files tested)
+- GNOME does not tell programs on Wayland about copies, so ours hears of them through X11. When a program ends that has copied something,
+  GNOME keeps the text of it. We know that by the formats it offers then; a program that never offers more than a plain text looks as if it had
+  copied that again. Never used there: a password manager.
 - Plasma never leaves the clipboard empty: it puts something from its history there. That counts as copied at an unknown time, so the
   viewer keeps it. (used)
 - A password manager that only empties the clipboard, without a mark, does not take its secret back from the other computer.
@@ -1044,7 +1048,11 @@ only by the service. (read, tested on Linux)
 - A saved password that this computer cannot decrypt is asked for again. (tested)
 - The password of the remote system can be saved at the viewer too, in a field of its own. A click in the menu of a session types it, into this session and
   without Enter; nothing else opens it, and the remote computer gets it as typed text and cannot ask for it. The dialog says that programs of the same
-  account can read it. "Forget password" removes it as well. (tested; not yet used at a login screen)
+  account can read it. "Forget password" removes it as well. (used with one click, and Enter by hand, at GDM of
+  Ubuntu 24.04 and SDDM of Kubuntu 26.04 on Wayland, also with only a German keyboard there after a restart; clipboard keystrokes at that GDM. At the login screen
+  of Windows only read)
+- Open: with several keyboard layouts, the login screen of GNOME tells no other program which one is active. The host takes the first one. If somebody has
+  switched to Hebrew there, the password arrives in Hebrew letters and is refused. (used)
 - On Linux, Windows and macOS an update keeps the computers that `hardened.1` to `.6` have saved, with their passwords, settings and
   favourites. (tested with their files; the folders are read) On Android the new signing key makes it necessary to remove the old app, and
   everything in it goes with it.

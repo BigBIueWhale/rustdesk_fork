@@ -2484,7 +2484,9 @@ enum UriLinkType {
 }
 
 // uri link handler
-bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
+/// [isOwnStart] says that the link stands for a start of the program by its owner, which the running program only
+/// passes on: a shortcut, a recent document or the command line.
+bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString, bool isOwnStart = false}) {
   List<String>? args;
   // R-X6: fromUri marks args derived from a rustdesk:// URI (a deep link) vs raw CLI argv. Only
   // deep-link-initiated connections are confirmation-gated; the operator's own CLI is connected directly.
@@ -2511,6 +2513,9 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
   }
   if (args == null) {
     return false;
+  }
+  if (isOwnStart) {
+    fromUri = false;
   }
 
   if (args.isEmpty) {
@@ -2607,7 +2612,7 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
         break;
     }
     // R-X6: a deep-link-initiated connection (fromUri) requires explicit user confirmation. The
-    // user-typed CLI form (fromUri == false) is the operator's own command and connects directly.
+    // owner's own start (fromUri == false) connects directly, also when the running program passes it on.
     Future.delayed(Duration.zero, () {
       if (fromUri) {
         confirmDeepLinkConnect(cid, doConnect);

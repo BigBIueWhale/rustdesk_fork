@@ -95,7 +95,8 @@ computer in front of you was infected, set new passwords on all computers that w
 **The login screen.** "Type system password" in the menu of the session types the password of your account there, so that you do not have to do it after
 each restart. The first time it asks for the password, and saves it if you want that; the pencil beside it changes or deletes it. Click into the field for the
 password on the remote computer first, and press Enter yourself: the password goes to wherever the cursor is. It is never typed without that click. What was
-said about saved passwords holds here as well.
+said about saved passwords holds here as well. If the login screen of GNOME has several
+keyboard layouts, the first one has to be active; the short name at the top right says which one is.
 
 ## Wake it from afar
 

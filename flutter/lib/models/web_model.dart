@@ -13,6 +13,7 @@ import 'package:flutter_hbb/web/bridge.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:uuid/uuid.dart';
 import 'global_event_dispatcher.dart';
+import 'taken_rgba.dart';
 
 final List<StreamSubscription<MouseEvent>> mouseListeners = [];
 final List<StreamSubscription<KeyboardEvent>> keyListeners = [];
@@ -66,7 +67,7 @@ class PlatformFFI {
   String translate(String name, String locale) =>
       _ffiBind.translate(name: name, locale: locale);
 
-  Uint8List? takeLatestRgba(
+  TakenRgba? takeLatestRgba(
       SessionID sessionId, int display, int publication) {
     throw UnimplementedError();
   }

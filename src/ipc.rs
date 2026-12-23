@@ -2197,6 +2197,9 @@ pub enum Data {
     },
     #[cfg(target_os = "windows")]
     ClipboardFile(ClipboardFile),
+    /// The viewer sends an answer for a paste in pieces, and another one has come.
+    #[cfg(target_os = "windows")]
+    ClipboardAnswerComes,
     ClipboardFileEnabled(bool),
     #[cfg(target_os = "windows")]
     AuthorizedClipboardNonFile {

@@ -9,6 +9,7 @@ namespace {
 struct TestTextureRegistrar {
   GObject parent_instance;
   guint mark_count;
+  std::vector<FlTexture*>* marked;
   gboolean mark_result;
   guint unregister_count;
   gboolean unregister_result;
@@ -35,9 +36,10 @@ static FlTexture* test_lookup_texture(FlTextureRegistrar*, int64_t) {
 }
 
 static gboolean test_mark_texture_frame_available(FlTextureRegistrar* registrar,
-                                                  FlTexture*) {
+                                                  FlTexture* texture) {
   auto* self = reinterpret_cast<TestTextureRegistrar*>(registrar);
   ++self->mark_count;
+  self->marked->push_back(texture);
   return self->mark_result;
 }
 
@@ -63,6 +65,7 @@ static void test_texture_registrar_class_init(TestTextureRegistrarClass*) {}
 
 static void test_texture_registrar_init(TestTextureRegistrar* self) {
   self->mark_count = 0;
+  self->marked = new std::vector<FlTexture*>();
   self->mark_result = TRUE;
   self->unregister_count = 0;
   self->unregister_result = TRUE;
@@ -115,9 +118,12 @@ int main() {
       FlutterRgbaRendererPluginTryOnRgba(texture, frame_a, sizeof(frame_a), 2,
                                          2, 16) == 1,
       "C-ABI first frame was rejected");
+  const uint8_t* place = texture->buffer;
   passed &= check(
       texture_rgba_mark_frame(texture, frame_b, sizeof(frame_b), 2, 2, 16),
       "latest pending frame was rejected");
+  passed &= check(texture->buffer == place,
+                  "a frame that replaces a waiting one took another place");
   passed &= check(registrar->mark_count == 2,
                   "each pending-frame update did not notify the registrar");
   passed &= check(FlutterRgbaRendererPluginTryNotifyPending(texture) == 1,
@@ -129,8 +135,12 @@ int main() {
   uint32_t width = 0;
   uint32_t height = 0;
   GError* error = nullptr;
+  passed &= check(FlutterRgbaRendererPluginIsPending(texture) == 1,
+                  "a waiting frame was not reported");
   passed &= check(copy_pixels(texture, &copied, &width, &height, &error),
                   "latest pending frame was not copied");
+  passed &= check(FlutterRgbaRendererPluginIsPending(texture) == 0,
+                  "a copied frame still waits");
   passed &= check(error == nullptr, "successful copy reported an error");
   passed &= check(width == 2 && height == 2,
                   "copied frame dimensions were incorrect");
@@ -199,6 +209,8 @@ int main() {
       "a retired texture accepted a new frame");
   passed &= check(FlutterRgbaRendererPluginTryNotifyPending(texture) == 0,
                   "a retired texture accepted re-notification");
+  passed &= check(FlutterRgbaRendererPluginIsPending(texture) == 0,
+                  "nobody takes the frame of a retired texture");
 
   g_object_unref(texture);
 
@@ -299,6 +311,108 @@ int main() {
                   "the next session lost its picture");
   passed &= check(former_finalized,
                   "the picture of the former session stays in the window");
+  registrar->unregister_count = 2;
+
+  // A large picture goes back to the system at the close, because the displays
+  // that are shown then may need its memory. Its address stays valid for a frame
+  // in progress, which finds black there, until no such frame can be left. The
+  // texture itself waits for the window after that.
+  const uint32_t side = 1024;
+  const size_t size = static_cast<size_t>(side) * side * 4;
+  std::vector<uint8_t> large(size, 7);
+  bool large_finalized = false;
+  TextureRgba* closing =
+      texture_rgba_new(plugin->texture_registrar, plugin->closed);
+  closing->texture_id = 41;
+  g_object_weak_ref(G_OBJECT(closing), mark_finalized, &large_finalized);
+  plugin->renderers->emplace(105, closing);
+  passed &= check(
+      texture_rgba_mark_frame(closing, large.data(), static_cast<int>(size),
+                              side, side, 0),
+      "a large picture was rejected");
+  passed &= check(FlutterRgbaRendererPluginIsPending(closing) == 1,
+                  "a picture that waits for the window is not pending");
+  // The window has not taken it, so the next one needs no more memory.
+  const uint8_t* waiting = closing->buffer;
+  large[0] = 8;
+  passed &= check(
+      texture_rgba_mark_frame(closing, large.data(), static_cast<int>(size),
+                              side, side, 0) &&
+          closing->buffer == waiting && waiting[0] == 8,
+      "a picture that nobody has taken was not replaced in its place");
+  passed &= check(copy_pixels(closing, &copied, &width, &height, &error) &&
+                      copied == waiting && width == side,
+                  "a large picture was not copied");
+  passed &= check(FlutterRgbaRendererPluginIsPending(closing) == 0,
+                  "a picture that the window has taken is still pending");
+  passed &= check(close_texture(plugin, 105), "a large picture did not close");
+  size_t left = 0;
+  for (size_t i = 0; i < size; ++i) {
+    left += copied[i] != 0;
+  }
+  passed &= check(left < 2 * 4096, "the memory of a closed picture stays");
+  passed &= check(closing->prior_buffer == copied && !large_finalized,
+                  "the address of a closed picture is gone too early");
+  while (closing->prior_buffer != nullptr) {
+    g_main_context_iteration(nullptr, TRUE);
+  }
+  while (g_main_context_iteration(nullptr, FALSE)) {
+  }
+  passed &= check(!large_finalized,
+                  "a large texture was deleted without its OpenGL context");
+  passed &= check(copy_pixels(next, &copied, &width, &height, &error) &&
+                      large_finalized,
+                  "a large texture stays in the window");
+  registrar->unregister_count = 2;
+
+  // A window that gets no further picture. As Flutter does, this asks only the
+  // textures that were announced. One of them rests, and the other one never had
+  // a picture, because there is no memory for it.
+  for (const bool rests : {true, false}) {
+    auto* window = TEXTURE_RGBA_RENDERER_PLUGIN(
+        g_object_new(texture_rgba_renderer_plugin_get_type(), nullptr));
+    window->texture_registrar = FL_TEXTURE_REGISTRAR(registrar);
+    bool gone = false;
+    TextureRgba* leaving =
+        texture_rgba_new(window->texture_registrar, window->closed);
+    leaving->texture_id = 43;
+    g_object_weak_ref(G_OBJECT(leaving), mark_finalized, &gone);
+    window->renderers->emplace(1, leaving);
+    passed &= check(
+        texture_rgba_mark_frame(leaving, frame_a, sizeof(frame_a), 2, 2, 16) &&
+            copy_pixels(leaving, &copied, &width, &height, &error),
+        "the display that is closed next has no picture");
+    TextureRgba* staying =
+        texture_rgba_new(window->texture_registrar, window->closed);
+    staying->texture_id = 47;
+    window->renderers->emplace(2, staying);
+    if (rests) {
+      passed &= check(
+          texture_rgba_mark_frame(staying, frame_b, sizeof(frame_b), 2, 2, 16) &&
+              copy_pixels(staying, &copied, &width, &height, &error),
+          "the display that rests has no picture");
+    }
+    registrar->marked->clear();
+    passed &= check(close_texture(window, 1), "a display did not close");
+    passed &= check(registrar->marked->empty(),
+                    "a picture was announced while a frame may be in progress");
+    while (leaving->prior_buffer != nullptr) {
+      g_main_context_iteration(nullptr, TRUE);
+    }
+    passed &= check(!gone && registrar->marked->size() == 1 &&
+                        registrar->marked->front() == FL_TEXTURE(staying),
+                    "nobody asks the display that is still open");
+    copied = nullptr;
+    const bool has_picture =
+        copy_pixels(staying, &copied, &width, &height, &error);
+    passed &= check(has_picture == rests && (error == nullptr) == rests,
+                    "the announcement changed what the open display shows");
+    passed &= check(!rests || std::memcmp(copied, packed_b, sizeof(packed_b)) == 0,
+                    "the display that rests lost its picture");
+    g_clear_error(&error);
+    passed &= check(gone, "a closed texture stays in a window that rests");
+    g_object_unref(window);
+  }
   registrar->unregister_count = 2;
 
   // The window ends while the texture of a closed session waits.

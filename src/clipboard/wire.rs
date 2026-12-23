@@ -10,13 +10,14 @@ use hbb_common::{
     log,
     message_proto::{
         cliprdr, clipboard_news::Kind, message, Clipboard, ClipboardFormat, ClipboardNews,
-        ClipboardPart, Cliprdr, CliprdrServerFormatDataResponse, Message, MultiClipboards,
+        ClipboardPart, Cliprdr, CliprdrFileContentsResponse, CliprdrServerFormatDataResponse, Message, MultiClipboards,
     },
     protobuf::Message as _,
-    tcp::WriterReceipt,
+    tcp::{moving::Signals, WriterReceipt},
     ResultType, Stream,
 };
 use std::{
+    collections::VecDeque,
     sync::{
         atomic::{AtomicU32, AtomicU64, Ordering},
         Arc, Mutex, MutexGuard,
@@ -24,8 +25,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// What this program announces in `clipboard_parts_version`.
-pub(crate) const CLIPBOARD_PARTS_VERSION: u32 = 1;
+/// What this program announces in `clipboard_parts_version`: 1 for clips and lists of files, 2 for the content of files too.
+pub(crate) const CLIPBOARD_PARTS_VERSION: u32 = 2;
 
 /// The most that a clip may have on the wire. It limits what a hostile peer can make us keep.
 const MAX_CLIP_BYTES: usize = MAX_NATIVE_CLIPBOARD_TOTAL_BYTES + 64 * 1024;
@@ -44,6 +45,16 @@ const MAX_MESSAGE_BYTES: usize = hbb_common::cpace::MAX_SESSION_PACKET - 1024;
 /// On a line of 10 Mbit/s that is a twentieth of a second.
 const PART_BYTES: usize = 64 * 1024;
 
+/// The most that an answer with the content of a file has on the wire: `clipboard::MAX_FILE_CONTENTS_BYTES`, and its header.
+const MAX_CONTENTS_BYTES: usize = 8 * 1024 * 1024 + 1024;
+
+/// The most of copied files that waits here. A peer that asks for more at once is refused.
+const MAX_WAITING_CONTENTS: usize = 4 * MAX_CONTENTS_BYTES;
+
+/// This program has at most 64 requests open (`exchange.rs`). A peer that asks for so many more without taking the answers only
+/// wants to fill our memory.
+const MAX_WAITING_ANSWERS: usize = 256;
+
 /// Tells the user why a paste does not bring everything that was copied.
 const INCOMPLETE: &str = "What was copied is too large, so a part of it is missing.";
 
@@ -55,6 +66,12 @@ const TOO_MANY_FILES: &str =
 /// belongs to the same copy.
 const ONE_COPY: Duration = Duration::from_secs(1);
 
+/// Often enough for whoever waits for 30 seconds.
+const NEWS_OF_FILES_EVERY: Duration = Duration::from_secs(1);
+
+/// Tells the viewer's user why the session has ended.
+pub(crate) const FLOODED: &str = "Too many copied files were asked for at once, so the connection was closed.";
+
 const RESPONSE_OK: i32 = 1;
 const RESPONSE_FAIL: i32 = 2;
 
@@ -62,6 +79,8 @@ const RESPONSE_FAIL: i32 = 2;
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Peer {
     pub(crate) takes_parts: bool,
+    /// Also of the content of files.
+    takes_contents: bool,
     /// Phones put nothing but text on their clipboard.
     phone: bool,
 }
@@ -69,7 +88,8 @@ pub(crate) struct Peer {
 impl Peer {
     pub(crate) fn new(parts_version: u32, platform: &str) -> Self {
         Self {
-            takes_parts: parts_version >= CLIPBOARD_PARTS_VERSION,
+            takes_parts: parts_version >= 1,
+            takes_contents: parts_version >= 2,
             phone: ["Android", "iOS"].contains(&platform),
         }
     }
@@ -237,10 +257,42 @@ fn file_list_of(message: &Message) -> Option<&Bytes> {
     }
 }
 
-/// A clip or a list that is sent part by part.
+/// The content of a copied file that a message carries, or a refusal.
+fn contents_of(message: &Message) -> Option<&CliprdrFileContentsResponse> {
+    match &message.union {
+        Some(message::Union::Cliprdr(Cliprdr { union: Some(cliprdr::Union::FileContentsResponse(contents)), .. })) => {
+            Some(contents)
+        }
+        _ => None,
+    }
+}
+
+fn contents_message(contents: CliprdrFileContentsResponse) -> Message {
+    let mut message = Message::new();
+    message.set_cliprdr(Cliprdr {
+        union: Some(cliprdr::Union::FileContentsResponse(contents)),
+        ..Default::default()
+    });
+    message
+}
+
+/// Ends the wait of a program that reads a pasted file.
+fn contents_refusal(stream_id: i32) -> Message {
+    contents_message(CliprdrFileContentsResponse { msg_flags: RESPONSE_FAIL, stream_id, ..Default::default() })
+}
+
+/// What the parts make up.
+#[derive(Clone, Copy, PartialEq)]
+enum Whole {
+    Clip,
+    FileList,
+    Contents,
+}
+
+/// Something that is sent part by part.
 struct Parts {
     clip: u32,
-    file_list: bool,
+    whole: Whole,
     data: Bytes,
     sent: usize,
 }
@@ -251,12 +303,12 @@ impl Parts {
         let mut data = Vec::new();
         data.try_reserve_exact(size(clips)).ok()?;
         clips.write_to_vec(&mut data).ok()?;
-        Some(Self::new(data.into(), false))
+        Some(Self::new(data.into(), Whole::Clip))
     }
 
-    fn new(data: Bytes, file_list: bool) -> Self {
+    fn new(data: Bytes, whole: Whole) -> Self {
         static CLIP: AtomicU32 = AtomicU32::new(1);
-        Self { clip: CLIP.fetch_add(1, Ordering::Relaxed), file_list, data, sent: 0 }
+        Self { clip: CLIP.fetch_add(1, Ordering::Relaxed), whole, data, sent: 0 }
     }
 
     /// The next part, and whether another one follows.
@@ -267,7 +319,8 @@ impl Parts {
             clip: self.clip,
             size: self.data.len() as u64,
             data: self.data.slice(self.sent..end),
-            file_list: self.file_list,
+            file_list: self.whole == Whole::FileList,
+            file_contents: self.whole == Whole::Contents,
             ..Default::default()
         });
         self.sent = end;
@@ -284,13 +337,159 @@ pub(crate) struct Queued {
     pub(crate) notice: Option<&'static str>,
 }
 
-/// The clips and lists on their way to one peer. At most one large message of them is in the writer:
-/// a writer that is full ends the session.
+/// How much of all this may be on the line. The system takes some megabytes at once, and pictures and input would wait
+/// behind them. So the rest waits here until the peer has confirmed what went before.
+///
+/// Every line fluctuates, so one late piece says nothing. Only if all pieces of a round trip were late, some of them always wait.
+struct Way {
+    /// How much the line holds without a queue.
+    room: usize,
+    /// After a rest the line is filled step by step, so that no queue arises at once.
+    ramp: usize,
+    /// All that was sent so far, and how much of it was on the line at the last look.
+    sent: u64,
+    on_line: usize,
+    /// The peer confirms something so long at once, and what is shorter only after a while, so that says nothing.
+    parts: VecDeque<Part>,
+    /// How long a part takes that waits for nothing, and when that was seen.
+    fastest: Option<(Duration, Instant)>,
+    /// Until then the room grows fast.
+    was_full: bool,
+    round: Option<Round>,
+}
+
+struct Part {
+    sent: Instant,
+    /// How much was sent before it, ever.
+    before: u64,
+    /// How much was on the line, with this part.
+    on_line: usize,
+}
+
+/// Ends with the first part that was sent after its beginning.
+struct Round {
+    began: Instant,
+    sent: u64,
+    confirmed: u64,
+    shortest: Duration,
+}
+
+impl Default for Way {
+    fn default() -> Self {
+        Self { room: 4 * PART_BYTES, ramp: Self::BEGIN, sent: 0, on_line: 0, parts: VecDeque::new(), fastest: None, was_full: false, round: None }
+    }
+}
+
+impl Way {
+    const LEAST: usize = PART_BYTES;
+    const BEGIN: usize = 2 * PART_BYTES;
+    const MOST: usize = 8 << 20;
+    /// Parts that all take so much longer than the fastest one wait for others. Pictures and input wait as long.
+    const FULL: Duration = Duration::from_millis(40);
+    /// Without anything that waits, the line would stand still now and then.
+    const WAITS: Duration = Duration::from_millis(15);
+    /// The session can have moved to another network, so the fastest part does not count for ever.
+    const MEASURED_FOR: Duration = Duration::from_secs(10);
+    /// There is always something small on the line.
+    const SMALL: usize = PART_BYTES / 2;
+    /// The peer confirms what is shorter than a piece only when so much has come together, or after a tenth of a second. So many
+    /// small files may be on the line that it does not have to wait for that.
+    const LEAST_OF_SMALL: usize = PART_BYTES * 3 / 2;
+
+    fn sends(&mut self, bytes: usize, now: Instant) {
+        let was_empty = self.parts.is_empty();
+        self.on_line += bytes;
+        if bytes >= PART_BYTES {
+            self.parts.push_back(Part { sent: now, before: self.sent, on_line: self.on_line });
+            if was_empty {
+                self.round = Some(self.round_from(now));
+            }
+        }
+        self.sent += bytes as u64;
+    }
+
+    fn round_from(&self, now: Instant) -> Round {
+        Round { began: now, sent: self.sent, confirmed: self.confirmed(), shortest: Duration::MAX }
+    }
+
+    fn confirmed(&self) -> u64 { self.sent.saturating_sub(self.on_line as u64) }
+
+    /// The peer has not confirmed so many bytes: the last ones, and maybe some small messages between them.
+    fn learn(&mut self, unconfirmed: usize, now: Instant) {
+        self.on_line = unconfirmed;
+        while self.parts.front().map_or(false, |part| (unconfirmed as u64) < self.sent - part.before) {
+            let Some(part) = self.parts.pop_front() else { return };
+            let took = now.saturating_duration_since(part.sent);
+            self.ramp = (self.ramp + PART_BYTES).min(Self::MOST);
+            let (is_alone, is_outdated) = (part.on_line < 2 * PART_BYTES, self.is_outdated(now));
+            let fastest = match self.fastest {
+                Some((fastest, _)) if took > fastest && !(is_alone && is_outdated) => fastest,
+                _ => {
+                    self.fastest = Some((took, now));
+                    if is_outdated {
+                        self.ramp = Self::BEGIN;
+                    }
+                    took
+                }
+            };
+            let Some(round) = self.round.as_mut() else { continue };
+            round.shortest = round.shortest.min(took);
+            if part.before >= round.sent {
+                self.end_round(part.on_line, fastest, now);
+            }
+        }
+    }
+
+    fn end_round(&mut self, on_line: usize, fastest: Duration, now: Instant) {
+        let Some(round) = self.round.replace(self.round_from(now)) else { return };
+        let went = self.confirmed().saturating_sub(round.confirmed);
+        if round.shortest > fastest + Self::FULL {
+            // So much goes through the line in the time of the fastest part, and a little more.
+            let speed = went as f64 / now.saturating_duration_since(round.began).as_secs_f64().max(0.000_1);
+            let holds = (speed * (fastest + Self::WAITS).as_secs_f64()) as usize;
+            self.room = holds.clamp(Self::LEAST, self.room);
+            self.was_full = true;
+        } else if round.shortest <= fastest + Self::WAITS && self.room as u64 <= went.max(on_line as u64) * 8 / 5 {
+            let more = if self.was_full { self.room / 8 } else { self.room };
+            self.room = (self.room + more).min(Self::MOST);
+        }
+    }
+
+    fn is_outdated(&self, now: Instant) -> bool {
+        self.fastest.map_or(false, |(_, seen)| now >= seen + Self::MEASURED_FOR)
+    }
+
+    /// What may be unconfirmed when the next message goes. A piece that is alone shows how long the way is now.
+    fn limit(&self, is_piece: bool, now: Instant) -> usize {
+        let filled = self.room.min(self.ramp) - Self::SMALL;
+        match (is_piece, self.is_outdated(now)) {
+            (true, true) => Self::SMALL,
+            (true, false) => filled,
+            (false, _) => filled.max(Self::LEAST_OF_SMALL),
+        }
+    }
+}
+
+/// The answer to a request for the content of a file.
+struct Contents {
+    stream_id: i32,
+    bytes: usize,
+    wire: Wire,
+}
+
+/// The clips and lists on their way to one peer, and the content of copied files. At most one large message of them is in
+/// the writer: a writer that is full ends the session.
 #[derive(Default)]
 pub(crate) struct Outbox {
     clip: Option<Wire>,
     file_list: Option<Wire>,
+    /// In the order of the requests.
+    contents: VecDeque<Contents>,
+    /// Whether the clip is next, because a file was the last time.
+    clip_is_next: bool,
+    is_flooded: bool,
     in_writer: Option<WriterReceipt>,
+    way: Way,
 }
 
 impl Outbox {
@@ -310,6 +509,13 @@ impl Outbox {
                 notice: incomplete.then_some(INCOMPLETE),
             };
         }
+        if let Some(contents) = contents_of(&message) {
+            if contents.requested_data.is_empty() && self.contents.is_empty() {
+                return Queued { now: vec![message], notice: None };
+            }
+            self.queue_contents(contents.clone(), peer);
+            return Queued::default();
+        }
         let files = file_list_of(&message).filter(|files| files.len() > PART_BYTES).cloned();
         let Some(files) = files else {
             if !fits(&message) {
@@ -322,7 +528,7 @@ impl Outbox {
         let list = if peer.takes_parts {
             // Most of a list are zeros.
             let packed = (files.len() <= MAX_CLIP_BYTES).then(|| compress(&files));
-            packed.and_then(Result::ok).map(|packed| Wire::Parts(Parts::new(packed.into(), true)))
+            packed.and_then(Result::ok).map(|packed| Wire::Parts(Parts::new(packed.into(), Whole::FileList)))
         } else {
             fits(&message).then(|| Wire::Whole(message))
         };
@@ -340,13 +546,31 @@ impl Outbox {
         if !clips {
             if let Some(Wire::Parts(_)) = self.clip.take() {
                 // An empty clip ends the unfinished one, and no paste waits for it.
-                now.push(Parts::new(Bytes::new(), false).take().0);
+                now.push(Parts::new(Bytes::new(), Whole::Clip).take().0);
             }
         }
         if !files {
             now.extend(self.file_list.take().map(|_| file_list_refusal()));
+            now.extend(self.contents.drain(..).map(|contents| contents_refusal(contents.stream_id)));
         }
         now
+    }
+
+    /// Every request gets an answer, and in their order.
+    fn queue_contents(&mut self, contents: CliprdrFileContentsResponse, peer: Peer) {
+        if self.contents.len() >= MAX_WAITING_ANSWERS {
+            self.is_flooded = true;
+            return;
+        }
+        let (stream_id, bytes) = (contents.stream_id, contents.requested_data.len());
+        let waiting: usize = self.contents.iter().map(|contents| contents.bytes).sum();
+        let is_large = bytes > PART_BYTES && peer.takes_contents;
+        let wire = match contents.write_to_bytes() {
+            _ if waiting + bytes > MAX_WAITING_CONTENTS => Wire::Whole(contents_refusal(stream_id)),
+            Ok(data) if is_large => Wire::Parts(Parts::new(data.into(), Whole::Contents)),
+            _ => Wire::Whole(contents_message(contents)),
+        };
+        self.contents.push_back(Contents { stream_id, bytes, wire });
     }
 
     /// How much of the clip has been sent, and how much it has. `None` if nothing is left of it.
@@ -388,19 +612,60 @@ impl Outbox {
         true
     }
 
+    /// The peer asks for more than anybody needs. The session ends.
+    pub(crate) fn is_flooded(&self) -> bool { self.is_flooded }
+
     pub(crate) fn is_empty(&self) -> bool {
-        self.clip.is_none() && self.file_list.is_none()
+        self.clip.is_none() && self.file_list.is_none() && self.contents.is_empty()
     }
 
-    /// Waits until the writer has written the previous message, and returns the next one. `None`
+    /// Whether the next message says something about the line, see `Way`.
+    fn next_is_piece(&self) -> bool {
+        let is_piece = |wire: &Wire| match wire {
+            Wire::Whole(message) => message.compute_size() >= PART_BYTES as u64,
+            Wire::Parts(parts) => parts.data.len() - parts.sent >= PART_BYTES,
+        };
+        match &self.file_list {
+            Some(list) => is_piece(list),
+            None if self.takes_clip() => self.clip.as_ref().map_or(false, is_piece),
+            None => self.contents.front().map_or(false, |contents| is_piece(&contents.wire)),
+        }
+    }
+
+    /// The content of files can go on for hours, so a clip takes turns with it.
+    fn takes_clip(&self) -> bool {
+        self.clip.is_some() && (self.contents.is_empty() || self.clip_is_next)
+    }
+
+    /// Waits until the line has room and the writer has written the previous message, and returns the next one. `None`
     /// means that nothing is left. Can be cancelled at any time.
-    pub(crate) async fn next(&mut self) -> Option<Message> {
+    pub(crate) async fn next(&mut self, signals: &Signals) -> Option<Message> {
+        signals.room().await;
+        self.way.learn(signals.unconfirmed(), Instant::now());
+        let is_piece = self.next_is_piece();
+        while signals.unconfirmed() > self.way.limit(is_piece, Instant::now()) {
+            signals.confirmed_up_to(self.way.limit(is_piece, Instant::now())).await;
+            self.way.learn(signals.unconfirmed(), Instant::now());
+        }
         if let Some(receipt) = self.in_writer.as_mut() {
             // If the writer has failed, sending the next message says so.
             receipt.await.ok();
             self.in_writer = None;
         }
         // Somebody is waiting for the files, and their list is usually the smaller one.
+        if self.file_list.is_none() && !self.takes_clip() {
+            self.clip_is_next = true;
+            let contents = self.contents.front_mut()?;
+            let (message, more) = match &mut contents.wire {
+                Wire::Whole(message) => (std::mem::take(message), false),
+                Wire::Parts(parts) => parts.take(),
+            };
+            if !more {
+                self.contents.pop_front();
+            }
+            return Some(message);
+        }
+        self.clip_is_next = false;
         let place = if self.file_list.is_some() { &mut self.file_list } else { &mut self.clip };
         match place.take()? {
             Wire::Whole(message) => Some(message),
@@ -415,6 +680,7 @@ impl Outbox {
     }
 
     pub(crate) async fn send(&mut self, message: &Message, peer: &mut Stream) -> ResultType<()> {
+        self.way.sends(usize::try_from(message.compute_size())?, Instant::now());
         self.in_writer = Some(peer.send_with_receipt(message).await?);
         Ok(())
     }
@@ -449,6 +715,13 @@ pub(crate) struct Inbox {
     shelves: Arc<Shelves>,
     clip: Incoming,
     file_list: Incoming,
+    /// The content of a file for a paste on this computer. Each session has a place of its own for it: the peer sends one
+    /// after the other, and none is larger than what a request can ask for.
+    contents: Incoming,
+    contents_shelf: Mutex<Shelf>,
+    /// When the last piece came that somebody has to hear of, see `take_news_of_files`.
+    news_of_files: Option<Instant>,
+    has_news_of_files: bool,
     /// When the peer announced files, unless it has copied something else since.
     files_copied: Option<Instant>,
     /// What a paste on this computer waits for.
@@ -480,6 +753,10 @@ impl Inbox {
             shelves,
             clip: Default::default(),
             file_list: Default::default(),
+            contents: Default::default(),
+            contents_shelf: Default::default(),
+            news_of_files: None,
+            has_news_of_files: false,
             files_copied: None,
             gate,
         }
@@ -510,9 +787,22 @@ impl Inbox {
             return None;
         } else if let Some(message::Union::ClipboardPart(part)) = &mut message.union {
             let part = std::mem::take(part);
+            if part.file_contents {
+                let arrived = self.contents.add(part, &self.contents_shelf, self.id, MAX_CONTENTS_BYTES);
+                self.file_grows(self.contents.grew, now);
+                let Arrived::Whole(contents) = arrived? else {
+                    return None;
+                };
+                let contents = CliprdrFileContentsResponse::parse_from_tokio_bytes(&contents)
+                    .map_err(|error| log::warn!("ignoring a malformed content of a file: {error}"))
+                    .ok()?;
+                return Some(contents_message(contents));
+            }
             self.gate.heard();
             if part.file_list {
-                let files = match self.file_list.add(part, &self.shelves.file_list, self.id)? {
+                let arrived = self.file_list.add(part, &self.shelves.file_list, self.id, MAX_ARRIVING_BYTES);
+                self.file_grows(self.file_list.grew, now);
+                let files = match arrived? {
                     Arrived::Whole(files) => try_decompress_with_limit(&files, MAX_CLIP_BYTES)
                         .map_err(|error| log::warn!("ignoring a malformed list of files: {error}"))
                         .ok(),
@@ -526,7 +816,7 @@ impl Inbox {
                 if self.clip.clip != Some(part.clip) {
                     self.clip_begins(now);
                 }
-                let clips = match self.clip.add(part, &self.shelves.clip, self.id)? {
+                let clips = match self.clip.add(part, &self.shelves.clip, self.id, MAX_ARRIVING_BYTES)? {
                     Arrived::Whole(clips) => MultiClipboards::parse_from_tokio_bytes(&clips)
                         .map_err(|error| log::warn!("ignoring a malformed clip: {error}"))
                         .ok(),
@@ -547,6 +837,17 @@ impl Inbox {
         Some(message)
     }
 
+    fn file_grows(&mut self, grew: bool, now: Instant) {
+        if grew && self.news_of_files.map_or(true, |last| now >= last + NEWS_OF_FILES_EVERY) {
+            self.news_of_files = Some(now);
+            self.has_news_of_files = true;
+        }
+    }
+
+    /// Whether another piece of a file or of a list has come. A program that pastes waits only so long for an answer, and each
+    /// piece shows that it is on its way.
+    pub(crate) fn take_news_of_files(&mut self) -> bool { std::mem::take(&mut self.has_news_of_files) }
+
     fn clip_begins(&mut self, now: Instant) {
         self.files_copied = self.files_copied.filter(|copied| now < *copied + ONE_COPY);
         self.gate.on_its_way();
@@ -559,6 +860,8 @@ struct Incoming {
     clip: Option<u32>,
     /// What is still missing. Zero also if the rest is ignored.
     missing: usize,
+    /// Whether the last part has added something.
+    grew: bool,
 }
 
 enum Arrived {
@@ -570,14 +873,15 @@ enum Arrived {
 impl Incoming {
     /// Adds a part and returns the whole when it is complete. A bad part ends this clip and nothing
     /// else.
-    fn add(&mut self, part: ClipboardPart, shelf: &Mutex<Shelf>, inbox: u64) -> Option<Arrived> {
+    fn add(&mut self, part: ClipboardPart, shelf: &Mutex<Shelf>, inbox: u64, most: usize) -> Option<Arrived> {
         let mut shelf = lock(shelf);
+        self.grew = false;
         let owner = (inbox, part.clip);
         if self.clip != Some(part.clip) {
             self.give_up_locked(&mut shelf, inbox);
             self.clip = Some(part.clip);
             let size = usize::try_from(part.size).unwrap_or(usize::MAX);
-            if size == 0 || size > MAX_ARRIVING_BYTES {
+            if size == 0 || size > most {
                 if size != 0 {
                     log::warn!("ignoring a clip of {} bytes", part.size);
                 }
@@ -598,6 +902,7 @@ impl Incoming {
             return Some(Arrived::Lost);
         }
         self.missing -= part.data.len();
+        self.grew = is_ours && !part.data.is_empty();
         if self.missing > 0 {
             return None;
         }
@@ -666,8 +971,8 @@ mod tests {
         clips.clipboards.iter().map(|clip| clip.format.enum_value().unwrap()).collect()
     }
 
-    const NEW: Peer = Peer { takes_parts: true, phone: false };
-    const OLD: Peer = Peer { takes_parts: false, phone: false };
+    const NEW: Peer = Peer { takes_parts: true, takes_contents: true, phone: false };
+    const OLD: Peer = Peer { takes_parts: false, takes_contents: false, phone: false };
 
     /// An inbox whose shelves are not shared with other tests.
     fn inbox() -> Inbox {
@@ -726,7 +1031,7 @@ mod tests {
         assert!(inbox.receive(first).is_none());
         let mut count = 1;
         while !outbox.is_empty() {
-            let part = outbox.next().await.unwrap();
+            let part = outbox.next(&Signals::default()).await.unwrap();
             assert!(part.compute_size() < PART_BYTES as u64 + 100);
             received.extend(inbox.receive(part));
             count += 1;
@@ -739,7 +1044,7 @@ mod tests {
         assert!(count > 35 * MIB / PART_BYTES);
         assert_eq!(received, [file_list_message(RESPONSE_OK, files), message_of(clips)]);
         assert_eq!(shelved(&inbox), 0);
-        assert!(outbox.next().await.is_none());
+        assert!(outbox.next(&Signals::default()).await.is_none());
     }
 
     #[test]
@@ -789,7 +1094,7 @@ mod tests {
     async fn deliver(outbox: &mut Outbox, inbox: &mut Inbox, now: Vec<Message>) -> Vec<Message> {
         let mut received: Vec<_> = now.into_iter().filter_map(|it| inbox.receive(it)).collect();
         while !outbox.is_empty() {
-            received.extend(inbox.receive(outbox.next().await.unwrap()));
+            received.extend(inbox.receive(outbox.next(&Signals::default()).await.unwrap()));
         }
         received
     }
@@ -877,7 +1182,7 @@ mod tests {
         let (mut to_one, mut to_two) = (Outbox::default(), Outbox::default());
         assert!(one.receive(in_parts(&mut to_one, picture())).is_none());
         for _ in 0..20 {
-            assert!(one.receive(to_one.next().await.unwrap()).is_none());
+            assert!(one.receive(to_one.next(&Signals::default()).await.unwrap()).is_none());
         }
         // The second peer copies later, so its clip is the one that counts.
         let first = in_parts(&mut to_two, picture());
@@ -930,12 +1235,12 @@ mod tests {
         assert!(outbox.is_empty());
         assert!(old(&mut outbox, Html, 20 * MIB).is_none());
         let soon = std::time::Duration::from_millis(20);
-        assert!(tokio::time::timeout(soon, outbox.next()).await.is_err());
+        assert!(tokio::time::timeout(soon, outbox.next(&Signals::default())).await.is_err());
         assert!(!outbox.is_empty());
         written.send(Ok(())).unwrap();
-        let next = outbox.next().await.unwrap();
+        let next = outbox.next(&Signals::default()).await.unwrap();
         assert_eq!(clip_of(&next).unwrap(), &clip(&[(Html, 20 * MIB)]));
-        assert!(outbox.is_empty() && outbox.next().await.is_none());
+        assert!(outbox.is_empty() && outbox.next(&Signals::default()).await.is_none());
         // A writer that is gone does not hold anything.
         let (written, receipt) = tokio::sync::oneshot::channel();
         outbox.in_writer = Some(receipt);
@@ -1008,5 +1313,264 @@ mod tests {
         // The next clip replaces the unfinished one.
         assert!(add(part(7, encoded.len(), &encoded[..2])).0.is_none());
         assert_eq!(add(part(7, encoded.len(), &encoded[2..])), (Some(message_of(good)), 0));
+    }
+    fn contents(stream_id: i32, bytes: usize) -> Message {
+        contents_message(CliprdrFileContentsResponse {
+            msg_flags: RESPONSE_OK,
+            stream_id,
+            requested_data: many_files(bytes),
+            ..Default::default()
+        })
+    }
+
+    #[tokio::test]
+    async fn the_content_of_files_goes_in_order_and_other_clips_take_turns_with_it() {
+        let signals = Signals::default();
+        let mut outbox = Outbox::default();
+        let mut inbox = inbox();
+        let answers = [contents(5, 8 * MIB), contents(6, 10), contents(7, 200_000), contents_refusal(8), contents(9, 0)];
+        for answer in &answers {
+            let queued = outbox.queue(answer.clone(), NEW);
+            assert!(queued.now.is_empty() && queued.notice.is_none());
+        }
+        let clips = clip(&[(ClipboardFormat::Html, 3 * MIB)]);
+        assert!(inbox.receive(in_parts(&mut outbox, message_of(clips.clone()))).is_none());
+        let (mut received, mut count) = (Vec::new(), 0);
+        while !outbox.is_empty() {
+            let part = outbox.next(&signals).await.unwrap();
+            assert!(part.compute_size() < PART_BYTES as u64 + 100);
+            count += 1;
+            if let Some(whole) = inbox.receive(part) {
+                if is_clip(&whole) {
+                    assert!(count < 100, "the clip waits for the files");
+                }
+                received.push(whole);
+            }
+        }
+        let place = received.iter().position(is_clip).unwrap();
+        assert_eq!(received.remove(place), message_of(clips));
+        assert_eq!(received, answers);
+        assert!(lock(&inbox.contents_shelf).data.is_empty());
+
+        // An older peer gets each answer as one message, and one that knows parts only of clips as well.
+        for peer in [OLD, Peer { takes_contents: false, ..NEW }] {
+            outbox.queue(answers[0].clone(), peer);
+            assert_eq!(outbox.next(&signals).await.as_ref(), Some(&answers[0]));
+        }
+        // Whoever asks for too much is refused, and so is everything that waits when files are switched off.
+        for stream_id in 0..6 {
+            outbox.queue(contents(stream_id, 8 * MIB), NEW);
+        }
+        assert!(inbox.receive(outbox.next(&signals).await.unwrap()).is_none());
+        assert_eq!(outbox.contents.iter().filter(|answer| matches!(answer.wire, Wire::Parts(_))).count(), 4);
+        let refused: Vec<_> = (0..6).map(contents_refusal).collect();
+        assert_eq!(outbox.keep(true, false), refused);
+        assert!(outbox.is_empty());
+        // What had begun to come does not spoil the next one.
+        for message in refused {
+            assert!(inbox.receive(message).is_some());
+        }
+        outbox.queue(answers[2].clone(), NEW);
+        let mut last = None;
+        while !outbox.is_empty() {
+            last = inbox.receive(outbox.next(&signals).await.unwrap());
+        }
+        assert_eq!(last.as_ref(), Some(&answers[2]));
+    }
+
+    #[test]
+    fn a_hostile_peer_gets_no_more_memory_for_a_file_than_a_request_can_ask_for() {
+        let mut inbox = inbox();
+        let part = |clip, size, bytes: usize| {
+            let mut message = Message::new();
+            message.set_clipboard_part(ClipboardPart {
+                clip, size, data: vec![1; bytes].into(), file_contents: true, ..Default::default()
+            });
+            message
+        };
+        let held = |inbox: &Inbox| lock(&inbox.contents_shelf).data.capacity();
+        for (clip, size) in [(1, u64::MAX), (2, MAX_CONTENTS_BYTES as u64 + 1), (3, 0)] {
+            assert!(inbox.receive(part(clip, size, 10)).is_none());
+            assert_eq!(held(&inbox), 0);
+        }
+        // Each new one takes the place of the last. One that is longer than it said, or no answer at all, is dropped.
+        for clip in 4..100 {
+            assert!(inbox.receive(part(clip, MAX_CONTENTS_BYTES as u64, 60_000)).is_none());
+            assert!(held(&inbox) < 2 * 60_000);
+        }
+        assert!(inbox.receive(part(99, MAX_CONTENTS_BYTES as u64, MAX_CONTENTS_BYTES)).is_none());
+        assert_eq!(held(&inbox), 0);
+        assert!(inbox.receive(part(100, 50, 50)).is_none());
+        assert_eq!(held(&inbox), 0);
+    }
+
+    #[tokio::test]
+    async fn a_peer_that_only_asks_ends_the_session_and_one_that_pastes_does_not() {
+        let mut outbox = Outbox::default();
+        for stream_id in 0..MAX_WAITING_ANSWERS as i32 {
+            outbox.queue(contents(stream_id, 100), NEW);
+        }
+        assert!(!outbox.is_flooded());
+        outbox.queue(contents(-1, 100), NEW);
+        assert!(outbox.is_flooded());
+        assert_eq!(outbox.contents.len(), MAX_WAITING_ANSWERS);
+    }
+
+    #[test]
+    fn whoever_waits_for_a_file_hears_once_in_a_second_that_it_is_coming() {
+        let mut inbox = inbox();
+        let start = Instant::now();
+        let mut parts = Parts::new(many_files(MIB), Whole::Contents);
+        let heard: Vec<_> = (0..12).map(|tenth| {
+            inbox.receive_at(parts.take().0, start + Duration::from_millis(tenth * 250));
+            inbox.take_news_of_files()
+        }).collect();
+        assert_eq!(heard.iter().filter(|heard| **heard).count(), 3);
+        assert!(heard[0] && heard[4] && heard[8]);
+        // One without content, one that is refused, and the rest of it say nothing.
+        for (clip, size, bytes) in [(900, 100, 0), (901, u64::MAX, 100), (901, u64::MAX, 100)] {
+            let mut message = Message::new();
+            message.set_clipboard_part(ClipboardPart {
+                clip, size, data: vec![1; bytes].into(), file_contents: true, ..Default::default()
+            });
+            inbox.receive_at(message, start + Duration::from_secs(5));
+            assert!(!inbox.take_news_of_files());
+        }
+        // A clip is no file.
+        inbox.receive_at(Parts::new(many_files(MIB), Whole::Clip).take().0, start + Duration::from_secs(10));
+        assert!(!inbox.take_news_of_files());
+    }
+
+    /// The peer reports what it has at once when 64 KiB have come together, and otherwise after a tenth of a second. Small files,
+    /// for which it has asked ahead, follow a large one.
+    #[test]
+    fn small_files_are_not_slow_after_a_large_one() {
+        let mut lines = Vec::new();
+        for (bytes, mbits, round_trip_ms, least_mbits) in [
+            (4_096, 1000.0, 1.0, 100.0),
+            (48 * 1024, 1000.0, 1.0, 100.0),
+            (4_096, 100.0, 20.0, 25.0),
+            (48 * 1024, 10.0, 40.0, 8.0),
+        ] {
+            let start = Instant::now();
+            let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
+            let mut way = Way::default();
+            // What arrives when, and what the peer has confirmed by when.
+            let (mut now, mut free, mut sent) = (0.0f64, 0.0f64, 0usize);
+            let (mut unreported, mut first_unreported) = (0usize, 0.0f64);
+            let mut arrivals: VecDeque<(f64, usize)> = VecDeque::new();
+            let mut reports: VecDeque<(f64, usize)> = VecDeque::new();
+            let (mut confirmed, mut small, mut sending) = (0usize, 0usize, 0u32);
+            const LARGE_UNTIL: f64 = 5.0;
+            while now < 40.0 {
+                // The next moment at which the peer hears or reports something, up to `now`.
+                while arrivals.front().map_or(false, |(time, _)| *time <= now) {
+                    let (time, bytes) = arrivals.pop_front().unwrap();
+                    if unreported > 0 && time >= first_unreported + 0.1 {
+                        reports.push_back((first_unreported + 0.1 + round_trip_ms / 2000.0, unreported));
+                        unreported = 0;
+                    }
+                    if unreported == 0 { first_unreported = time; }
+                    unreported += bytes;
+                    if unreported >= PART_BYTES {
+                        reports.push_back((time + round_trip_ms / 2000.0, unreported));
+                        unreported = 0;
+                    }
+                }
+                if unreported > 0 && now >= first_unreported + 0.1 {
+                    reports.push_back((first_unreported + 0.1 + round_trip_ms / 2000.0, unreported));
+                    unreported = 0;
+                }
+                while reports.front().map_or(false, |(time, _)| *time <= now) {
+                    confirmed += reports.pop_front().unwrap().1;
+                }
+                let is_large = now < LARGE_UNTIL;
+                let next = if is_large { PART_BYTES + 20 } else { bytes };
+                way.learn(sent - confirmed, at(now));
+                if sent - confirmed > way.limit(is_large, at(now)) {
+                    now += 0.000_1;
+                    continue;
+                }
+                way.sends(next, at(now));
+                sent += next;
+                free = free.max(now) + next as f64 * 8.0 / (mbits * 1e6);
+                arrivals.push_back((free + round_trip_ms / 2000.0, next));
+                // The last twenty seconds count: the shortest time is outdated then.
+                if now > 20.0 { small += next; }
+                sending += 1;
+                now += 0.000_02;
+            }
+            let got = small as f64 * 8.0 / 20.0 / 1e6;
+            lines.push((got > least_mbits, format!("{bytes} bytes, {mbits} Mbit/s, {round_trip_ms} ms: {got:.1} Mbit/s, {sending} messages")));
+        }
+        let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(lines.iter().all(|(good, _)| *good), "\n{text}");
+        println!("{text}");
+    }
+
+    /// The parts of a large file on a line that fluctuates, and whose way becomes longer after 20 seconds. How long would a key
+    /// have to wait, and how much of the line do the files use?
+    #[test]
+    fn only_little_of_a_large_file_is_on_a_slow_line() {
+        let mut lines = Vec::new();
+        for (mbits, round_trip_ms, later_ms, fluctuates_ms, mostly_ms, longest_ms, least_use) in [
+            (1.0, 40.0, 40.0, 0.0, 1_100.0, 1_100.0, 0.9),
+            (10.0, 5.0, 5.0, 0.0, 130.0, 130.0, 0.9),
+            (10.0, 5.0, 5.0, 30.0, 170.0, 220.0, 0.85),
+            (10.0, 40.0, 200.0, 0.0, 170.0, 230.0, 0.9),
+            (10.0, 200.0, 40.0, 30.0, 200.0, 250.0, 0.85),
+            (100.0, 20.0, 20.0, 30.0, 90.0, 150.0, 0.9),
+            (100.0, 20.0, 150.0, 30.0, 120.0, 200.0, 0.85),
+            // No more than 8 MiB may be under way at all, and that is 83 % of this line, or less if it fluctuates.
+            (1000.0, 80.0, 80.0, 0.0, 50.0, 80.0, 0.75),
+            (1000.0, 80.0, 80.0, 30.0, 50.0, 80.0, 0.5),
+            (1000.0, 1.0, 1.0, 20.0, 50.0, 90.0, 0.9),
+        ] {
+            const CHANGES: f64 = 20.0;
+            const SECONDS: f64 = 60.0;
+            // At the beginning, and when the way has changed, it has some seconds to find out.
+            let counts = |now: f64| (3.0..CHANGES).contains(&now) || now > CHANGES + 15.0;
+            let start = Instant::now();
+            let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
+            let takes = |bytes: usize| bytes as f64 * 8.0 / (mbits * 1e6);
+            let mut way = Way::default();
+            // When the peer's confirmation of each message is here. They come in order.
+            let mut under_way: VecDeque<(f64, usize)> = VecDeque::new();
+            let (mut now, mut free, mut last, mut used, mut unconfirmed) = (0.0f64, 0.0f64, 0.0f64, 0usize, 0usize);
+            let (mut waits, mut random) = (Vec::new(), 1u32);
+            while now < SECONDS {
+                while under_way.front().map_or(false, |(time, _)| *time <= now) {
+                    unconfirmed -= under_way.pop_front().unwrap().1;
+                }
+                way.learn(unconfirmed, at(now));
+                if unconfirmed > way.limit(true, at(now)) {
+                    now = under_way[0].0.max(now);
+                    continue;
+                }
+                let bytes = PART_BYTES + 20;
+                way.sends(bytes, at(now));
+                free = free.max(now) + takes(bytes);
+                random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                let way_ms = if now < CHANGES { round_trip_ms } else { later_ms } + fluctuates_ms * f64::from(random >> 16) / 65_536.0;
+                last = last.max(free + way_ms / 1000.0);
+                under_way.push_back((last, bytes));
+                unconfirmed += bytes;
+                if counts(now) {
+                    waits.push((free - now) * 1000.0);
+                    used += bytes;
+                }
+                // Reading a piece takes a moment, too.
+                now += if mbits < 500.0 { 0.000_1 } else { 0.000_02 };
+            }
+            waits.sort_by(|one, other| one.partial_cmp(other).unwrap());
+            let (mostly, longest) = (waits[waits.len() * 95 / 100], waits[waits.len() - 1]);
+            let share = takes(used) / (SECONDS - 18.0);
+            let text = format!("{mbits} Mbit/s, {round_trip_ms} and then {later_ms} ms, and up to {fluctuates_ms} more: a key waits {mostly:.0} ms, \
+                {longest:.0} at most, and the line is used to {:.0} %", share * 100.0);
+            lines.push((mostly < mostly_ms && longest < longest_ms && share > least_use, text));
+        }
+        let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(lines.iter().all(|(good, _)| *good), "\n{text}");
+        println!("{text}");
     }
 }

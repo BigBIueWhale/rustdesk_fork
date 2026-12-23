@@ -45,7 +45,8 @@ impl Viewer {
             decode_fps: Arc::new(RwLock::new(speed)),
             frame_count: Default::default(),
             fps_control: Default::default(),
-            next_try: Default::default(),
+            picture: Default::default(),
+            next_try: None,
         });
     }
 
@@ -75,8 +76,8 @@ impl Viewer {
     fn refreshed(&self) -> Vec<usize> {
         std::iter::from_fn(|| self.refreshes.try_recv())
             .map(|request| match request {
-                ViewerVideoRefreshRequest::Display(display) => display,
-                ViewerVideoRefreshRequest::All => panic!("only the display with a backlog needs a new picture"),
+                ViewerVideoRefreshRequest::KeyFrame(display) => display,
+                other => panic!("only the display with a backlog needs a new picture, and not {other:?}"),
             })
             .collect()
     }
@@ -142,4 +143,51 @@ async fn a_rate_that_could_not_be_asked_for_is_not_taken_for_granted() {
     assert!(!viewer.tick(&[0]));
     assert_eq!((viewer.asked(), viewer.requests()), (Some(20), vec![]));
     assert_eq!(viewer.remote.handler.ui_handler.take_errors().len(), 1);
+}
+
+/// A newer host limits the rate by itself, much faster than this.
+#[tokio::test]
+async fn a_host_that_knows_the_decoder_is_not_asked_for_less() {
+    let mut viewer = Viewer::new(None, 1);
+    viewer.remote.video_receipts = Some(VideoReceipts::Exact);
+    viewer.show(0, Some(5), 6);
+    for _ in 0..5 {
+        assert!(viewer.tick(&[0]));
+    }
+    assert_eq!((viewer.asked(), viewer.requests(), viewer.refreshed()), (None, vec![], vec![]));
+}
+
+#[tokio::test]
+async fn a_decoder_that_hangs_is_replaced_a_few_times() {
+    let mut viewer = Viewer::new(Some(20), 1);
+    let now = std::time::Instant::now();
+    for hung in 1..=3 {
+        viewer.show(0, Some(20), 1);
+        viewer.remote.replace_hung_decoders(now + Duration::from_secs(5));
+        assert!(viewer.remote.video_threads.contains_key(&0), "it is only slow");
+        viewer.remote.replace_hung_decoders(now + Duration::from_secs(15));
+        assert!(!viewer.remote.video_threads.contains_key(&0));
+        assert_eq!((viewer.remote.hung_decoders, viewer.refreshed()), (hung, vec![0]));
+    }
+    // Nothing waits for this one, so it does not hang.
+    viewer.show(0, Some(20), 0);
+    viewer.remote.replace_hung_decoders(now + Duration::from_secs(1000));
+    assert!(viewer.remote.video_threads.contains_key(&0));
+    viewer.show(0, Some(20), 1);
+    for _ in 0..3 {
+        viewer.remote.replace_hung_decoders(now + Duration::from_secs(1000));
+    }
+    assert!(viewer.remote.video_threads.contains_key(&0));
+    let reason = viewer.remote.video_threads[&0].picture.reason.lock().unwrap().clone().unwrap();
+    assert!(reason.contains("hangs again and again"));
+    // A new picture would not help, so the other viewers of that computer are left in peace.
+    viewer.remote.want_displays(&[0]);
+    viewer.remote.has_shown_pictures = true;
+    viewer.remote.is_connected = true;
+    viewer.refreshed();
+    for seconds in 1000..1200 {
+        viewer.remote.tell_missing_pictures(now + Duration::from_secs(seconds));
+    }
+    assert!(viewer.refreshed().is_empty());
+    assert!(viewer.remote.handler.ui_handler.picture_notes.lock().unwrap()[&0].contains("hangs again and again"));
 }

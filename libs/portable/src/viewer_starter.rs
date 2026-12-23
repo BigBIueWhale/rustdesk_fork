@@ -19,16 +19,26 @@ mod viewer_package;
 #[cfg(windows)]
 use protection::has_reparse_point;
 #[cfg(windows)]
-use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_ICONINFORMATION, MESSAGEBOX_STYLE};
+use windows::{
+    core::PCWSTR,
+    Win32::{
+        System::ErrorReporting::{WerAddExcludedApplication, WerRemoveExcludedApplication},
+        UI::WindowsAndMessaging::{MB_ICONERROR, MB_ICONINFORMATION, MESSAGEBOX_STYLE},
+    },
+};
 
 #[cfg(windows)]
 static PACKAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/viewer.bin"));
 
 #[cfg(windows)]
 fn main() {
-    let code = run().unwrap_or_else(|err| {
-        tell(&err, MB_ICONERROR);
-        1
+    let code = beside_a_window(|| {
+        run().unwrap_or_else(|err| {
+            if !windows_is_ending() {
+                tell(&err, MB_ICONERROR);
+            }
+            1
+        })
     });
     std::process::exit(code);
 }
@@ -46,8 +56,9 @@ fn run() -> Result<i32, String> {
     protection::refuse_dll_redirection()?;
     let files = viewer_package::read(PACKAGE)?;
     end_after_the_program();
-    own_folder::remove_abandoned();
-    let mut folder = own_folder::OwnFolder::create()?;
+    let account = own_folder::Account::of_this_process()?;
+    own_folder::remove_abandoned(&account);
+    let mut folder = own_folder::OwnFolder::create(&account)?;
     for file in files {
         folder.add(file.path, &file.content()?)?;
     }
@@ -55,13 +66,19 @@ fn run() -> Result<i32, String> {
     if let Ok(file) = std::env::current_exe() {
         std::env::set_var("RUSTDESK_VIEWER_FILE", file);
     }
+    // In spite of the error mode, Windows makes a report if a program ends itself because it has noticed damage. This leaves
+    // the name of the program in the settings of the account until the end.
+    let name = viewer_package::PROGRAM.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+    let name = PCWSTR(name.as_ptr());
+    unsafe { WerAddExcludedApplication(name, false) }.ok();
     let result = folder.run(viewer_package::PROGRAM, std::env::args_os().skip(1)).map_err(|err| explain(&err));
+    unsafe { WerRemoveExcludedApplication(name, false) }.ok();
     let had_something = empty_clipboard();
     // Before the message, for which nobody may be there.
     drop(folder);
     if had_something && !windows_is_ending() {
         // He may just have copied it to take it along.
-        tell("What was copied on the other computer has been removed from the clipboard.", MB_ICONINFORMATION);
+        tell("What you copied in the viewer or on the other computer has been removed from the clipboard.", MB_ICONINFORMATION);
     }
     result
 }
@@ -73,9 +90,70 @@ fn windows_is_ending() -> bool {
     unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
 }
 
+/// Does the work in another thread. Windows ends a program without a window at once when the user logs off, but lets one with
+/// a window finish.
+#[cfg(windows)]
+fn beside_a_window(work: impl FnOnce() -> i32 + Send + 'static) -> i32 {
+    use std::{
+        sync::{Condvar, Mutex},
+        time::Duration,
+    };
+    use windows::{
+        core::w,
+        Win32::{
+            Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+            System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, PostThreadMessageW, RegisterClassW, MSG,
+                WM_ENDSESSION, WM_QUIT, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+            },
+        },
+    };
+
+    static CODE: Mutex<Option<i32>> = Mutex::new(None);
+    static IS_DONE: Condvar = Condvar::new();
+
+    extern "system" fn hear(window: HWND, message: u32, first: WPARAM, second: LPARAM) -> LRESULT {
+        if message == WM_ENDSESSION && first.0 != 0 {
+            // The program has ended before, see `end_after_the_program`. After this returns, Windows ends this one.
+            if let Ok(code) = CODE.lock() {
+                let _ = IS_DONE.wait_timeout_while(code, Duration::from_secs(4), |code| code.is_none());
+            }
+            return LRESULT(0);
+        }
+        unsafe { DefWindowProcW(window, message, first, second) }
+    }
+
+    unsafe {
+        let class = WNDCLASSW { lpfnWndProc: Some(hear), lpszClassName: w!("RustDeskViewerStarter"), ..Default::default() };
+        let instance = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
+        RegisterClassW(&WNDCLASSW { hInstance: instance, ..class });
+        // It is never shown. One that is only for messages would not hear of a log-off. Without it, all else works.
+        let (style, title) = (WS_POPUP, w!("RustDesk Viewer"));
+        let _window = CreateWindowExW(
+            WS_EX_TOOLWINDOW, class.lpszClassName, title, style, 0, 0, 0, 0, None, None, Some(instance), None,
+        );
+        let this = GetCurrentThreadId();
+        let worker = std::thread::spawn(move || {
+            let code = work();
+            if let Ok(mut done) = CODE.lock() {
+                *done = Some(code);
+            }
+            IS_DONE.notify_all();
+            PostThreadMessageW(this, WM_QUIT, WPARAM(0), LPARAM(0)).ok();
+            code
+        });
+        let mut message = MSG::default();
+        while !worker.is_finished() && GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            DispatchMessageW(&message);
+        }
+        worker.join().unwrap_or(1)
+    }
+}
+
 /// If the user logs off or Windows shuts down, the program ends first, and there is time to remove its folder. If the
 /// program crashes, Windows makes no report of it, which could contain what was on the screen of the other computer. The
-/// program inherits that.
+/// program inherits that. See `run` for what this does not cover.
 #[cfg(windows)]
 fn end_after_the_program() {
     use windows::Win32::System::{
@@ -139,7 +217,7 @@ fn explain(err: &std::io::Error) -> String {
 #[cfg(windows)]
 fn tell(text: &str, icon: MESSAGEBOX_STYLE) {
     use windows::{
-        core::{w, PCWSTR},
+        core::w,
         Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_OK},
     };
     let text = text.encode_utf16().chain(Some(0)).collect::<Vec<_>>();

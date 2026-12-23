@@ -26,6 +26,15 @@ impl ContextSend {
         CONTEXT_SEND.lock().unwrap().is_some()
     }
 
+    /// Files that wait for a clipboard that cannot be opened are not wanted any more.
+    #[cfg(target_os = "windows")]
+    pub fn forget_unset_files() {
+        let _res = Self::proc(|c| {
+            c.forget_unset_files();
+            Ok(())
+        });
+    }
+
     pub fn set_is_stopped() {
         let _res = Self::proc(|c| c.set_is_stopped().map_err(|e| e.into()));
     }

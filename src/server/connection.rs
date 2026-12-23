@@ -4913,6 +4913,9 @@ pub struct Connection {
     /// The viewer has asked for the clip, and the connection manager looks whether it is files.
     #[cfg(target_os = "windows")]
     wants_clip: bool,
+    /// The clipboard was closed when the manager looked, as on a locked computer. It looks again until it can.
+    #[cfg(target_os = "windows")]
+    looks_again: bool,
     /// When the viewer has logged in.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     login_time: age::Copied,
@@ -6561,6 +6564,8 @@ impl Connection {
             clip_waits_for_services: false,
             #[cfg(target_os = "windows")]
             wants_clip: false,
+            #[cfg(target_os = "windows")]
+            looks_again: false,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             login_time: age::just_now(),
             clip_gate,
@@ -7040,6 +7045,8 @@ impl Connection {
                         ipc::Data::NoCopiedFiles { is_empty } => conn.on_no_copied_files(is_empty).await,
                         #[cfg(target_os = "windows")]
                         ipc::Data::CopiedFilesFollow => conn.on_copied_files_follow(),
+                        #[cfg(target_os = "windows")]
+                        ipc::Data::ClipboardIsClosed => conn.on_clipboard_closed(),
                         // R-X9 (slices 2-4): the CM `DataPortableService::RequestStart` ->
                         // start_portable_service handler is excised — the portable SYSTEM
                         // helper is gone. Such a message now falls through to the catch-all
@@ -7388,6 +7395,8 @@ impl Connection {
                             log::warn!("#{id}: the files in progress are not looked after: {error}");
                         }
                     }
+                    #[cfg(target_os = "windows")]
+                    conn.look_again().await;
                     #[cfg(windows)]
                     conn.portable_check();
                     #[cfg(windows)]
@@ -8763,6 +8772,31 @@ impl Connection {
         } else {
             // It can be the second answer, and the clip itself is on its way because of the first one.
             self.send(wire::nothing_to_give(super::clipboard_service::age_of_clip())).await;
+        }
+    }
+
+    /// The manager could not look. What the viewer wants waits until it can, however long that takes.
+    #[cfg(target_os = "windows")]
+    fn on_clipboard_closed(&mut self) {
+        self.looks_again = true;
+    }
+
+    #[cfg(target_os = "windows")]
+    async fn look_again(&mut self) {
+        if std::mem::take(&mut self.looks_again) {
+            self.send_to_cm(ipc::Data::AnnounceCopiedFiles).await;
+        }
+    }
+
+    /// The viewer has copied something newer. It wants nothing older from here any more, and what of its own still
+    /// waits for a closed clipboard is older.
+    #[cfg(target_os = "windows")]
+    async fn drop_older_clips(&mut self) {
+        if std::mem::take(&mut self.looks_again) {
+            self.wants_clip = false;
+        }
+        if self.viewer_files.are_replaced() && self.viewer_files.has_manager() {
+            self.send_to_cm(ipc::Data::ClipboardReplaced).await;
         }
     }
 
@@ -10147,7 +10181,7 @@ impl Connection {
                     // self.clipboard, and this sink also checks the type itself.
                     if self.clipboard && self.is_authed_remote_conn() {
                         #[cfg(target_os = "windows")]
-                        self.viewer_files.are_replaced();
+                        self.drop_older_clips().await;
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         age::brings(self.announced_copy.take().unwrap_or_else(age::just_now));
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -10170,7 +10204,7 @@ impl Connection {
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if self.clipboard && self.is_authed_remote_conn() {
                         #[cfg(target_os = "windows")]
-                        self.viewer_files.are_replaced();
+                        self.drop_older_clips().await;
                         age::brings(self.announced_copy.take().unwrap_or_else(age::just_now));
                         self.clipboard_writes
                             .writer()
@@ -10214,6 +10248,11 @@ impl Connection {
                             && self.clipboard_enabled()
                             && self.file_transfer_enabled()
                         {
+                            // Newer than what the viewer has asked for. Files that still wait are replaced by these.
+                            #[cfg(target_os = "windows")]
+                            if std::mem::take(&mut self.looks_again) {
+                                self.wants_clip = false;
+                            }
                             age::brings(self.announced_copy.take().unwrap_or_else(age::just_now));
                             crate::clipboard::files_were_copied();
                         }

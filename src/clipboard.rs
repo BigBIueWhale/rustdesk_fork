@@ -82,6 +82,14 @@ enum ClipboardUpdateRequest {
         png: bytes::Bytes,
         completion: SyncSender<Result<(), String>>,
     },
+    /// The clipboard could not be opened: this goes there as soon as it can, unless something else has
+    /// got there since.
+    Held {
+        data: Vec<ClipboardData>,
+        side: ClipboardSide,
+        owner: ClipboardWriteRequest,
+        before: u32,
+    },
     /// Runs when everything before it is done.
     Then(Box<dyn FnOnce() + Send>),
     #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
@@ -98,7 +106,7 @@ impl ClipboardUpdateRequest {
     /// Whether it puts something new on the clipboard.
     fn is_copy(&self) -> bool {
         match self {
-            Self::SetMulti { .. } | Self::SetScreenshot { .. } => true,
+            Self::SetMulti { .. } | Self::SetScreenshot { .. } | Self::Held { .. } => true,
             #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
             Self::SetFiles { .. } => true,
             #[cfg(all(feature = "unix-file-copy-paste", not(target_os = "windows")))]
@@ -980,11 +988,39 @@ pub fn check_clipboard_cm(also_brought: bool) -> ResultType<MultiClipboards> {
     }
 }
 
+/// How often a clipboard that cannot be opened is tried again. Somebody who unlocks a computer pastes right after.
+#[cfg(not(target_os = "android"))]
+const HELD_RETRY: Duration = Duration::from_millis(250);
+
+/// Windows counts the changes of its clipboard, also while it is closed to everybody. Nobody else needs this,
+/// because only Windows closes it.
+#[cfg(not(target_os = "android"))]
+fn clipboard_number() -> u32 {
+    #[cfg(target_os = "windows")]
+    return unsafe { winapi::um::winuser::GetClipboardSequenceNumber() };
+    #[cfg(not(target_os = "windows"))]
+    0
+}
+
+/// Whether Windows lets a program at the clipboard now. A locked computer lets none, and neither does another
+/// program that holds it.
+#[cfg(target_os = "windows")]
+pub(crate) fn is_accessible() -> bool {
+    use winapi::um::winuser::{CloseClipboard, OpenClipboard};
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return false;
+        }
+        CloseClipboard();
+    }
+    true
+}
+
 #[cfg(not(target_os = "android"))]
 fn update_clipboard_(
     multi_clipboards: Vec<Clipboard>,
     side: ClipboardSide,
-    owner: &ClipboardWriteRequest,
+    owner: ClipboardWriteRequest,
     copy: u64,
 ) {
     if !owner.is_live() || !CLIPBOARD_UPDATES.is_newest(copy) {
@@ -995,8 +1031,31 @@ fn update_clipboard_(
         return;
     };
     let data = native_clipboard_data_from_multi_clipboards(multi_clipboards.clipboards);
-    if let Err(e) = set_native_clipboard_data_(data, side, Some(owner), Some(copy)) {
-        log::warn!("failed to set native clipboard: {}", e);
+    let data = append_owner_marker(data, side);
+    put_or_hold(data, side, owner, copy, clipboard_number(), true);
+}
+
+/// Puts a copy of a peer on the clipboard. A locked Windows lets no program at it: the copy is kept and tried
+/// again until it gets there, its session ends, or something newer is copied.
+#[cfg(not(target_os = "android"))]
+fn put_or_hold(
+    data: Vec<ClipboardData>,
+    side: ClipboardSide,
+    owner: ClipboardWriteRequest,
+    copy: u64,
+    before: u32,
+    is_first: bool,
+) {
+    match set_native_clipboard_data_(&data, side, Some(&owner), Some(copy)) {
+        Ok(()) => {}
+        Err(error) if matches!(error.downcast_ref(), Some(arboard::Error::ClipboardOccupied)) => {
+            if is_first {
+                log::info!("The clipboard cannot be opened now. The copy goes there as soon as it can.");
+            }
+            let held = ClipboardUpdateRequest::Held { data, side, owner, before };
+            CLIPBOARD_UPDATES.again(copy, held, HELD_RETRY);
+        }
+        Err(error) => log::warn!("failed to set native clipboard: {}", error),
     }
 }
 
@@ -1005,12 +1064,13 @@ pub(crate) fn set_native_clipboard_data(
     to_update_data: Vec<ClipboardData>,
     side: ClipboardSide,
 ) -> ResultType<()> {
-    set_native_clipboard_data_(to_update_data, side, None, None)
+    set_native_clipboard_data_(&append_owner_marker(to_update_data, side), side, None, None)
 }
 
+/// `data` has our marks.
 #[cfg(not(target_os = "android"))]
 fn set_native_clipboard_data_(
-    mut to_update_data: Vec<ClipboardData>,
+    data: &[ClipboardData],
     side: ClipboardSide,
     owner: Option<&ClipboardWriteRequest>,
     copy: Option<u64>,
@@ -1032,8 +1092,7 @@ fn set_native_clipboard_data_(
         *ctx = Some(ClipboardContext::new()?);
     }
     if let Some(ctx) = ctx.as_mut() {
-        to_update_data = append_owner_marker(to_update_data, side);
-        ctx.set_marked(&to_update_data)?;
+        ctx.set_marked(data)?;
         log::debug!("{} updated on {}", CLIPBOARD_NAME, side);
         Ok(())
     } else {
@@ -1239,7 +1298,14 @@ fn handle_clipboard_update_request(copy: u64, request: ClipboardUpdateRequest) {
             multi_clipboards,
             side,
             owner,
-        } => update_clipboard_(multi_clipboards, side, &owner, copy),
+        } => update_clipboard_(multi_clipboards, side, owner, copy),
+        ClipboardUpdateRequest::Held { data, side, owner, before } => {
+            if owner.is_live() && clipboard_number() == before {
+                put_or_hold(data, side, owner, copy, before, false);
+            } else {
+                log::debug!("a copy that waited for the clipboard is not wanted any more");
+            }
+        }
         ClipboardUpdateRequest::SetScreenshot { png, completion } => {
             age::brings(age::just_now());
             let result = set_native_clipboard_data(
@@ -1259,7 +1325,7 @@ fn handle_clipboard_update_request(copy: u64, request: ClipboardUpdateRequest) {
             if !files.iter().all(|file| is_linux_file_clipboard_url_for_side(file, side)) {
                 log::warn!("refusing copied files that are not all from the peer");
             } else if let Err(e) = set_native_clipboard_data_(
-                vec![ClipboardData::FileUrl(files)],
+                &append_owner_marker(vec![ClipboardData::FileUrl(files)], side),
                 side,
                 None,
                 Some(copy),

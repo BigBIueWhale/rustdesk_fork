@@ -2313,6 +2313,9 @@ pub enum Data {
     /// The viewer sends an answer for a paste in pieces, and another one has come.
     #[cfg(target_os = "windows")]
     ClipboardAnswerComes,
+    /// The viewer has copied something newer than files that may still wait for a closed clipboard.
+    #[cfg(target_os = "windows")]
+    ClipboardReplaced,
     ClipboardFileEnabled(bool),
     /// The viewer wants the files that were copied before it came.
     #[cfg(target_os = "windows")]
@@ -2323,6 +2326,9 @@ pub enum Data {
     /// The other answer: what was copied are no files, or the session may not have them. Perhaps nothing is there at all.
     #[cfg(target_os = "windows")]
     NoCopiedFiles { is_empty: bool },
+    /// The clipboard is closed, as on a locked computer, so nothing can be looked at yet.
+    #[cfg(target_os = "windows")]
+    ClipboardIsClosed,
     #[cfg(target_os = "windows")]
     AuthorizedClipboardNonFile {
         /// Also what a viewer has brought.

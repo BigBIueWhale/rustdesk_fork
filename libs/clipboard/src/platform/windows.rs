@@ -560,6 +560,7 @@ extern "C" {
         connID: UINT32,
     ) -> BOOL;
     pub(crate) fn empty_cliprdr(context: *mut CliprdrClientContext, connID: UINT32) -> BOOL;
+    pub(crate) fn forget_unset_cliprdr(context: *mut CliprdrClientContext) -> BOOL;
     pub(crate) fn release_cliprdr_files(context: *mut CliprdrClientContext, connID: UINT32);
 }
 
@@ -657,6 +658,10 @@ impl CliprdrServiceContext for CliprdrClientContext {
     }
 
     fn cancel(&mut self) {}
+
+    fn forget_unset_files(&mut self) {
+        unsafe { forget_unset_cliprdr(self) };
+    }
 
     fn release_files(&mut self, conn_id: i32) {
         LEFT_OUT.lock().unwrap().remove(&conn_id);
@@ -1590,6 +1595,88 @@ extern "C" fn client_file_contents_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn CreateWindowExA(extended: u32, class: *const u8, name: *const u8, style: u32, x: i32, y: i32, width: i32,
+            height: i32, parent: isize, menu: isize, instance: isize, parameter: *const u8) -> isize;
+        fn DestroyWindow(window: isize) -> BOOL;
+        fn OpenClipboard(window: isize) -> BOOL;
+        fn CloseClipboard() -> BOOL;
+        fn EmptyClipboard() -> BOOL;
+        fn IsClipboardFormatAvailable(format: u32) -> BOOL;
+        fn RegisterClipboardFormatW(name: *const u16) -> u32;
+    }
+
+    /// Another program, or a locked computer, can keep the clipboard from everybody. The files of a peer get there
+    /// when it is free again, unless something newer has been copied by then, or they are no longer wanted.
+    #[test]
+    fn files_wait_for_a_clipboard_that_is_held() {
+        let mut context = create_cliprdr_context(true, false, 1).unwrap();
+        let (conn_id, _receiver, _route) = crate::register_cliprdr_viewer("held");
+        let descriptor: Vec<u16> = FILE_GROUP_DESCRIPTOR_FORMAT.encode_utf16().chain([0]).collect();
+        let descriptor = unsafe { RegisterClipboardFormatW(descriptor.as_ptr()) };
+        let offered = || unsafe { IsClipboardFormatAvailable(descriptor) != 0 };
+        // A window of its own, as another program would have, which the message-only parent keeps out of sight.
+        let null = std::ptr::null();
+        let holder = unsafe { CreateWindowExA(0, b"STATIC\0".as_ptr(), null, 0, 0, 0, 0, 0, -3, 0, 0, null) };
+        assert!(holder != 0);
+        let list = ClipboardFile::FormatList {
+            format_list: vec![(1, FILE_GROUP_DESCRIPTOR_FORMAT.to_owned()), (2, FILE_CONTENTS_FORMAT.to_owned())],
+        };
+        let pause = std::time::Duration::from_millis(800);
+        let hold = || {
+            for _ in 0..100 {
+                if unsafe { OpenClipboard(holder) } != 0 { return; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("the clipboard is never free");
+        };
+        let release = || unsafe { assert!(CloseClipboard() != 0) };
+        let clear = || {
+            hold();
+            unsafe { assert!(EmptyClipboard() != 0) };
+            release();
+        };
+        let begin = |context: &mut Box<CliprdrClientContext>| {
+            clear();
+            hold();
+            context.server_clip_file(conn_id, list.clone()).unwrap();
+            std::thread::sleep(pause);
+            assert!(!offered());
+        };
+
+        begin(&mut context);
+        release();
+        std::thread::sleep(pause);
+        assert!(offered(), "the files are lost");
+
+        // Somebody copies something else before the clipboard is free.
+        begin(&mut context);
+        unsafe { assert!(EmptyClipboard() != 0) };
+        release();
+        std::thread::sleep(pause);
+        assert!(!offered());
+
+        // A newer clip has come some other way.
+        begin(&mut context);
+        context.forget_unset_files();
+        std::thread::sleep(pause);
+        release();
+        std::thread::sleep(pause);
+        assert!(!offered());
+
+        // Their session has ended.
+        begin(&mut context);
+        context.empty_clipboard(conn_id).unwrap();
+        std::thread::sleep(pause);
+        release();
+        std::thread::sleep(pause);
+        assert!(!offered());
+
+        unsafe { DestroyWindow(holder) };
+        clear();
+    }
 
     #[test]
     fn a_list_is_made_anew_only_for_another_copy_or_another_question() {

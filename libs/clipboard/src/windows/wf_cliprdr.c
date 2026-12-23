@@ -331,6 +331,9 @@ struct wf_clipboard
 
 	/* The remote files we offer. Only the clipboard thread may touch this. */
 	LPDATAOBJECT data_obj;
+	/* Files that wait for the clipboard, which could not be opened, and what Windows had counted then. */
+	LPDATAOBJECT unset_obj;
+	DWORD unset_number;
 	DWORD thread_id;
 	/* Set by the clipboard thread once hwnd is valid, or will never be. */
 	HANDLE window_event;
@@ -397,6 +400,12 @@ static void wf_cliprdr_clear_file_response(wfClipboard *clipboard)
 #define DELAYED_RENDERING 2
 #define OLE_EMPTYCLIPBOARD 3
 #define OLE_ANNOUNCEFILES 4
+#define OLE_FORGET_UNSET 5
+
+/* The timer that tries again to offer files that the clipboard could not take, and how often. Somebody who
+ * unlocks a computer pastes right after. */
+#define UNSET_FILES_TIMER 1
+#define UNSET_FILES_RETRY_MILLIS 250
 
 BOOL wf_cliprdr_init(wfClipboard *clipboard, CliprdrClientContext *cliprdr);
 BOOL wf_cliprdr_uninit(wfClipboard *clipboard, CliprdrClientContext *cliprdr);
@@ -405,6 +414,8 @@ BOOL announce_cliprdr_files(CliprdrClientContext *context, UINT32 connID);
 
 static BOOL wf_create_file_obj(UINT32 *connID, wfClipboard *clipboard, IDataObject **ppDataObject);
 static void wf_destroy_file_obj(IDataObject *instance);
+static void wf_forget_unset_files(wfClipboard *clipboard);
+static void wf_offer_files(wfClipboard *clipboard, IDataObject *offer);
 static UINT32 get_remote_format_id(wfClipboard *clipboard, UINT32 local_format);
 static UINT cliprdr_send_data_request(UINT32 connID, wfClipboard *clipboard, UINT32 format);
 static UINT cliprdr_send_lock(wfClipboard *clipboard);
@@ -2386,7 +2397,7 @@ static LRESULT CALLBACK cliprdr_proc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM 
 		{
 		case OLE_SETCLIPBOARD:
 		{
-			LPDATAOBJECT previous = clipboard->data_obj;
+			LPDATAOBJECT offer = NULL;
 
 			DEBUG_CLIPRDR("info: OLE_SETCLIPBOARD");
 
@@ -2395,19 +2406,10 @@ static LRESULT CALLBACK cliprdr_proc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM 
 				free((void *)lParam);
 				break;
 			}
-			if (wf_create_file_obj((UINT32 *)lParam, clipboard, &clipboard->data_obj) &&
-				OleSetClipboard(clipboard->data_obj) == S_OK)
-			{
-				wf_destroy_file_obj(previous);
-				/* Withdrawing the previous offer may have cleared this since the peer copied. */
-				clipboard->copied = TRUE;
-			}
-			else
-			{
-				/* The clipboard may still offer the previous files, so they stay ours to withdraw. */
-				wf_destroy_file_obj(clipboard->data_obj);
-				clipboard->data_obj = previous;
-			}
+			/* It takes the place of files that were still waiting. */
+			wf_forget_unset_files(clipboard);
+			if (wf_create_file_obj((UINT32 *)lParam, clipboard, &offer))
+				wf_offer_files(clipboard, offer);
 			free((void *)lParam);
 
 			break;
@@ -2422,8 +2424,18 @@ static LRESULT CALLBACK cliprdr_proc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM 
 
 			break;
 
+		case OLE_FORGET_UNSET:
+			wf_forget_unset_files(clipboard);
+			break;
+
 		case OLE_EMPTYCLIPBOARD:
 			DEBUG_CLIPRDR("info: OLE_EMPTYCLIPBOARD");
+
+			if (clipboard->unset_obj != NULL &&
+				((CliprdrDataObject *)clipboard->unset_obj)->m_connID == (UINT32)lParam)
+			{
+				wf_forget_unset_files(clipboard);
+			}
 
 			if (clipboard->data_obj != NULL &&
 				((CliprdrDataObject *)clipboard->data_obj)->m_connID == (UINT32)lParam)
@@ -2475,6 +2487,24 @@ static LRESULT CALLBACK cliprdr_proc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM 
 
 		default:
 			break;
+		}
+
+		break;
+
+	case WM_TIMER:
+		if (wParam == UNSET_FILES_TIMER)
+		{
+			IDataObject *offer = clipboard->unset_obj;
+
+			/* Windows counts its changes also while the clipboard is closed to everybody, so a later copy shows. */
+			if (!offer || clipboard->closing || GetClipboardSequenceNumber() != clipboard->unset_number)
+				wf_forget_unset_files(clipboard);
+			else
+			{
+				KillTimer(hWnd, UNSET_FILES_TIMER);
+				clipboard->unset_obj = NULL;
+				wf_offer_files(clipboard, offer);
+			}
 		}
 
 		break;
@@ -2555,9 +2585,43 @@ static DWORD WINAPI cliprdr_thread_func(LPVOID arg)
 		}
 	}
 
+	wf_forget_unset_files(clipboard);
 	wf_do_empty_cliprdr(clipboard);
 	OleUninitialize();
 	return 0;
+}
+
+/* Puts the files of `offer`, which is ours, on the clipboard. A locked Windows lets no program at it, and nor
+ * does one that holds it. Then they are kept and offered again until they get there, or are not wanted any
+ * more. Only for the clipboard thread. */
+static void wf_offer_files(wfClipboard *clipboard, IDataObject *offer)
+{
+	IDataObject *previous = clipboard->data_obj;
+	DWORD number = GetClipboardSequenceNumber();
+
+	if (OleSetClipboard(offer) == S_OK)
+	{
+		clipboard->data_obj = offer;
+		wf_destroy_file_obj(previous);
+		/* Withdrawing the previous offer may have cleared this since the peer copied. */
+		clipboard->copied = TRUE;
+		return;
+	}
+	/* The clipboard may still offer the previous files, so they stay ours to withdraw. */
+	clipboard->unset_obj = offer;
+	clipboard->unset_number = number;
+	if (!SetTimer(clipboard->hwnd, UNSET_FILES_TIMER, UNSET_FILES_RETRY_MILLIS, NULL))
+		wf_forget_unset_files(clipboard);
+}
+
+/* Only for the clipboard thread. */
+static void wf_forget_unset_files(wfClipboard *clipboard)
+{
+	if (!clipboard->unset_obj)
+		return;
+	KillTimer(clipboard->hwnd, UNSET_FILES_TIMER);
+	wf_destroy_file_obj(clipboard->unset_obj);
+	clipboard->unset_obj = NULL;
 }
 
 static void free_file_list(wfFileList *list)
@@ -3652,6 +3716,17 @@ BOOL announce_cliprdr_files(CliprdrClientContext *context, UINT32 connID)
 		return FALSE;
 
 	return PostMessage(clipboard->hwnd, WM_CLIPRDR_MESSAGE, OLE_ANNOUNCEFILES, (LPARAM)connID);
+}
+
+/* A newer clip has come some other way, so files that still wait for the clipboard are not wanted. */
+BOOL forget_unset_cliprdr(CliprdrClientContext *context)
+{
+	wfClipboard *clipboard = context ? (wfClipboard *)context->Custom : NULL;
+
+	if (!clipboard || !clipboard->hwnd)
+		return FALSE;
+
+	return PostMessage(clipboard->hwnd, WM_CLIPRDR_MESSAGE, OLE_FORGET_UNSET, 0);
 }
 
 /* Withdraws the files of one connection from the clipboard, if they are what it holds. */

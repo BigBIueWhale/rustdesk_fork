@@ -123,3 +123,39 @@ async fn a_clip_is_as_old_as_its_announcement_however_long_it_takes() {
     assert!(conn.on_message(clip()).await);
     assert!(age::of_clip().unwrap().at_least < 400);
 }
+
+/// A locked computer keeps its clipboard closed to everybody, and nobody sits there. The viewer's question waits
+/// until it opens, unless the viewer has copied something newer itself.
+#[cfg(target_os = "windows")]
+#[tokio::test]
+async fn a_question_waits_for_a_closed_clipboard() {
+    let (mut conn, mut peer) = session(6_300_010).await;
+    testing::copied(20 * MINUTE as i64);
+    let mut queue = conn.start_cm_ipc_para.take().unwrap().rx_to_cm;
+    let mut asked = move || {
+        std::iter::from_fn(|| queue.try_recv().ok()).filter(|data| matches!(data, ipc::Data::AnnounceCopiedFiles)).count()
+    };
+    assert!(conn.on_message(wire::news(clipboard_news::Kind::Wanted)).await);
+    assert_eq!(asked(), 1);
+    conn.look_again().await;
+    assert_eq!(asked(), 0, "nothing is closed");
+    for _ in 0..3 {
+        conn.on_clipboard_closed();
+        conn.on_clipboard_closed();
+        conn.look_again().await;
+        conn.look_again().await;
+        assert_eq!(asked(), 1);
+    }
+    // The viewer has heard how old the clip is, and nothing that would make it send its own.
+    assert!(announced(&mut peer).await.is_some());
+    assert!(next_message(&mut peer).await.is_none());
+    assert!(conn.wants_clip);
+    // Something newer comes from the viewer. It wants nothing older any more.
+    conn.on_clipboard_closed();
+    let mut message = Message::new();
+    message.set_multi_clipboards(MultiClipboards { clipboards: vec![Clipboard { content: b"home".to_vec().into(),
+        ..Default::default() }], ..Default::default() });
+    assert!(conn.on_message(message).await);
+    conn.look_again().await;
+    assert_eq!((asked(), conn.wants_clip), (0, false));
+}

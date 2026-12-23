@@ -13,7 +13,7 @@
 //! the usual port open instead of his own would stand before a closed door as well.
 
 use super::{
-    advance_permanent_password_credential_generation,
+    advance_permanent_password_credential_generation, memory,
     permanent_password::{
         decrypt_permanent_password_prs_storage, encode_permanent_password_encrypted_storage_from_h1,
         encrypt_permanent_password_prs_storage, open_permanent_password_prs_storage_with,
@@ -102,6 +102,9 @@ fn read() -> Option<Needed> {
 /// What this release and older ones have made of damaged settings, and what a crash has left of unfinished ones.
 #[cfg(any(windows, target_os = "linux", test))]
 fn former_copies(settings: &Path) -> Vec<PathBuf> {
+    if super::keeps_nothing() {
+        return Vec::new();
+    }
     let (Some(folder), Some(name)) = (settings.parent(), settings.file_name().and_then(|name| name.to_str())) else {
         return Vec::new();
     };
@@ -191,8 +194,8 @@ impl Config {
     /// read do not say so.
     pub fn stores_no_password() -> bool {
         let settings = Self::file();
-        settings.exists()
-            && !file().exists()
+        memory::exists(&settings)
+            && !memory::exists(&file())
             && read_config_view::<Config>(&settings).map_or(false, |stored| stored.password_prs.is_empty())
     }
 
@@ -265,7 +268,7 @@ impl Config {
         let is_kept = |config: &Self| !config.password.is_empty() || !config.password_prs.is_empty();
         is_kept(&CONFIG.read().unwrap())
             || is_kept(&read_config_view::<Config>(&Self::file()).unwrap_or_default())
-            || file().exists()
+            || memory::exists(&file())
             || !former_copies(&Self::file()).is_empty()
     }
 

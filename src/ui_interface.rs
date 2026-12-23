@@ -299,12 +299,20 @@ pub fn get_sound_inputs() -> Vec<(String, String)> {
 #[cfg(all(test, target_os = "linux", feature = "flutter"))]
 #[path = "ui_interface/option_tests.rs"]
 mod option_tests;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64", feature = "flutter"))]
+#[path = "ui_interface/keep_nothing_tests.rs"]
+mod keep_nothing_tests;
 
 #[inline]
 pub fn set_option(key: String, value: String) -> hbb_common::ResultType<()> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        let effective = ipc::set_option(&key, &value)?;
+        let effective = if config::keeps_nothing() {
+            Config::set_option(key.clone(), value)?;
+            Config::get_option(&key)
+        } else {
+            ipc::set_option(&key, &value)?
+        };
         {
             let mut options = OPTIONS.lock().unwrap();
             if effective.is_empty() {
@@ -632,10 +640,12 @@ pub fn video_save_directory(root: bool) -> String {
     let appname = crate::get_app_name();
     // ui process can show it correctly Once vidoe process created it.
     let try_create = |path: &std::path::Path| {
-        if !path.exists() {
+        if !path.exists() && !config::keeps_nothing() {
             std::fs::create_dir_all(path).ok();
         }
-        if path.exists() {
+        // Whoever only looks at the settings leaves no folder behind then. A recording creates it.
+        let can_come = config::keeps_nothing() && path.parent().is_some_and(|parent| parent.is_dir());
+        if path.exists() || can_come {
             path.to_string_lossy().to_string()
         } else {
             "".to_string()
@@ -739,6 +749,10 @@ pub fn video_save_directory(root: bool) -> String {
 #[inline]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn start_main_status_sync() {
+    if config::keeps_nothing() {
+        *OPTION_SYNCED.lock().unwrap() = true;
+        return;
+    }
     OPTION_STATUS_SYNC.call_once(|| {
         let receiver = recording_setting::desktop::channel();
         if let Err(err) = std::thread::Builder::new()

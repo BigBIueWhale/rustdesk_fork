@@ -457,6 +457,9 @@ pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHand
     #[allow(unused_mut)]
     let mut logger_holder: Option<flexi_logger::LoggerHandle> = None;
     INIT.call_once(|| {
+        if config::keeps_nothing() {
+            return;
+        }
         #[cfg(debug_assertions)]
         {
             use env_logger::*;

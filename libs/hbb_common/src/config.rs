@@ -24,6 +24,8 @@ use tokio::sync::watch;
 mod former_passwords;
 mod permanent_password;
 mod last_password;
+mod memory;
+pub use memory::{keep_nothing, keeps_nothing};
 
 #[cfg(target_os = "linux")]
 mod linux_directory;
@@ -174,6 +176,18 @@ fn linux_service_owned_config_root_from(home: &Path, app_name: &str) -> Result<P
 #[cfg(target_os = "linux")]
 fn linux_service_owned_config_root() -> Option<&'static LinuxServiceOwnedConfigRoot> {
     LINUX_SERVICE_OWNED_CONFIG_ROOT.get()
+}
+
+/// The settings of this process are those of a service, which nobody else may change.
+fn is_service_owned() -> bool {
+    #[cfg(target_os = "linux")]
+    return linux_service_owned_config_root().is_some();
+    #[cfg(target_os = "macos")]
+    return macos_service_owned_config_root().is_some();
+    #[cfg(windows)]
+    return windows_machine_config::root_path().is_some();
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    return false;
 }
 
 #[cfg(any(windows, test))]
@@ -2451,6 +2465,8 @@ fn patch(path: PathBuf) -> PathBuf {
 mod host_settings_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod option_tests;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod memory_tests;
 
 impl Config2 {
     fn load() -> Config2 {
@@ -2527,10 +2543,14 @@ impl ConfigFileRead<'_> {
         self, ts: u128, before_harden: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<()> {
         let file = self.path;
+        if let Some(mut files) = memory::instead_of_files() {
+            files.remove(file);
+            return Ok(());
+        }
         let mut backup = file.to_path_buf();
         backup.set_file_name(config_recovery_file_name(file, ts)?);
         #[cfg(target_os = "linux")]
-        self.source.preserve(&backup, before_harden)?;
+        self.source.ok_or_else(|| anyhow!("The source is not a file"))?.preserve(&backup, before_harden)?;
         #[cfg(not(target_os = "linux"))]
         {
             move_config_to_vacant_recovery(file, &backup).map_err(|err| anyhow!(
@@ -3748,7 +3768,8 @@ struct ConfigFileRead<'a> {
     path: &'a Path,
     bytes: Vec<u8>,
     #[cfg(target_os = "linux")]
-    source: LinuxConfigReadSource,
+    /// There is none in memory.
+    source: Option<LinuxConfigReadSource>,
 }
 
 #[cfg(target_os = "linux")]
@@ -3828,6 +3849,9 @@ fn read_config_record(path: &Path) -> io::Result<ConfigFileRead<'_>> {
 }
 
 fn read_config_record_at<'a>(path: &'a Path, _parent: Option<&fs::File>) -> io::Result<ConfigFileRead<'a>> {
+    if let Some(files) = memory::instead_of_files() {
+        return files.read(path);
+    }
     #[cfg(windows)]
     let bytes = if windows_machine_config::contains(path) {
         windows_machine_config::read(path)
@@ -3949,7 +3973,7 @@ fn read_config_record_at<'a>(path: &'a Path, _parent: Option<&fs::File>) -> io::
         Ok(ConfigFileRead {
             path, bytes,
             #[cfg(target_os = "linux")]
-            source: LinuxConfigReadSource { file, parent, name },
+            source: Some(LinuxConfigReadSource { file, parent, name }),
         })
     })();
     #[cfg(not(any(unix, windows)))]
@@ -4158,8 +4182,24 @@ fn require_written(file: &mut fs::File, data: &[u8]) -> io::Result<()> {
 
 /// Replaces a file, and removes `obsolete` beside it when the new file is complete, but before it
 /// takes its place.
-#[cfg(unix)]
 fn store_config_bytes_without(
+    path: &Path,
+    data: &[u8],
+    fault: ConfigStoreFault,
+    obsolete: Option<&Path>,
+) -> Result<()> {
+    if let Some(mut files) = memory::instead_of_files() {
+        files.write(path, data);
+        if let Some(obsolete) = obsolete {
+            files.remove(obsolete);
+        }
+        return Ok(());
+    }
+    replace_config_file_without(path, data, fault, obsolete)
+}
+
+#[cfg(unix)]
+fn replace_config_file_without(
     path: &Path,
     data: &[u8],
     fault: ConfigStoreFault,
@@ -4576,7 +4616,7 @@ fn store_config_bytes_transaction_unix_at(
 }
 
 #[cfg(windows)]
-fn store_config_bytes_without(
+fn replace_config_file_without(
     path: &Path,
     data: &[u8],
     fault: ConfigStoreFault,
@@ -4724,7 +4764,7 @@ fn store_config_bytes_without(
 }
 
 #[cfg(not(any(unix, windows)))]
-fn store_config_bytes_without(
+fn replace_config_file_without(
     path: &Path,
     data: &[u8],
     fault: ConfigStoreFault,
@@ -4756,7 +4796,7 @@ impl Config {
         // and never a parse corruption (load_path already renamed those aside, vacating the
         // path) — it is an empty power-loss torn write or a transient read failure. Never
         // store defaults OVER such a file while it still holds bytes.
-        if config.is_empty() && file.exists() {
+        if config.is_empty() && !keeps_nothing() && file.exists() {
             let len = fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
             if len == 0 {
                 log::error!(
@@ -4979,6 +5019,7 @@ impl Config {
         program_data: &Path,
         write_authority: bool,
     ) -> crate::ResultType<PathBuf> {
+        memory::require_files()?;
         if !windows_config_acl::current_process_is_local_system()? {
             return Err(anyhow!(
                 "Windows service-owned config root requires the LocalSystem token"
@@ -5047,6 +5088,7 @@ impl Config {
 
     #[cfg(target_os = "macos")]
     pub fn initialize_macos_service_owned_root(home: PathBuf) -> Result<PathBuf> {
+        memory::require_files()?;
         let organization = ORG.read().unwrap().clone();
         let app_name = APP_NAME.read().unwrap().clone();
         let candidate = macos_service_owned_config_root_from(&home, &organization, &app_name)?;
@@ -5069,6 +5111,7 @@ impl Config {
 
     #[cfg(target_os = "linux")]
     fn initialize_linux_service_owned_root_from_home(home: PathBuf) -> Result<PathBuf> {
+        memory::require_files()?;
         let app_name = APP_NAME.read().unwrap().clone();
         let candidate = LinuxServiceOwnedConfigRoot {
             path: linux_service_owned_config_root_from(&home, &app_name)?,
@@ -5447,6 +5490,7 @@ impl Config {
         if Self::is_disable_change_permanent_password() {
             return Ok(false);
         }
+        memory::require_files()?;
 
         let mut generation = PERMANENT_PASSWORD_CREDENTIAL_GENERATION.write().unwrap();
         let old_effective_prs = Self::read_permanent_password_prs_unlocked();
@@ -6165,6 +6209,10 @@ impl PeerConfig {
         unlink: impl FnOnce(&dyn Fn() -> io::Result<()>) -> io::Result<()>,
     ) -> crate::ResultType<()> {
         let path = Self::path(id);
+        if let Some(mut files) = memory::instead_of_files() {
+            files.remove(&path);
+            return Ok(());
+        }
         #[cfg(target_os = "linux")]
         let result = {
             use std::{
@@ -6341,28 +6389,33 @@ impl PeerConfig {
     // Then the UI will show the first 100 peers first, and the rest will be loaded and shown later.
     pub const BATCH_LOADING_COUNT: usize = 100;
 
+    /// The files of all computers, or nothing if there is no folder for them.
+    fn files() -> Option<Vec<PathBuf>> {
+        let folder = Config::path(PEERS);
+        if let Some(files) = memory::instead_of_files() {
+            return Some(files.in_folder(&folder));
+        }
+        let entries = folder.read_dir().ok()?.flatten().map(|entry| entry.path());
+        Some(entries.filter(|path| path.is_file()).collect())
+    }
+
+    fn modified_time(path: &Path) -> SystemTime {
+        match memory::instead_of_files() {
+            Some(files) => files.changed(path),
+            None => crate::get_modified_time(path),
+        }
+    }
+
     pub fn get_vec_id_modified_time_path(
         id_filters: &Option<Vec<String>>,
     ) -> Vec<(String, SystemTime, PathBuf)> {
-        if let Ok(peers) = Config::path(PEERS).read_dir() {
+        if let Some(peers) = Self::files() {
             let id_filters = id_filters.as_ref().map(|ids| {
                 ids.iter().map(String::as_str).collect::<HashSet<_>>()
             });
             let mut vec_id_modified_time_path = peers
                 .into_iter()
-                .filter_map(|res| match res {
-                    Ok(res) => {
-                        let p = res.path();
-                        if p.is_file()
-                            && p.extension().map(|p| p.to_str().unwrap_or("")) == Some("toml")
-                        {
-                            Some(p)
-                        } else {
-                            None
-                        }
-                    }
-                    _ => None,
-                })
+                .filter(|p| p.extension().map(|p| p.to_str().unwrap_or("")) == Some("toml"))
                 .filter_map(|p| {
                     let id = p.file_stem()?.to_str()?;
                     let id = if Self::is_compact_path(&p) {
@@ -6384,7 +6437,7 @@ impl PeerConfig {
                     filters.contains(id.as_str())
                 })
                 .map(|(id, p)| {
-                    let t = crate::get_modified_time(&p);
+                    let t = Self::modified_time(&p);
                     (id, t, p)
                 })
                 .collect::<Vec<_>>();
@@ -6462,7 +6515,7 @@ impl PeerConfig {
     }
 
     pub fn exists(id: &str) -> bool {
-        Self::path(id).exists()
+        memory::exists(&Self::path(id))
     }
 
     serde_field_string!(
@@ -6661,7 +6714,7 @@ where
     let mut candidate = loaded.clone();
     let result = mutate(&mut candidate);
     #[cfg(target_os = "linux")]
-    let (result, _transaction) = if candidate != loaded {
+    let (result, _transaction) = if candidate != loaded && !keeps_nothing() {
         let parent = linux_directory::open_parent(&file)?;
         let lease = linux_directory::Lease::local_preferences(&parent, checked_config_file_name(&file)?)?;
         // The preflight preserves read-only no-ops; only this locked reread owns a write.
@@ -6680,8 +6733,8 @@ where
         }
         (result, Some((parent, lease)))
     } else { (result, None) };
-    #[cfg(not(target_os = "linux"))]
-    if candidate != loaded {
+    // Without files, the lock of `cache` is enough.
+    if candidate != loaded && (cfg!(not(target_os = "linux")) || keeps_nothing()) {
         store_path(file, &candidate)?;
     }
     *cache = candidate;

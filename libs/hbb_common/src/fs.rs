@@ -8239,6 +8239,15 @@ mod tests {
         tokio::task::spawn_blocking(move || job.end()).await.unwrap();
         assert_eq!(std::fs::read(tmp.join("file")).unwrap(), b"abcdef");
         assert_eq!(std::fs::read_dir(&tmp.path).unwrap().count(), 1);
+        // However long it takes.
+        let (end, stalled) = std::sync::mpsc::channel();
+        let mut job = receive_job(&tmp.path, &[("other", 6)]);
+        job.saving = Some(Saving::stalled(Some((0, "other".to_owned())), stalled));
+        let ending = tokio::task::spawn_blocking(move || job.end());
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!ending.is_finished());
+        end.send(()).unwrap();
+        ending.await.unwrap();
     }
 
     /// The user has decided to keep his file. A hostile host sends its own nevertheless.

@@ -1300,6 +1300,7 @@ mod tests {
         first.stream(0).unwrap().write_all(b"abc").unwrap();
         let piece = first.write_on(PIECE).unwrap();
         drop(first);
+        std::thread::sleep(PATIENCE);
         assert!(is_kept(long_ago));
         // Somebody who does not wait begins anew.
         assert_eq!(inspect(&next, &DIGEST, None).unwrap().0, 0);
@@ -1323,6 +1324,7 @@ mod tests {
         third.complete(6, time()).unwrap();
         group.add(0, String::new(), third, 6);
         group.begin_work();
+        std::thread::sleep(PATIENCE);
         assert!(is_kept(long_ago));
         drop(group);
         let (saved, existing) = inspect(&next, &DIGEST, long_ago).unwrap();

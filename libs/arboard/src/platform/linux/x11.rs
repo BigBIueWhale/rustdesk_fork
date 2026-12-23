@@ -102,6 +102,8 @@ x11rb::atom_manager! {
 
 /// How long the owner may take to list its formats before it is asked again.
 const LIST_TIMEOUT: Duration = Duration::from_secs(2);
+/// How often it is asked meanwhile whether the clipboard has another owner.
+const OWNER_INTERVAL: Duration = Duration::from_millis(100);
 
 thread_local! {
 	static ATOM_NAME_CACHE: RefCell<HashMap<Atom, &'static str>> = Default::default();
@@ -234,8 +236,28 @@ struct Receiver<'a> {
 	inner: &'a Inner,
 	context: &'a XContext,
 	target: Atom,
+	selection: LinuxClipboardKind,
+	/// The window that was asked.
+	owner: Window,
+	next_look: Instant,
 	/// Whether the owner has reacted to the request.
 	answered: bool,
+}
+
+impl Receiver<'_> {
+	/// A program that hangs answers nobody. If something was copied elsewhere since, its clip does not
+	/// matter any more, and the new one must not wait for it.
+	fn look_after_owner(&mut self) -> Result<()> {
+		let now = Instant::now();
+		if self.answered || now < self.next_look {
+			return Ok(());
+		}
+		self.next_look = now + OWNER_INTERVAL;
+		if self.inner.owner(self.selection)? != self.owner {
+			return Err(Error::OwnerNotResponding);
+		}
+		Ok(())
+	}
 }
 
 impl transfer::Link for Receiver<'_> {
@@ -247,6 +269,7 @@ impl transfer::Link for Receiver<'_> {
 		let event =
 			self.context.conn.poll_for_event().map_err(|e| into_unknown("failed to poll", e))?;
 		let Some(event) = event else {
+			self.look_after_owner()?;
 			std::thread::sleep(Duration::from_millis(1));
 			return Ok(None);
 		};
@@ -429,7 +452,7 @@ impl Inner {
 		Err(Error::ContentNotAvailable)
 	}
 
-	/// Asks a second time if the owner does not begin to answer. xclip forgets what it is asked while
+	/// Asks a second time if the owner does not begin to answer, or the one that has come after it. xclip forgets what it is asked while
 	/// it serves somebody else, and a clipboard manager asks at the same moment as we do.
 	fn read_single(
 		&self,
@@ -464,6 +487,7 @@ impl Inner {
 			.conn
 			.delete_property(reader.win_id, self.atoms.ARBOARD_CLIPBOARD)
 			.map_err(|e| into_unknown("failed to delete clipboard property", e))?;
+		let owner = self.owner(selection)?;
 
 		// request to convert the clipboard selection to our data type(s)
 		reader
@@ -480,8 +504,15 @@ impl Inner {
 
 		trace!("Finished `convert_selection`");
 
-		let mut link =
-			Receiver { inner: self, context: reader, target: target_format, answered: false };
+		let mut link = Receiver {
+			inner: self,
+			context: reader,
+			target: target_format,
+			selection,
+			owner,
+			next_look: Instant::now() + OWNER_INTERVAL,
+			answered: false,
+		};
 		let types = [target_format, AtomEnum::ATOM.into()];
 		let types = if target_format == self.atoms.TARGETS { &types[..] } else { &types[..1] };
 		let result = transfer::receive(&mut link, types, self.atoms.INCR, room);

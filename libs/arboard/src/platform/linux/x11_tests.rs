@@ -364,6 +364,36 @@ fn our_own_clipboard_is_known_without_asking_a_program() {
 	assert!(requests.is_empty(), "{requests:?}");
 }
 
+/// The program with the clip hangs, and the user copies something elsewhere.
+#[test]
+fn a_new_copy_does_not_wait_for_a_program_that_hangs() {
+	static HANGS: AtomicU32 = AtomicU32::new(1);
+	fn owner(target: &str) -> Answer {
+		match (HANGS.load(Ordering::Relaxed), target) {
+			(1, _) => Answer::Silence,
+			(_, "TARGETS") => Answer::List("ATOM", &["TARGETS", "UTF8_STRING"]),
+			(_, "UTF8_STRING") => Answer::Whole(b"the new copy".to_vec()),
+			_ => Answer::Refuse,
+		}
+	}
+	let ((items, elapsed), _) = with_clipboard(owner, |clipboard, window| {
+		thread::scope(|scope| {
+			scope.spawn(|| {
+				thread::sleep(Duration::from_millis(300));
+				HANGS.store(0, Ordering::Relaxed);
+				window.store(OWNER + 1, Ordering::Relaxed);
+			});
+			let started = Instant::now();
+			let formats = [ClipboardFormat::Text];
+			let items = clipboard.get_formats(Room::new(), None, &formats, LinuxClipboardKind::Clipboard);
+			(items, started.elapsed())
+		})
+	});
+	let items = items.unwrap().unwrap();
+	assert!(matches!(&items[..], [ClipboardData::Text(text)] if text == "the new copy"), "{items:?}");
+	assert!(elapsed < Duration::from_millis(900), "{elapsed:?}");
+}
+
 #[test]
 fn a_hostile_owner_spoils_only_its_own_items() {
 	const FORMATS: [ClipboardFormat; 6] = [

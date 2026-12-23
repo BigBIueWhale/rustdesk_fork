@@ -109,8 +109,9 @@ fn difference(case: &Case, content: Content, qualities: [f32; 2]) -> f64 {
             }
         }
     }
-    // At a low quality the encoder leaves some out if a picture became too large.
-    assert!(pictures >= 2, "{}: only {} pictures", name, pictures);
+    // After a picture of noise, which is much larger than it should be, the encoder leaves out the next ones.
+    let least = if let Content::Noise = content { 1 } else { 4 };
+    assert!(pictures >= least, "{}: only {} pictures", name, pictures);
     worst
 }
 

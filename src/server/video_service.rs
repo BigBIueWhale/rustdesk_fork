@@ -48,10 +48,6 @@ use crate::{
     ui_interface::is_installed,
 };
 use hbb_common::{anyhow::anyhow, config};
-#[cfg(feature = "hwcodec")]
-use scrap::hwcodec::{HwRamEncoder, HwRamEncoderConfig};
-#[cfg(feature = "vram")]
-use scrap::vram::{VRamEncoder, VRamEncoderConfig};
 // R-X9 (slices 2-4): `Capturer` is now used on ALL platforms in `create_capturer` — the
 // Windows portable-service capture route was excised, so the direct `Capturer::new` path
 // (formerly the `#[cfg(not(windows))]` arm) is unconditional. The import was previously
@@ -62,7 +58,7 @@ use scrap::{
     codec::{Decoder, Encoder, EncoderCfg},
     record::RecorderContext,
     vpxcodec::{VpxEncoderConfig, VpxVideoCodecId},
-    CodecFormat, Display, EncodeInput, EncodeYuvFormat, ImageFormat, ImageRgb, ImageTexture,
+    CodecFormat, Display, EncodeInput, EncodeYuvFormat, ImageFormat, ImageRgb,
     yuv_samples, Pixfmt, TraitCapturer, TraitPixelBuffer,
 };
 #[cfg(windows)]
@@ -97,8 +93,6 @@ pub(super) fn presentation_trace_enabled() -> bool {
 struct PresentationVideoTrace {
     decoder: Decoder,
     rgb: ImageRgb,
-    texture: ImageTexture,
-    pixelbuffer: bool,
     chroma: Option<Chroma>,
 }
 
@@ -108,7 +102,7 @@ impl PresentationVideoTrace {
         {
             return None;
         }
-        let decoder = Decoder::new(format, None);
+        let decoder = Decoder::new(format);
         if !decoder.valid() {
             log::error!(
                 "RUSTDESK_PRESENTATION_TRACE stage=server-shadow-decoder-init codec={format:?} valid=false"
@@ -118,8 +112,6 @@ impl PresentationVideoTrace {
         Some(Self {
             decoder,
             rgb: ImageRgb::new(ImageFormat::ABGR, crate::get_dst_align_rgba()),
-            texture: ImageTexture::default(),
-            pixelbuffer: true,
             chroma: None,
         })
     }
@@ -230,8 +222,6 @@ impl PresentationVideoTrace {
         match self.decoder.handle_video_frame(
             union,
             &mut self.rgb,
-            &mut self.texture,
-            &mut self.pixelbuffer,
             &mut self.chroma,
         ) {
             Ok(true) => {
@@ -321,7 +311,6 @@ struct PendingScreenshotRequest {
     source: VideoSource,
     display_idx: usize,
     sid: String,
-    restore_vram: bool,
 }
 
 struct PendingScreenshotOwner {
@@ -372,7 +361,6 @@ impl PendingScreenshots {
             source,
             display_idx,
             sid,
-            restore_vram: false,
         };
         if let Some(owner) = self.owners.get_mut(&connection_id) {
             if owner.tx.same_channel(&tx) {
@@ -432,20 +420,6 @@ impl PendingScreenshots {
         };
         if remove {
             self.owners.remove(&connection_id);
-        }
-    }
-
-    fn retry_after_texture(&mut self, mut screenshot: ScreenshotWork) {
-        let Some(owner) = self.owners.get_mut(&screenshot.connection_id) else {
-            return;
-        };
-        if !owner.tx.same_channel(&screenshot.tx) || !owner.in_flight {
-            return;
-        }
-        owner.in_flight = false;
-        if owner.pending.is_none() {
-            screenshot.request.restore_vram = true;
-            owner.pending = Some(screenshot.request);
         }
     }
 
@@ -1311,11 +1285,9 @@ fn run(
     // Without a codec for any viewer, only the recording gets the frames.
     let viewers_can_decode = codec_format != CodecFormat::Unknown;
     keep_recorder(recorder, record_incoming, recorder_context(display_idx, source.is_camera()), recordings);
-    #[cfg(feature = "vram")]
-    c.set_output_texture(encoder.input_texture());
     #[cfg(target_os = "android")]
     if vs.source.is_monitor() {
-        if check_change_scale(vs.android_generation, encoder.is_hardware())?.is_break() {
+        if check_change_scale(vs.android_generation)?.is_break() {
             let _ = try_broadcast_display_changed(&sp, display_idx, &c, true, vs.android_generation)?;
             return Ok(());
         }
@@ -1373,8 +1345,6 @@ fn run(
     let mut would_block_count = 0u32;
     let mut yuv = Vec::new();
     let mut mid_data = Vec::new();
-    let mut repeat_encode_counter = 0;
-    let repeat_encode_max = 10;
     let mut frame_pending = false;
     let mut encode_fail_counter = 0;
     let mut first_frame = true;
@@ -1444,12 +1414,6 @@ fn run(
             log::info!("switch due to i444 changed");
             return Ok(());
         }
-        #[cfg(all(windows, feature = "vram"))]
-        if c.is_gdi() && encoder.input_texture() {
-            log::info!("changed to gdi when using vram");
-            VRamEncoder::set_fallback_gdi(sp.name(), true);
-            return Ok(());
-        }
         if vs.source.is_monitor() {
             if check_privacy_mode_changed(
                 &sp,
@@ -1500,7 +1464,6 @@ fn run(
         let ms = (time.as_secs() * 1000 + time.subsec_millis() as u64) as i64;
         let res = match c.frame(spf) {
             Ok(frame) => {
-                repeat_encode_counter = 0;
                 if frame.valid() {
                     if let Some(trace) = presentation_trace.as_ref() {
                         trace.trace_capture(display_idx, ms, &frame);
@@ -1510,9 +1473,6 @@ fn run(
                         .unwrap()
                         .take_for_frame(source, display_idx);
                     if !screenshots.is_empty() {
-                        let restore_vram = screenshots
-                            .iter()
-                            .any(|screenshot| screenshot.request.restore_vram);
                         match &frame {
                             scrap::Frame::PixelBuffer(f) => {
                                 let (msg, width, height, rgba) =
@@ -1556,33 +1516,6 @@ fn run(
                                     rgba,
                                 });
                             }
-                            scrap::Frame::Texture(_) => {
-                                let (retry, failed): (Vec<_>, Vec<_>) = screenshots
-                                    .into_iter()
-                                    .partition(|screenshot| !screenshot.request.restore_vram);
-                                if !failed.is_empty() {
-                                    submit_screenshot_job(ScreenshotEncodeJob {
-                                        screenshots: failed,
-                                        msg: "Please change codec and try again.".to_owned(),
-                                        width: 0,
-                                        height: 0,
-                                        rgba: Vec::new(),
-                                    });
-                                }
-                                if !retry.is_empty() {
-                                    let mut pending = SCREENSHOTS.lock().unwrap();
-                                    for screenshot in retry {
-                                        pending.retry_after_texture(screenshot);
-                                    }
-                                    drop(pending);
-                                    #[cfg(all(windows, feature = "vram"))]
-                                    VRamEncoder::set_not_use(sp.name(), true);
-                                    _raii.try_vram = false;
-                                }
-                            }
-                        }
-                        if restore_vram || matches!(&frame, scrap::Frame::Texture(_)) {
-                            return Ok(());
                         }
                     }
 
@@ -1613,10 +1546,6 @@ fn run(
                 }
                 #[cfg(windows)]
                 {
-                    #[cfg(feature = "vram")]
-                    if try_gdi == 1 && !c.is_gdi() {
-                        VRamEncoder::set_fallback_gdi(sp.name(), false);
-                    }
                     try_gdi = 0;
                 }
                 Ok(())
@@ -1637,16 +1566,10 @@ fn run(
                     }
                     try_gdi += 1;
                 }
-                if !yuv.is_empty()
-                    && (frame_pending
-                        || (!encoder.latency_free() && repeat_encode_counter < repeat_encode_max))
-                {
+                if !yuv.is_empty() && frame_pending {
                     // Capture equality does not imply delivery: an encoder may
                     // have dropped the last changed frame. Retry the retained
                     // latest pixels at the normal cadence until output exists.
-                    if repeat_encode_counter < repeat_encode_max {
-                        repeat_encode_counter += 1;
-                    }
                     let ControlFlow::Continue(encoded) = handle_one_frame(
                         display_idx,
                         &sp,
@@ -1809,7 +1732,6 @@ impl WayBackToDxgi {
 struct Raii {
     name: String,
     generation: super::video_qos::DisplayGeneration,
-    try_vram: bool,
 }
 
 impl Raii {
@@ -1819,7 +1741,6 @@ impl Raii {
         Raii {
             name,
             generation,
-            try_vram: true,
         }
     }
 }
@@ -1827,12 +1748,6 @@ impl Raii {
 impl Drop for Raii {
     fn drop(&mut self) {
         log::info!("stop video service: {}", self.name);
-        #[cfg(feature = "vram")]
-        if self.try_vram {
-            VRamEncoder::set_not_use(self.name.clone(), false);
-        }
-        #[cfg(feature = "vram")]
-        Encoder::update(scrap::codec::EncodingUpdate::Check);
         VIDEO_QOS.lock().unwrap().remove_display(&self.name, &self.generation);
         // This is dropped last, after the encoder and the capture.
         hbb_common::give_back::give_back_to_the_system();
@@ -1850,13 +1765,6 @@ fn setup_encoder(
     record_incoming: bool,
     _source: VideoSource,
 ) -> ResultType<(Encoder, EncoderCfg, CodecFormat, bool)> {
-    #[cfg(all(windows, feature = "vram"))]
-    if c.is_gdi() || _source.is_camera() {
-        log::info!("gdi:{}", c.is_gdi());
-        VRamEncoder::set_not_use(_name, true);
-    }
-    #[cfg(feature = "vram")]
-    Encoder::update(scrap::codec::EncodingUpdate::Check);
     let negotiated = Encoder::negotiated_codec();
     let record = client_record || record_incoming;
     if negotiated == CodecFormat::Unknown {
@@ -1895,72 +1803,19 @@ fn get_encoder_config(
 ) -> EncoderCfg {
     // https://www.wowza.com/community/t/the-correct-keyframe-interval-in-obs-studio/95162
     let keyframe_interval = if record { Some(240) } else { None };
-    match codec {
-        CodecFormat::H264 | CodecFormat::H265 => {
-            #[cfg(feature = "vram")]
-            if let Some(feature) = VRamEncoder::try_get(&c.device(), codec) {
-                return EncoderCfg::VRAM(VRamEncoderConfig {
-                    device: c.device(),
-                    width: c.width,
-                    height: c.height,
-                    quality,
-                    feature,
-                    keyframe_interval,
-                });
-            }
-            #[cfg(feature = "hwcodec")]
-            if let Some(hw) = HwRamEncoder::try_get(codec) {
-                return EncoderCfg::HWRAM(HwRamEncoderConfig {
-                    name: hw.name,
-                    mc_name: hw.mc_name,
-                    width: c.width,
-                    height: c.height,
-                    quality,
-                    keyframe_interval,
-                });
-            }
-            EncoderCfg::VPX(VpxEncoderConfig {
-                width: c.width as _,
-                height: c.height as _,
-                #[cfg(target_os = "android")]
-                android_scale: c.android_scale,
-                quality,
-                codec: VpxVideoCodecId::VP9,
-                keyframe_interval,
-            })
-        }
-        format @ (CodecFormat::VP8 | CodecFormat::VP9) => EncoderCfg::VPX(VpxEncoderConfig {
-            width: c.width as _,
-            height: c.height as _,
-            #[cfg(target_os = "android")]
-            android_scale: c.android_scale,
-            quality,
-            codec: if format == CodecFormat::VP8 {
-                VpxVideoCodecId::VP8
-            } else {
-                VpxVideoCodecId::VP9
-            },
-            keyframe_interval,
-        }),
-        CodecFormat::AV1 => EncoderCfg::VPX(VpxEncoderConfig {
-            width: c.width as _,
-            height: c.height as _,
-            #[cfg(target_os = "android")]
-            android_scale: c.android_scale,
-            quality,
-            codec: VpxVideoCodecId::VP9,
-            keyframe_interval,
-        }),
-        _ => EncoderCfg::VPX(VpxEncoderConfig {
-            width: c.width as _,
-            height: c.height as _,
-            #[cfg(target_os = "android")]
-            android_scale: c.android_scale,
-            quality,
-            codec: VpxVideoCodecId::VP9,
-            keyframe_interval,
-        }),
-    }
+    EncoderCfg::VPX(VpxEncoderConfig {
+        width: c.width as _,
+        height: c.height as _,
+        #[cfg(target_os = "android")]
+        android_scale: c.android_scale,
+        quality,
+        codec: if codec == CodecFormat::VP8 {
+            VpxVideoCodecId::VP8
+        } else {
+            VpxVideoCodecId::VP9
+        },
+        keyframe_interval,
+    })
 }
 
 fn recorder_context(display_idx: usize, camera: bool) -> RecorderContext {
@@ -2037,17 +1892,16 @@ fn phone_has_trouble(service: &str, android_generation: u64) -> bool {
 }
 
 #[cfg(target_os = "android")]
-fn check_change_scale(android_generation: u64, hardware: bool) -> ResultType<ControlFlow<()>> {
+fn check_change_scale(android_generation: u64) -> ResultType<ControlFlow<()>> {
     use hbb_common::config::keys::OPTION_ENABLE_ANDROID_SOFTWARE_ENCODING_HALF_SCALE as SCALE_SOFT;
 
     let screen_size = scrap::android::screen_size_for_generation(android_generation)
         .ok_or_else(|| anyhow!("Android screen generation is inactive"))?;
     let scale_soft = hbb_common::config::option2bool(SCALE_SOFT, &Config::get_option(SCALE_SOFT));
-    let half_scale = !hardware && scale_soft;
-    log::info!("hardware: {hardware}, scale_soft: {scale_soft}, screen_size: {screen_size:?}",);
+    log::info!("scale_soft: {scale_soft}, screen_size: {screen_size:?}");
     scrap::android::call_main_service_set_half_scale_for_generation(
         android_generation,
-        half_scale,
+        scale_soft,
     )?;
     let old_scale = screen_size.2;
     let new_scale = scrap::android::screen_size_for_generation(android_generation)
@@ -2159,28 +2013,6 @@ fn handle_one_frame(
             // Encoding errors are not frequent except on Android
             if !cfg!(target_os = "android") {
                 log::error!("encode fail: {e:?}, times: {}", *encode_fail_counter,);
-            }
-            let max_fail_times = if cfg!(target_os = "android") && encoder.is_hardware() {
-                9
-            } else {
-                3
-            };
-            let repeat = !encoder.latency_free();
-            // repeat encoders can reach max_fail_times on the first frame
-            if (first && !repeat) || *encode_fail_counter >= max_fail_times {
-                if encoder.is_hardware() {
-                    encoder.disable();
-                    log::error!("switch due to encoding fails, first frame: {first}, error: {e:?}");
-                    return Err(e);
-                }
-            }
-            match e.to_string().as_str() {
-                scrap::codec::ENCODE_NEED_SWITCH => {
-                    encoder.disable();
-                    log::error!("switch due to encoder need switch");
-                    return Err(e);
-                }
-                _ => {}
             }
         }
     }
@@ -2900,41 +2732,6 @@ mod screenshot_ownership_tests {
         assert!(work
             .iter()
             .all(|screenshot| !pending.is_in_flight(screenshot)));
-    }
-
-    #[test]
-    fn r_s11ef_texture_retry_never_overwrites_newer_pending_request() {
-        let mut pending = PendingScreenshots::default();
-        let tx = sender();
-        pending
-            .replace(41, VideoSource::Monitor, 3, "old".to_owned(), tx.clone())
-            .unwrap();
-        let mut old = pending.take_for_frame(VideoSource::Monitor, 3);
-        pending
-            .replace(41, VideoSource::Monitor, 3, "new".to_owned(), tx.clone())
-            .unwrap();
-        pending.retry_after_texture(old.pop().unwrap());
-
-        let work = pending.take_for_frame(VideoSource::Monitor, 3);
-        assert_eq!(work.len(), 1);
-        assert_eq!(work[0].request.sid, "new");
-        assert!(!work[0].request.restore_vram);
-    }
-
-    #[test]
-    fn r_s11ef_texture_retry_is_owned_and_happens_only_once() {
-        let mut pending = PendingScreenshots::default();
-        let tx = sender();
-        pending
-            .replace(51, VideoSource::Monitor, 4, "retry".to_owned(), tx)
-            .unwrap();
-        let mut first = pending.take_for_frame(VideoSource::Monitor, 4);
-        pending.retry_after_texture(first.pop().unwrap());
-
-        let retry = pending.take_for_frame(VideoSource::Monitor, 4);
-        assert_eq!(retry.len(), 1);
-        assert_eq!(retry[0].request.sid, "retry");
-        assert!(retry[0].request.restore_vram);
     }
 
     #[test]

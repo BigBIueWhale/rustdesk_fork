@@ -21,7 +21,6 @@ use ringbuf::{ring_buffer::RbBase, Rb};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    ffi::c_void,
     net::SocketAddr,
     ops::Deref,
     sync::{
@@ -71,7 +70,7 @@ use hbb_common::{
 pub use helper::*;
 use scrap::{
     codec::Decoder,
-    CodecFormat, ImageFormat, ImageRgb, ImageTexture,
+    CodecFormat, ImageFormat, ImageRgb,
 };
 
 #[cfg(not(target_os = "ios"))]
@@ -1448,7 +1447,6 @@ impl AudioHandler {
 pub struct VideoHandler {
     decoder: Decoder,
     pub rgb: ImageRgb,
-    pub texture: ImageTexture,
     _display: usize, // useful for debug
 }
 
@@ -1463,9 +1461,8 @@ impl VideoHandler {
                 ImageFormat::ARGB
             };
         VideoHandler {
-            decoder: Decoder::new(format, None),
+            decoder: Decoder::new(format),
             rgb: ImageRgb::new(rgba_format, crate::get_dst_align_rgba()),
-            texture: Default::default(),
             _display,
         }
     }
@@ -1475,7 +1472,6 @@ impl VideoHandler {
     pub fn handle_frame(
         &mut self,
         vf: &VideoFrame,
-        pixelbuffer: &mut bool,
         chroma: &mut Option<Chroma>,
     ) -> ResultType<bool> {
         let format = CodecFormat::from(vf);
@@ -1483,15 +1479,7 @@ impl VideoHandler {
             self.reset(Some(format));
         }
         match &vf.union {
-            Some(frame) => {
-                self.decoder.handle_video_frame(
-                    frame,
-                    &mut self.rgb,
-                    &mut self.texture,
-                    pixelbuffer,
-                    chroma,
-                )
-            }
+            Some(frame) => self.decoder.handle_video_frame(frame, &mut self.rgb, chroma),
             _ => Ok(false),
         }
     }
@@ -1505,7 +1493,7 @@ impl VideoHandler {
         #[cfg(target_os = "macos")]
         self.rgb.set_align(crate::get_dst_align_rgba());
         let format = format.unwrap_or(self.decoder.format());
-        self.decoder = Decoder::new(format, None);
+        self.decoder = Decoder::new(format);
         // The next picture makes it anew. The display may have been left for good.
         self.rgb.clear();
     }
@@ -2400,12 +2388,7 @@ impl LoginConfigHandler {
     }
 
     pub fn get_supported_decoding(&self) -> SupportedDecoding {
-        Decoder::supported_decodings(
-            Some(&self.id),
-            use_texture_render(),
-            None,
-            &self.mark_unsupported,
-        )
+        Decoder::supported_decodings(Some(&self.id), &self.mark_unsupported)
     }
 
     /// Parse the image quality option.
@@ -2795,12 +2778,7 @@ impl LoginConfigHandler {
     }
 
     pub fn update_supported_decodings(&self) -> Message {
-        let decoding = Decoder::supported_decodings(
-            Some(&self.id),
-            use_texture_render(),
-            None,
-            &self.mark_unsupported,
-        );
+        let decoding = Decoder::supported_decodings(Some(&self.id), &self.mark_unsupported);
         let mut misc = Misc::new();
         misc.set_option(OptionMessage {
             supported_decoding: hbb_common::protobuf::MessageField::some(decoding),
@@ -3745,7 +3723,7 @@ pub(crate) fn start_video_thread<F, T>(
     video_callback: F,
 ) -> std::thread::JoinHandle<()>
 where
-    F: 'static + FnMut(usize, &mut scrap::ImageRgb, *mut c_void, bool) -> scrap::Result<()> + Send,
+    F: 'static + FnMut(usize, &mut scrap::ImageRgb) -> scrap::Result<()> + Send,
     T: InvokeUiSession,
 {
     let mut video_callback = video_callback;
@@ -3810,11 +3788,10 @@ where
                             video_handler = Some(VideoHandler::new(format, display));
                         }
                         if let Some(handler) = video_handler.as_mut() {
-                            let mut pixelbuffer = true;
                             let mut tmp_chroma = None;
                             let format_changed = handler.decoder.format() != format;
                             let begins = if picture.is_fresh.load(Ordering::Relaxed) { None } else { Beginning::wait() };
-                            let decoded = handler.handle_frame(&vf, &mut pixelbuffer, &mut tmp_chroma);
+                            let decoded = handler.handle_frame(&vf, &mut tmp_chroma);
                             if !video_receiver.generation_is_current(generation) {
                                 handler.reset(None);
                                 decoder_generation = None;
@@ -3828,11 +3805,7 @@ where
                                         continue;
                                     }
                                     if let (Some(writer), Some(frame)) = (recording.as_mut(), &vf.union) {
-                                        let (width, height) = if pixelbuffer {
-                                            (handler.rgb.w, handler.rgb.h)
-                                        } else {
-                                            (handler.texture.w, handler.texture.h)
-                                        };
+                                        let (width, height) = (handler.rgb.w, handler.rgb.h);
                                         if width > 0 && height > 0 && !writer.write(frame, width, height) {
                                             drop(recording.take());
                                         }
@@ -3862,12 +3835,7 @@ where
                                         }
                                         let window_draws = || !session.ui_handler.picture_waits(display);
                                         window_takes_pictures |= window_draws();
-                                        if let Err(error) = video_callback(
-                                            display,
-                                            &mut handler.rgb,
-                                            handler.texture.texture,
-                                            pixelbuffer,
-                                        ) {
+                                        if let Err(error) = video_callback(display, &mut handler.rgb) {
                                             picture.explain(display, &error.into(), handler);
                                             video_receiver.invalidate_generation(generation);
                                             decoder_generation = None;

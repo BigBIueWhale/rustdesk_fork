@@ -35,7 +35,6 @@ lazy_static! {
         Mutex::new(GenerationOwnedScreenSize::default());
     static ref AUDIO_COORDINATOR: Mutex<Option<Arc<AudioCoordinator>>> = Mutex::new(None);
     static ref NDK_CONTEXT_INITED: Mutex<bool> = Default::default();
-    static ref MEDIA_CODEC_INFOS: RwLock<Option<MediaCodecInfos>> = RwLock::new(None);
     static ref CLIPBOARD_MANAGER: RwLock<Option<GlobalRef>> = RwLock::new(None);
 }
 
@@ -762,50 +761,6 @@ pub extern "system" fn Java_ffi_FFI_setClipboardManager(
     }
 }
 
-#[derive(Debug, Deserialize, Clone)]
-pub struct MediaCodecInfo {
-    pub name: String,
-    pub is_encoder: bool,
-    #[serde(default)]
-    pub hw: Option<bool>, // api 29+
-    pub mime_type: String,
-    pub surface: bool,
-    pub nv12: bool,
-    #[serde(default)]
-    pub low_latency: Option<bool>, // api 30+, decoder
-    pub min_bitrate: u32,
-    pub max_bitrate: u32,
-    pub min_width: usize,
-    pub max_width: usize,
-    pub min_height: usize,
-    pub max_height: usize,
-}
-
-#[derive(Debug, Deserialize, Clone)]
-pub struct MediaCodecInfos {
-    pub version: usize,
-    pub w: usize, // aligned
-    pub h: usize, // aligned
-    pub codecs: Vec<MediaCodecInfo>,
-}
-
-// Dead-code excision (JNI-paired): the `Java_ffi_FFI_setCodecInfo` export — populated at app start
-// from Kotlin's `MainActivity.setCodecInfo` — is removed together with its Kotlin caller and the
-// `FFI.setCodecInfo` declaration (removing only one side of a JNI pair breaks linkage). Its sole
-// consumer was the MediaCodec probe in `scrap/src/common/hwcodec.rs`, gated behind
-// `#[cfg(feature = "hwcodec")]` and compiled out on every shipped artifact (CPU-only, software
-// codec). The reader half below (`get_codec_info`/`clear_codec_info`, `MEDIA_CODEC_INFOS`, and the
-// `MediaCodecInfo(s)` structs) is deliberately kept because that compiled-out module still
-// references it; with the writer gone `MEDIA_CODEC_INFOS` simply stays `None`, which is inert for
-// the software capture path this fork ships.
-pub fn get_codec_info() -> Option<MediaCodecInfos> {
-    MEDIA_CODEC_INFOS.read().unwrap().as_ref().cloned()
-}
-
-pub fn clear_codec_info() {
-    *MEDIA_CODEC_INFOS.write().unwrap() = None;
-}
-
 pub fn call_main_service_pointer_input_for_generation(
     generation: u64,
     connection_id: i32,
@@ -1140,8 +1095,6 @@ fn init_ndk_context(java_vm: *mut c_void, context_jobject: *mut c_void) {
     }
     unsafe {
         ndk_context::initialize_android_context(java_vm, context_jobject);
-        #[cfg(feature = "hwcodec")]
-        hwcodec::android::ffmpeg_set_java_vm(java_vm);
     }
     *lock = true;
 }

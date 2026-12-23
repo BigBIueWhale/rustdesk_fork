@@ -1,7 +1,7 @@
 //! All decoders share one budget. This is a process of its own, because the test uses the budget up.
 
 use scrap::codec::{EncoderApi, EncoderCfg};
-use scrap::picture_memory::{need_of, room, taken, Held};
+use scrap::picture_memory::{need_of, room, taken, Held, PRETENDED};
 use scrap::vpxcodec::{VpxDecoder, VpxDecoderConfig, VpxEncoder, VpxEncoderConfig, VpxVideoCodecId};
 use scrap::{Error, GoogleImage, ImageFormat, ImageRgb};
 use VpxVideoCodecId::{VP8, VP9};
@@ -37,7 +37,9 @@ fn decode(decoder: &mut VpxDecoder, packets: &[Vec<u8>], rgb: &mut ImageRgb) -> 
 
 #[test]
 fn decoders_stay_inside_of_one_budget_and_give_it_back() {
-    assert!(room() > 1024 * MIB, "the budget of this computer is only {} MiB", room() / MIB);
+    // With so much free, the budget is two fifths of all, whatever the other programs do and however long this takes.
+    *PRETENDED.lock().unwrap() = Some((4096 * MIB, 4096 * MIB));
+    assert_eq!(room(), 4096 * MIB / 5 * 2);
     for codec in [VP8, VP9] {
         let (small, large) = (stream(codec, 640, 480, 3), stream(codec, 3840, 2160, 30));
         let mut first = decoder(codec);

@@ -1,14 +1,10 @@
 use crate::CodecFormat;
-#[cfg(feature = "hwcodec")]
-use hbb_common::anyhow::anyhow;
 use hbb_common::{
     bail, chrono, log,
     message_proto::{video_frame, EncodedVideoFrame},
     uuid::Uuid,
     ResultType,
 };
-#[cfg(feature = "hwcodec")]
-use hwcodec::mux::{MuxContext, Muxer};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::{
@@ -139,9 +135,6 @@ impl Recorder {
             CodecFormat::VP8 | CodecFormat::VP9 => {
                 Box::new(WebmRecorder::new(&ctx2)?)
             }
-            #[cfg(feature = "hwcodec")]
-            _ => Box::new(HwRecorder::new(&ctx2)?),
-            #[cfg(not(feature = "hwcodec"))]
             _ => bail!("unsupported codec type"),
         };
         self.inner = Some(inner);
@@ -194,8 +187,6 @@ impl Recorder {
         let format = CodecFormat::from(frame);
         let frames = match frame {
             video_frame::Union::Vp8s(frames) | video_frame::Union::Vp9s(frames) => &frames.frames,
-            #[cfg(feature = "hwcodec")]
-            video_frame::Union::H264s(frames) | video_frame::Union::H265s(frames) => &frames.frames,
             _ => bail!("unsupported frame type"),
         };
         for frame in frames {
@@ -303,58 +294,5 @@ impl Drop for WebmRecorder {
     }
 }
 
-#[cfg(feature = "hwcodec")]
-struct HwRecorder {
-    muxer: Option<Muxer>,
-    key: bool,
-}
 
-#[cfg(feature = "hwcodec")]
-impl RecorderApi for HwRecorder {
-    fn new(ctx2: &RecorderContext2) -> ResultType<Self> {
-        let muxer = Muxer::new(MuxContext {
-            filename: ctx2.filename.clone(),
-            width: ctx2.width,
-            height: ctx2.height,
-            is265: ctx2.format == CodecFormat::H265,
-            framerate: crate::hwcodec::DEFAULT_FPS as _,
-        })
-        .map_err(|_| anyhow!("Failed to create hardware muxer"))?;
-        Ok(HwRecorder {
-            muxer: Some(muxer),
-            key: false,
-        })
-    }
 
-    fn write_video(&mut self, frame: &EncodedVideoFrame, _at: i64) -> bool {
-        if frame.key {
-            self.key = true;
-        }
-        if self.key {
-            self.muxer
-                .as_mut()
-                .map(|m| m.write_video(&frame.data, frame.key).is_ok())
-                .unwrap_or_default()
-        } else {
-            false
-        }
-    }
-
-    fn finish(&mut self) -> ResultType<()> {
-        if let Some(mut muxer) = self.muxer.take() {
-            muxer
-                .write_tail()
-                .map_err(|error| anyhow!("Failed to finalize hardware recording: {error}"))?;
-        }
-        Ok(())
-    }
-}
-
-#[cfg(feature = "hwcodec")]
-impl Drop for HwRecorder {
-    fn drop(&mut self) {
-        if let Err(error) = self.finish() {
-            log::error!("{error:?}");
-        }
-    }
-}

@@ -91,6 +91,7 @@ mod ui_cm_interface;
 mod ui_interface;
 mod password_mutation;
 mod public_port_change;
+mod wake_outcome;
 pub mod password_rules;
 mod terminal_flow;
 mod ui_session_interface;

@@ -548,8 +548,9 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
   read, and another question for the list in the middle of a file changes nothing. (used, from Linux to a viewer on Windows 11)
 - If a file breaks off in the middle, nothing of it stays, and an older one that it was to replace is gone too, as with any copy. If
   nobody has asked for two minutes, the next paste of the same copy brings what is in the copied folders then. If somebody pastes a newer
-  copy while an older paste goes on, the older one ends with a message. After a crash of the Explorer, the list of that copy stays as it is
-  until something else is copied. (read; what the Explorer does with a broken file was seen with a small program)
+  copy while an older paste goes on, the older one ends with a message. Somebody at a controlled Windows computer sees these messages
+  there, and the viewer shows them too. (used) After a crash of the Explorer, the list of that copy stays as it is until something else is
+  copied. (read)
 - Only a viewer on Linux or macOS keeps the list that it got right after the copy. There each file of the mounted folder is a place in that
   list, so another one would change the folder under a program that reads it.
 - When a whole folder is pasted over one with the same name, the Explorer asks only once, for the folder, and then replaces the files in it

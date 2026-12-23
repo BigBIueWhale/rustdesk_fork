@@ -1255,12 +1255,13 @@ class InputModel {
   }
 
   /// Tells the Linux keyboard grab that this pointer event was in the picture. A finger gets the
-  /// keyboard only this way, because Flutter reports no enter and no exit for it.
-  void pointerInPicture(PointerEvent event) {
+  /// keyboard only this way, because Flutter reports no enter and no exit for it. [since] is its time, if the event
+  /// has an older one.
+  void pointerInPicture(PointerEvent event, {Duration? since}) {
     if (!isLinux || _keyboardInput.backend.useFlutterInput) return;
     bind.sessionPointerInPicture(
         sessionId: sessionId,
-        timeUs: event.timeStamp.inMicroseconds,
+        timeUs: (since ?? event.timeStamp).inMicroseconds,
         isDrag: event is PointerMoveEvent);
   }
 

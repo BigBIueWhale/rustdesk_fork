@@ -41,7 +41,7 @@ const LATE_FOR: Duration = Duration::from_millis(500);
 /// next one tells how fast the line is now.
 const PAUSE: Duration = Duration::from_secs(1);
 /// An answer that comes so fast while a clip or a file is on the line tells more than nothing.
-const SOON: Duration = Duration::from_millis(500);
+const SOON: Duration = Duration::from_millis(1_000);
 const MEASURE_EVERY: Duration = Duration::from_secs(1);
 /// A rest shows whether the way is shorter than it seems, and then it is measured. That is more likely while it is new.
 const REST: Duration = Duration::from_millis(50);

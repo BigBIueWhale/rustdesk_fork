@@ -18,8 +18,9 @@
 //! No more than eight frames of a display are under way. Where that is less than the limits ask for, it is the limit.
 //!
 //! The simulation has the capture and encoder of each display, the mailbox with one waiting frame per display, a line that
-//! carries one byte after the other in order, and a viewer that answers at once and has a decoder. It does not have the rate control
-//! (`VideoQoS`). That sees no delay when the pacer lets none arise, so it has to learn from the pacer how busy the line is.
+//! carries one byte after the other in order, and a viewer that answers at once and has a decoder. The rate control (`VideoQoS`) is
+//! there where something else takes part: a second viewer, or a paste. Without that it sees no delay when the pacer lets none arise,
+//! so it has to learn from the pacer how busy the line is.
 
 use super::*;
 use std::{cmp::Reverse, collections::BinaryHeap};
@@ -687,7 +688,8 @@ fn after_a_paste_the_pictures_have_their_whole_rate_without_a_rest() {
 }
 
 /// The pieces of a paste and the pictures delay each other, and each side decides by itself how much of it is under way. After ten
-/// seconds the session goes on with another connection, in the middle of the paste.
+/// seconds the session goes on with another connection, in the middle of the paste. The rate control is the real one: its probes wait
+/// on the same line, and it says how many pictures are made. What it does to their size is left out, because it does that by the clock.
 #[test]
 fn a_paste_and_a_video_share_a_line() {
     const PIECE: usize = 64 * 1024 + 20;
@@ -696,15 +698,17 @@ fn a_paste_and_a_video_share_a_line() {
     const COUNTS_FROM: f64 = 15.0;
     const ENDS: f64 = 40.0;
     let mut lines = Vec::new();
-    // At least so many pictures a second. 95 % of them are not older than the last number says. With no more than three under way,
-    // 10, 7, 10 and 22 of the first four came, and they were not newer. With eight, those on the last line were 0.2 s older.
+    // At least so many pictures a second, and 95 % of them are not older than the last number says. When the rate control judged each
+    // probe as if it was alone, 11, 8, 6 and 1 came on the lines of 4, 4, 2 and 1 Mbit/s, and with no more than three under way 10
+    // on the first one. They were not newer.
     for (mbits, round_trip_ms, frame_bytes, least, oldest) in [
-        (4.0, 80.0, 12_000, 17.0, 0.35),
-        (4.0, 250.0, 14_000, 13.0, 0.4),
+        (4.0, 80.0, 12_000, 16.0, 0.4),
+        (4.0, 250.0, 14_000, 12.0, 0.45),
         (10.0, 200.0, 14_000, 22.0, 0.3),
         (20.0, 80.0, 14_000, 27.0, 0.2),
-        (2.0, 40.0, 6_000, 7.0, 0.7),
-        (1.0, 40.0, 6_000, 3.5, 1.25),
+        (2.0, 40.0, 6_000, 12.0, 0.7),
+        (1.0, 40.0, 6_000, 3.5, 1.5),
+        (1.0, 200.0, 6_000, 3.0, 1.4),
     ] {
         let (start, start_of_paste) = (Instant::now(), std::time::Instant::now());
         let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
@@ -715,12 +719,27 @@ fn a_paste_and_a_video_share_a_line() {
         let (mut generation, mut unconfirmed, mut has_moved) = (0, 0, false);
         let mut confirmations: VecDeque<(f64, usize)> = VecDeque::new();
         let mut receipts: VecDeque<(f64, Option<i64>, u64)> = VecDeque::new();
-        let (mut ages, mut pasted) = (Vec::new(), 0);
+        let (mut ages, mut pasted, mut rates) = (Vec::new(), 0, Vec::new());
+        let mut qos = crate::server::video_qos::VideoQoS::settled(std::iter::once(7), round_trip_ms as u32);
+        // When the probe on its way was sent, and when its answer is here.
+        let (mut probe, mut next_probe): (Option<(f64, f64)>, f64) = (None, 0.5);
         while now < ENDS {
             if !has_moved && now >= MOVES {
                 has_moved = true;
                 pacer.begin_anew();
                 receipts.clear();
+                qos.user_moved(7);
+                probe = None;
+            }
+            if let Some((sent, _)) = probe.filter(|(_, answered)| *answered <= now) {
+                // As `Connection` does.
+                let last_other_data = pacer.last_other_data(at(now));
+                qos.user_line_load(7, pacer.load(qos.spf(), at(now)));
+                match last_other_data.map_or(true, |last| last < at(sent)) {
+                    true => qos.user_network_delay(7, ((now - sent) * 1000.0) as u32),
+                    false => qos.user_delay_beside_other_data(7),
+                }
+                probe = None;
             }
             while confirmations.front().map_or(false, |(time, _)| *time <= now) {
                 unconfirmed -= confirmations.pop_front().unwrap().1;
@@ -745,10 +764,23 @@ fn a_paste_and_a_video_share_a_line() {
                 confirmations.push_back((sends(PIECE) + round_trip_ms / 1000.0, PIECE));
                 pasted += if now >= COUNTS_FROM { PIECE } else { 0 };
             }
-            if now >= captured + 0.033 && pacer.opening(0, A_FRAME, at(now)) == Opening::Now {
+            if now >= next_probe {
+                next_probe += 1.0;
+                match probe {
+                    None => probe = Some((now, sends(MESSAGE) + round_trip_ms / 1000.0)),
+                    Some((sent, _)) => qos.user_delay_response_elapsed(7, ((now - sent) * 1000.0) as u128),
+                }
+            }
+            let interval = qos.spf();
+            if now >= captured + interval.as_secs_f64() - 0.000_5 && pacer.opening(0, interval, at(now)) == Opening::Now {
+                // The encoder has so many bits for a second. A video that comes less often changes more from one picture to the next.
+                let since = (now - captured).clamp(A_FRAME.as_secs_f64(), A_FRAME.as_secs_f64() * 2.0) / A_FRAME.as_secs_f64();
                 captured = now;
                 generation += 1;
-                let bytes = frame_bytes * (60 + generation as usize * 37 % 80) / 100;
+                let bytes = (frame_bytes as f64 * since) as usize * (60 + generation as usize * 37 % 80) / 100;
+                if now >= COUNTS_FROM {
+                    rates.push(qos.fps());
+                }
                 let question = pacer.send(0, generation, bytes, at(now));
                 pacer.written();
                 let leaves = sends(bytes);
@@ -763,9 +795,10 @@ fn a_paste_and_a_video_share_a_line() {
         let rate = ages.len() as f64 / (ENDS - COUNTS_FROM);
         let age = ages[ages.len() * 95 / 100];
         let share = takes(pasted) / (ENDS - COUNTS_FROM);
+        let allowed = rates.iter().sum::<u32>() as f64 / rates.len() as f64;
         // The paste gets its part as well.
         let good = rate >= least && age <= oldest && share >= 0.4;
-        lines.push((good, format!("{mbits} Mbit/s, {round_trip_ms} ms: {rate:.1} pictures a second, 95 % not older than {age:.2} s, the paste has {:.0} % of the line", share * 100.0)));
+        lines.push((good, format!("{mbits} Mbit/s, {round_trip_ms} ms: {rate:.1} pictures a second, 95 % not older than {age:.2} s, the paste has {:.0} % of the line, and {allowed:.0} pictures were allowed", share * 100.0)));
     }
     let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
     assert!(lines.iter().all(|(good, _)| *good), "\n{text}");

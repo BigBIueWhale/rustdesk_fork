@@ -98,7 +98,7 @@ use windows::{
                 SE_KERNEL_OBJECT,
             },
             GetTokenInformation as WinGetTokenInformation, IsWellKnownSid, TokenUser,
-            WinLocalSystemSid, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+            WinLocalSystemSid, DACL_SECURITY_INFORMATION, OBJECT_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
             SECURITY_ATTRIBUTES, TOKEN_QUERY as WIN_TOKEN_QUERY, TOKEN_USER,
         },
         Storage::FileSystem::{
@@ -154,12 +154,19 @@ mod ipc_listener;
 mod firewall;
 mod port_reservation;
 mod server_page;
+// Both are shared with setup.
+#[path = "../../libs/portable/src/held_files.rs"]
+mod held_files;
+#[path = "../../libs/portable/src/pending.rs"]
+mod pending;
+pub(crate) mod trial;
 mod wallpaper;
 pub use self::wallpaper::WallPaperRemover;
 pub(crate) use ipc_listener::WindowsIpcListener;
 use server_page::ServerPage;
 pub(crate) use server_page::{
-    ask_for_session, has_other_public_ports, note_login, note_network_turn, take_public_ports,
+    ask_for_session, has_other_public_ports, is_on_trial, note_login, note_network_turn, take_connection,
+    take_public_ports,
 };
 
 pub const FLUTTER_RUNNER_WIN32_WINDOW_CLASS: &'static str = "FLUTTER_RUNNER_WIN32_WINDOW";
@@ -794,12 +801,19 @@ impl Drop for WindowsSensitiveLocalString {
 fn windows_sensitive_security_descriptor_sddl(
     descriptor: PSECURITY_DESCRIPTOR,
 ) -> ResultType<String> {
+    security_descriptor_text(descriptor, DACL_SECURITY_INFORMATION)
+}
+
+fn security_descriptor_text(
+    descriptor: PSECURITY_DESCRIPTOR,
+    parts: OBJECT_SECURITY_INFORMATION,
+) -> ResultType<String> {
     let mut sddl = PWSTR::null();
     unsafe {
         ConvertSecurityDescriptorToStringSecurityDescriptorW(
             descriptor,
             SECURITY_DESCRIPTOR_REVISION,
-            DACL_SECURITY_INFORMATION,
+            parts,
             &mut sddl,
             None,
         )
@@ -2482,9 +2496,10 @@ fn windows_process_identity(
     })
 }
 
+/// Without a `door`, the server is on trial.
 fn launch_windows_service_server(
     session_id: DWORD,
-    door: &Door,
+    door: Option<&Door>,
 ) -> ResultType<WindowsServiceProcessTree> {
     // The child reads the configuration once, when it starts, and refuses it if others could have
     // changed it.
@@ -2498,6 +2513,9 @@ fn launch_windows_service_server(
     let supervisor_pid = supervisor_identity.pid.to_string();
     let supervisor_creation = supervisor_identity.creation_time.to_string();
     let page = ServerPage::new()?;
+    if door.is_none() {
+        page.begin_trial();
+    }
     let (page_handle, page_value) = page.lend()?;
     let launched = launch_process_in_session_with_env(
         &exe,
@@ -2534,7 +2552,9 @@ fn launch_windows_service_server(
     let process = ServiceOwnedWindowsHandle::new(launched.process, "service-owned child process")?;
     let identity = windows_process_identity(launched.process_id, process.raw())?;
     page.keep()?;
-    page.hand_over(door, identity.pid)?;
+    if let Some(door) = door {
+        page.hand_over(door, identity.pid)?;
+    }
     Ok(WindowsServiceProcessTree {
         job,
         process,
@@ -2759,7 +2779,7 @@ impl WindowsServerChild {
         if stop_latched.load(Ordering::Acquire) {
             return;
         }
-        let launched = launch_windows_service_server(session_id, &self.door);
+        let launched = launch_windows_service_server(session_id, Some(&self.door));
         let now = Instant::now();
         match launched {
             Ok(tree) => {
@@ -2817,6 +2837,24 @@ fn restart_service_after_a_crash(service_name: &OsStr) -> ResultType<()> {
         command: None,
         actions: Some(restarts.to_vec()),
     })?;
+    Ok(())
+}
+
+fn report_running(
+    status: &ServiceStatusHandle,
+    transition: &Mutex<()>,
+    stop_latched: &AtomicBool,
+) -> ResultType<()> {
+    let _transition = transition.lock().unwrap();
+    if !stop_latched.load(Ordering::Acquire) {
+        status.set_service_status(windows_service_status(
+            ServiceState::Running,
+            ServiceControlAccept::STOP | ServiceControlAccept::PRESHUTDOWN,
+            ServiceExitCode::Win32(0),
+            0,
+            Duration::default(),
+        ))?;
+    }
     Ok(())
 }
 
@@ -2900,7 +2938,7 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
         }
         crate::load_custom_client();
         let program_data = program_data_dir()?;
-        Config::initialize_windows_service_owned_root(&program_data, true)?;
+        Config::initialize_windows_service_owned_root(&program_data, true, trial::put_settings_back)?;
         hbb_common::init_log(false, "service");
         // Before the child reads them. It cannot store anything.
         take_former_settings()?;
@@ -2911,6 +2949,14 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
     // The end of the process is what makes Windows start the service again. During an installation
     // it makes the installer go back to the version before.
     initialization?;
+
+    if trial::is_failed() {
+        // So that Windows Installer can stop it.
+        report_running(&status_handle, &status_transition, &stop_latched)?;
+        if trial::makes_way(|| !stop_latched.load(Ordering::Acquire)) {
+            bail!("the version before is back and takes over");
+        }
+    }
 
     let (credential_request_tx, mut credential_request_rx) =
         mpsc::channel(WINDOWS_SERVICE_CREDENTIAL_REQUEST_CAPACITY);
@@ -2928,18 +2974,7 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
     let mut desired_session_id = current_service_session_id();
     let mut server = WindowsServerChild::new();
     // Before the first child starts, because after boot that can take longer than Windows waits.
-    {
-        let _transition = status_transition.lock().unwrap();
-        if !stop_latched.load(Ordering::Acquire) {
-            status_handle.set_service_status(windows_service_status(
-                ServiceState::Running,
-                ServiceControlAccept::STOP | ServiceControlAccept::PRESHUTDOWN,
-                ServiceExitCode::Win32(0),
-                0,
-                Duration::default(),
-            ))?;
-        }
-    }
+    report_running(&status_handle, &status_transition, &stop_latched)?;
     let ensure_restarts = || match restart_service_after_a_crash(service_name) {
         Ok(()) => true,
         Err(err) => {
@@ -2948,6 +2983,7 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
         }
     };
     let mut restarts_are_ensured = ensure_restarts();
+    trial::clean_up_later();
 
     let mut transaction_tasks = JoinSet::new();
     let (sas_request_tx, mut sas_request_rx) = mpsc::channel::<WindowsServiceSasRequest>(1);
@@ -4614,7 +4650,7 @@ pub fn bootstrap() -> bool {
     if crate::common::is_service_owned_server_process() {
         server_page::adopt_page();
         let root = program_data_dir().and_then(|program_data| {
-            Config::initialize_windows_service_owned_root(&program_data, false)
+            Config::initialize_windows_service_owned_root(&program_data, false, |_| {})
         });
         if let Err(err) = root {
             Config::report_windows_event(&format!(

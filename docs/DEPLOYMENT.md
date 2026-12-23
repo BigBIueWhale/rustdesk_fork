@@ -41,6 +41,11 @@ the window of the program.
   well, with something left for the next start of Windows: mostly old files that go then. If new files wait for it, setup says in the terminal
   and in the event log that Windows has to be restarted. Setup restarts Windows by itself in one case only: while `hardened.1` to `.6` are
   replaced, another program deletes the service of RustDesk, and Windows cannot make it again.
+- **An update tries itself.** The new version logs in to itself with your password before the service starts, and Windows Installer looks for
+  another 15 seconds whether the service stays. If either fails, the version before comes back by itself, with its settings, after five minutes
+  at most. The start page and the first viewer say so. The reason is in the event log of Windows, under *Application*:
+  `Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='RustDesk'} -MaxEvents 3 | % { $_.Properties.Value }`
+- **If the power fails** during an update, the version before is back about a minute after Windows has started. Then update once more.
 
 ### Without a monitor
 

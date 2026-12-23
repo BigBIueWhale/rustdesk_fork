@@ -140,6 +140,8 @@ These limits come from the former releases, and end when that computer is update
   ([more](DEPLOYMENT.md#on-a-computer-that-is-not-yours)). The former one left addresses and passwords behind.
 - **Linux without a desktop and without a login screen,** for example after a failed update of a graphics driver: after 30 seconds the terminal and
   the files are there, with the rights of **root**.
+- **Through a proxy:** the viewer can reach your computers from a network that only lets a proxy out, SOCKS5 or HTTP CONNECT, also `ssh -D`. Choose it under
+  *General* in the settings. It is off, and RustDesk looks for none by itself.
 - **A sleeping computer can be woken:** "Wake up" in its menu, through another of your computers that is awake there. Both need the new version, and
   you have to have been connected to the sleeping one with it before. [How to set it up](WAKE-ON-LAN.md).
 - **The port can be chosen:** `rustdesk --port`, or *Security* in the settings. The former one stays open until you have come in by the new one.
@@ -150,6 +152,8 @@ These limits come from the former releases, and end when that computer is update
 - **The window for incoming sessions** on a controlled computer waits in the taskbar and no longer opens over your work.
 - **Android: Stop holds.** A phone that you have stopped stays stopped, also after a restart or an update, until somebody starts it there. Otherwise it
   comes back by itself, also before its PIN is entered. You type the PIN on your keyboard, and a call can be answered from its notification.
+  On the lock screen, a number that you type goes to the keys for the PIN, also while an app is open above it. Android does not say when such an app has left, and
+  your PIN could land in it otherwise. Text goes into the app.
 - **The licences** of RustDesk and of all libraries in it are under *About*.
 
 ## What does not work yet

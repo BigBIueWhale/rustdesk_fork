@@ -221,7 +221,13 @@ pub(crate) fn ends() {
 
 pub(crate) fn changed(change: Change) {
     let now = now();
-    watch().changed(change, now);
+    let clip = {
+        let mut watch = watch();
+        watch.changed(change, now);
+        watch.clip()
+    };
+    // Only times. They tell later why a clip has won.
+    hbb_common::log::debug!("The clipboard has changed at {now}: {change:?}, so {clip:?}");
 }
 
 /// Whether we are about to put something there, so that a change can be our own.

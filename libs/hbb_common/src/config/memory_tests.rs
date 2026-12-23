@@ -130,8 +130,10 @@ fn a_service_keeps_its_settings() {
 
 /// Everything that lies in the folder, as one text.
 fn texts(folder: &Path) -> String {
-    let entries = fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
-    entries.map(|path| if path.is_dir() { texts(&path) } else { fs::read_to_string(path).unwrap() }).collect()
+    // A file that was replaced can come in another place.
+    let mut entries: Vec<_> = fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
+    entries.sort();
+    entries.into_iter().map(|path| if path.is_dir() { texts(&path) } else { fs::read_to_string(path).unwrap() }).collect()
 }
 
 #[test]
@@ -178,13 +180,16 @@ fn a_stick_gets_the_settings_but_no_password() {
         assert!(!texts().contains("password") && !texts().contains("ticket"));
 
         // The proxy is known at the next computer. Its password is not, and the viewer asks for it there.
-        let proxy = Config::file_("_proxy");
-        store_path(proxy.clone(), toml::from_str::<toml::Table>("address = 'socks5://gate.example:1'\nuser = 'me'\npassword = 'sealed'").unwrap()).unwrap();
-        assert!(fs::read_to_string(folder.join(proxy.file_name().unwrap())).unwrap().contains("gate.example"));
-        assert!(texts().contains("not kept") && !texts().contains("sealed"));
-        assert!(read_config_file::<toml::Table>(&proxy).ok().flatten().unwrap()["password"].as_str() == Some("sealed"));
-        store_path(proxy.clone(), toml::from_str::<toml::Table>("address = 'socks5://gate.example:1'\npassword = ''").unwrap()).unwrap();
-        assert!(!texts().contains("password"));
+        const GATE: &str = "socks5://gate.example:1";
+        choose_proxy(GATE, "me", Some("Gate-Pass")).unwrap();
+        assert!(chosen_proxy().unwrap() == crate::proxy::Proxy::new(GATE, "me", "Gate-Pass"));
+        let on_the_stick = folder.join(Config::file_("_proxy").file_name().unwrap());
+        assert!(fs::read_to_string(&on_the_stick).unwrap().contains("gate.example"));
+        assert!(texts().contains("password = \"not kept\"") && !texts().contains("Gate-Pass"));
+        choose_proxy(GATE, "", Some("")).unwrap();
+        assert!(!texts().contains("not kept") && on_the_stick.exists());
+        choose_proxy("", "", None).unwrap();
+        assert!(!is_behind_proxy() && !on_the_stick.exists());
 
         // Another copy with the same stick reads them, but does not write. Only one of the two can hold the lock.
         let lock = fs::File::open(folder.join("in use")).unwrap();
@@ -272,14 +277,19 @@ fn a_prepared_folder_records_nothing_and_can_be_left_as_it_was() {
         assert_eq!(LocalConfig::get_option("lang"), "de");
         assert_eq!(LocalConfig::get_option(keys::OPTION_ALLOW_AUTO_RECORD_OUTGOING), "");
         assert_eq!(LocalConfig::get_option(keys::OPTION_VIDEO_SAVE_DIRECTORY), "");
-        let proxy = read_config_file::<toml::Table>(&Config::file_("_proxy")).ok().flatten().unwrap();
-        assert_eq!((proxy["address"].as_str(), proxy["password"].as_str()), (Some("http://gate.example:1"), Some("not kept")));
+        // The proxy counts, but nothing is sent to it before the user has entered the password himself.
+        let error = chosen_proxy().err().unwrap();
+        assert!(error.needs_user() && error.to_string().contains("{http://gate.example:1} cannot be read on this computer."), "{error}");
+        assert!(is_behind_proxy());
         // What the user chooses himself is in force, and does not get there either.
         LocalConfig::set_option(keys::OPTION_VIDEO_SAVE_DIRECTORY.into(), "/srv/mine".into()).unwrap();
         assert_eq!(LocalConfig::get_option(keys::OPTION_VIDEO_SAVE_DIRECTORY), "/srv/mine");
         PeerConfig::set_option(ID, "alias", "my computer".into()).unwrap();
         PeerConfig::set_option("192.0.2.99", "alias", "changed".into()).unwrap();
         assert!(texts(&folder).contains("my computer") && !texts(&folder).contains("/srv/mine"));
+
+        choose_proxy("http://gate.example:1", "me", Some("mine")).unwrap();
+        assert!(chosen_proxy().is_ok());
 
         // It was not his.
         leave_settings_beside().unwrap();

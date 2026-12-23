@@ -13,12 +13,14 @@ use crate::{
 };
 use hbb_common::{
     anyhow::Error,
-    config::{Config, LocalConfig, PeerConfig, CONNECT_TIMEOUT, READ_TIMEOUT},
+    cpace::HandshakeError,
+    config::{is_behind_proxy, Config, LocalConfig, PeerConfig, CONNECT_TIMEOUT, READ_TIMEOUT},
     direct_address::DirectAddress,
     log,
     message_proto::*,
     protobuf::Message as _,
-    socket_client::connect_tcp_local,
+    proxy::ProxyError,
+    socket_client::connect_as_viewer,
     timeout, tokio,
     wake::{self, HardwareAddress},
     ResultType, Stream,
@@ -48,7 +50,11 @@ pub(crate) async fn wake_computer(
         return ask_helper(&helper, &password, remember, &cards).await;
     }
     let saved: Vec<_> = address_of(&id).into_iter().collect();
-    match tokio::task::spawn_blocking(move || wake::wake(&cards, &saved)).await {
+    let send = move || {
+        // The packet cannot go through a proxy, and the way of a router would lead around it.
+        if is_behind_proxy() { wake::wake_nearby(&cards) } else { wake::wake(&cards, &saved) }
+    };
+    match tokio::task::spawn_blocking(send).await {
         Ok(Ok(())) => WakeOutcome::Sent.into(),
         failed => {
             log::warn!("No packet was sent: {failed:?}");
@@ -57,10 +63,28 @@ pub(crate) async fn wake_computer(
     }
 }
 
-/// Whether the computer takes connections now.
+/// Whether RustDesk answers there now. Fails if only the user can help.
+///
+/// A connection alone says nothing: `ssh -D` reports one before it has tried, and a router can accept one for a computer
+/// that is away. So this begins the exchange of the password and stops before the proof. The host counts no attempt then,
+/// and learns no password.
 #[tokio::main(flavor = "current_thread")]
-pub(crate) async fn answers(id: String) -> bool {
-    connect_tcp_local(&id, None, 3000).await.is_ok()
+pub(crate) async fn answers(id: String) -> ResultType<bool> {
+    let mut stream = match connect_as_viewer(&id, 3000).await {
+        Ok(stream) => stream,
+        Err(err) if super::needs_user(&err) => return Err(err),
+        Err(_) => return Ok(false),
+    };
+    let Some(framed) = stream.as_framed_tcp_mut() else { return Ok(false) };
+    let has_answered = std::cell::Cell::new(false);
+    let before_the_proof = async {
+        has_answered.set(true);
+        false
+    };
+    let exchange = hbb_common::cpace::run_viewer(framed, "no password", None, before_the_proof);
+    // One that takes no password for a while is awake as well.
+    let is_paused = matches!(timeout(5000, exchange).await, Ok(Err(HandshakeError::Paused(_))));
+    Ok(has_answered.get() || is_paused)
 }
 
 /// The saved computers that could send the packet for `id`: those that are probably in the same network,
@@ -114,10 +138,13 @@ async fn ask_helper(
     let Ok(prs) = Client::prepare_initiator_credential(&credential, is_derived) else {
         return WakeOutcome::PasswordNeeded.into();
     };
-    let stream = match connect_tcp_local(helper, None, CONNECT_TIMEOUT).await {
+    let stream = match connect_as_viewer(helper, CONNECT_TIMEOUT).await {
         Ok(stream) => stream,
         Err(err) => {
             log::warn!("The helper cannot be reached: {err}");
+            if err.is::<ProxyError>() {
+                return WakeAnswer::failed(err);
+            }
             return WakeOutcome::HelperNotReached.into();
         }
     };

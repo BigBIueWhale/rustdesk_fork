@@ -14,7 +14,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use hbb_common::{
-    config::Config,
+    config::{choose_proxy, Config},
     message_proto::*,
     protobuf::Message as _,
     sodiumoxide::base64,
@@ -265,6 +265,10 @@ impl Viewer {
         login.id = address.to_string();
         login.password_prs = password().into_bytes();
         Self(Arc::new(RwLock::new(login)))
+    }
+
+    fn address(&self) -> SocketAddr {
+        self.0.read().unwrap().id.parse().unwrap()
     }
 }
 
@@ -629,10 +633,209 @@ fn after_an_outage_the_picture_and_the_keys_are_fresh_within_the_limit() {
 /// A program sends numbers through a tunnel and gets them back, while the network goes away twice.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tunnel_delivers_every_byte_over_two_outages() {
-    use hbb_common::tokio_util::{codec::{BytesCodec, Framed}, sync::CancellationToken};
     Config::set_permanent_password_prs_for_runtime(&password()).unwrap();
     let begun = Instant::now();
     let scene = Scene::new(moving_kind::TUNNEL, Duration::from_millis(10), begun).await;
+    send_through_a_tunnel(scene, begun).await;
+}
+
+/// The choice of a proxy counts for the whole process, so such a test has one of its own. `name` is its own name.
+fn with_own_settings(name: &str, test: impl std::future::Future<Output = ()>) {
+    const ROOT: &str = "RUSTDESK_PROXY_TEST_ROOT";
+    if std::env::var_os(ROOT).is_some() {
+        return tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(test);
+    }
+    let root = std::env::temp_dir().join(format!("proxy-{}", hbb_common::uuid::Uuid::new_v4()));
+    std::fs::create_dir(&root).unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--color", "never", "--test-threads=1", "--nocapture"])
+        .env(ROOT, &root)
+        .env("XDG_CONFIG_HOME", &root)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "no test has the name {name}");
+}
+
+/// The same through a proxy. Nobody reaches the address of the computer without it.
+#[test]
+fn a_tunnel_through_a_proxy_delivers_every_byte_over_two_outages() {
+    with_own_settings("client::network_return::tests::a_tunnel_through_a_proxy_delivers_every_byte_over_two_outages", async {
+        Config::set_permanent_password_prs_for_runtime(&password()).unwrap();
+        let begun = Instant::now();
+        let mut scene = Scene::new(moving_kind::TUNNEL, Duration::from_millis(10), begun).await;
+        let computer: SocketAddr = "192.0.2.7:21118".parse().unwrap();
+        let used = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        choose_proxy(&format!("socks5://{}", listener.local_addr().unwrap()), "", None).unwrap();
+        scene.tasks.push(tokio::spawn(socks5(listener, scene.viewer.address(), computer, used.clone())));
+        scene.viewer = Viewer::of(computer);
+        send_through_a_tunnel(scene, begun).await;
+        // The first one, and at least one after each outage.
+        assert!(used.load(Ordering::Relaxed) >= 3);
+    });
+}
+
+/// The password of a proxy is often the one for everything at a company, and it expires. A search that goes on would lock it.
+#[test]
+fn all_searches_end_after_one_login_that_the_proxy_refuses() {
+    with_own_settings("client::network_return::tests::all_searches_end_after_one_login_that_the_proxy_refuses", async {
+        for (scheme, answers) in [
+            ("http", vec![&b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n"[..]]),
+            ("socks5", vec![&[5, 2][..], &[1, 1]]),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let logins = Arc::new(AtomicUsize::new(0));
+            let count = logins.clone();
+            let proxy = tokio::spawn(async move {
+                loop {
+                    let (mut viewer, _) = listener.accept().await.unwrap();
+                    let (answers, count) = (answers.clone(), count.clone());
+                    tokio::spawn(async move {
+                        let (mut part, last) = ([0; 1024], answers.len() - 1);
+                        for (index, answer) in answers.into_iter().enumerate() {
+                            if viewer.read(&mut part).await? == 0 {
+                                break;
+                            }
+                            if index == last {
+                                count.fetch_add(1, Ordering::Relaxed);
+                                sleep(Duration::from_millis(1200)).await;
+                            }
+                            viewer.write_all(answer).await?;
+                        }
+                        std::io::Result::Ok(())
+                    });
+                }
+            });
+            choose_proxy(&format!("{scheme}://{address}"), "me", Some("expired")).unwrap();
+            let sentence = format!("The proxy {{{address}}} does not accept the user name and password.");
+            let key = |stream| async move { (stream, Ok(None)) };
+            // The sessions of several windows. They would try it twice a second.
+            let searches = (0..5).map(|_| super::find("192.0.2.7:21118", "a", None, key));
+            let searches = hbb_common::futures::future::join_all(searches);
+            for found in timeout(Duration::from_secs(5), searches).await.unwrap() {
+                let error = found.err().unwrap();
+                assert_eq!(error.to_string(), sentence);
+                assert!(!crate::client::connection_error_passes(&error), "the window would try again by itself");
+            }
+            let answers = || tokio::task::spawn_blocking(|| crate::client::wake::answers("192.0.2.7".to_owned()));
+            assert_eq!(answers().await.unwrap().err().unwrap().to_string(), sentence);
+            assert_eq!(logins.load(Ordering::Relaxed), 1, "{scheme}");
+            // Only the user himself tries it once more.
+            hbb_common::proxy::may_log_in_again();
+            assert!(answers().await.unwrap().is_err());
+            assert_eq!(logins.load(Ordering::Relaxed), 2, "{scheme}");
+            proxy.abort();
+        }
+    });
+}
+
+/// Four sessions look for a computer that is away for long, through an HTTP proxy with a login that says nothing about it until
+/// it is back. No login has been accepted for a while, so they try it one after the other.
+#[test]
+fn searches_through_a_silent_proxy_find_the_computer_when_it_is_back() {
+    with_own_settings("client::network_return::tests::searches_through_a_silent_proxy_find_the_computer_when_it_is_back", async {
+        const ROUND_TRIP: Duration = Duration::from_millis(300);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        choose_proxy(&format!("http://{}", listener.local_addr().unwrap()), "me", Some("right")).unwrap();
+        let back = Instant::now() + Duration::from_secs(10);
+        let logins = Arc::new(AtomicUsize::new(0));
+        let count = logins.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut viewer, _) = listener.accept().await.unwrap();
+                let count = count.clone();
+                tokio::spawn(async move {
+                    let mut part = [0; 1024];
+                    if viewer.read(&mut part).await? == 0 {
+                        return Ok(());
+                    }
+                    count.fetch_add(1, Ordering::Relaxed);
+                    sleep(ROUND_TRIP).await;
+                    if Instant::now() >= back {
+                        viewer.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await?;
+                    }
+                    // One that was asked before stays silent, as if the packets to the computer were lost.
+                    viewer.read(&mut part).await.map(|_| ())
+                });
+            }
+        });
+        let key = |stream| async move { (stream, Ok(None)) };
+        let searches = (0..4).map(|_| async {
+            let found = super::find("192.0.2.7:21118", "a", None, key).await.unwrap();
+            assert!(found.is_ok());
+            Instant::now().duration_since(back)
+        });
+        let searches = hbb_common::futures::future::join_all(searches);
+        let late = timeout(Duration::from_secs(30), searches).await.expect("a search has not found the computer");
+        let before = logins.load(Ordering::Relaxed);
+        println!("SILENT_PROXY found_after={late:?} logins={before}");
+        assert!(late.iter().all(|late| *late < Duration::from_secs(5)), "{late:?}");
+    });
+}
+
+/// `ssh -D` says that it is connected before it tries. So a computer that sleeps would count as awake.
+#[test]
+fn a_computer_is_awake_when_rustdesk_answers_there() {
+    with_own_settings("client::network_return::tests::a_computer_is_awake_when_rustdesk_answers_there", async {
+        let is_awake = || tokio::task::spawn_blocking(|| crate::client::wake::answers("192.0.2.7:21118".to_owned()));
+        for hangs_up in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            choose_proxy(&format!("socks5://{}", listener.local_addr().unwrap()), "", None).unwrap();
+            let ssh = tokio::spawn(async move {
+                let (mut viewer, _) = listener.accept().await.unwrap();
+                viewer.read_exact(&mut [0; 3]).await.unwrap();
+                viewer.write_all(&[5, 0]).await.unwrap();
+                viewer.read_exact(&mut [0; 10]).await.unwrap();
+                viewer.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await.unwrap();
+                sleep(Duration::from_secs(if hangs_up { 1 } else { 20 })).await;
+            });
+            assert!(!is_awake().await.unwrap().unwrap(), "hangs up: {hangs_up}");
+            ssh.abort();
+        }
+
+        // The same way to one that is there. It does not know the password that the question names.
+        Config::set_permanent_password_prs_for_runtime(&password()).unwrap();
+        let mut scene = Scene::new(moving_kind::TUNNEL, Duration::from_millis(10), Instant::now()).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        choose_proxy(&format!("socks5://{}", listener.local_addr().unwrap()), "", None).unwrap();
+        let (computer, used) = ("192.0.2.7:21118".parse().unwrap(), Arc::new(AtomicUsize::new(0)));
+        scene.tasks.push(tokio::spawn(socks5(listener, scene.viewer.address(), computer, used)));
+        for _ in 0..10 {
+            assert!(is_awake().await.unwrap().unwrap());
+        }
+        // None of these questions was a wrong attempt, which would make the host wait.
+        choose_proxy("", "", None).unwrap();
+        let _stream = scene.log_in(None).await;
+    });
+}
+
+/// Connects everybody who asks for `computer` with `address`.
+async fn socks5(listener: TcpListener, address: SocketAddr, computer: SocketAddr, used: Arc<AtomicUsize>) {
+    let SocketAddr::V4(computer) = computer else { panic!("not in this test") };
+    let expected = [&[5, 1, 0, 1][..], &computer.ip().octets(), &computer.port().to_be_bytes()].concat();
+    loop {
+        let (mut viewer, _) = listener.accept().await.unwrap();
+        let (expected, used) = (expected.clone(), used.clone());
+        tokio::spawn(async move {
+            let mut greeting = [0; 3];
+            viewer.read_exact(&mut greeting).await?;
+            viewer.write_all(&[5, 0]).await?;
+            let mut question = [0; 10];
+            viewer.read_exact(&mut question).await?;
+            assert_eq!(question[..], expected);
+            let mut network = TcpStream::connect(address).await?;
+            viewer.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+            used.fetch_add(1, Ordering::Relaxed);
+            tokio::io::copy_bidirectional(&mut viewer, &mut network).await
+        });
+    }
+}
+
+async fn send_through_a_tunnel(scene: Scene, begun: Instant) {
+    use hbb_common::tokio_util::{codec::{BytesCodec, Framed}, sync::CancellationToken};
     let stream = scene.log_in(None).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (program, near) =
@@ -683,6 +886,15 @@ async fn a_tunnel_delivers_every_byte_over_two_outages() {
     println!("TUNNEL_OUTAGES numbers={sent} megabytes={} outages=2", sent / 250_000);
     drop((from_tunnel, to_tunnel));
     relay.await.unwrap().unwrap();
+}
+
+/// Without a proxy, a search always ends with an answer.
+async fn find<K, F>(target: &str, password: &str, last: Option<SocketAddr>, key: K) -> Found
+where
+    K: Fn(Stream) -> F,
+    F: std::future::Future<Output = (Stream, Keyed)>,
+{
+    super::find(target, password, last, key).await.unwrap()
 }
 
 fn wrong() -> Keyed {

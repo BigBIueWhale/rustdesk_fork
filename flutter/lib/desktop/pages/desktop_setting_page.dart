@@ -13,6 +13,7 @@ import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/common/widgets/incoming_recording_status.dart';
 import 'package:flutter_hbb/common/widgets/incoming_recording_setting.dart';
 import 'package:flutter_hbb/common/widgets/wake_dialog.dart';
+import 'package:flutter_hbb/common/widgets/proxy_dialog.dart';
 import 'package:flutter_hbb/desktop/widgets/public_port.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
@@ -341,6 +342,10 @@ class _GeneralState extends State<_General> with AutomaticKeepAliveClientMixin {
         theme(),
         _Card(title: 'Language', children: [language()]),
         if (!isWeb) audio(context),
+        if (!isWeb && !bind.isIncomingOnly())
+          _Card(title: 'Proxy', children: [
+            const ProxySetting().marginOnly(left: _kContentHMargin)
+          ]),
         if (!isWeb) _Recording(),
         // R-X12 / R-G1 (§19): the "Wayland" settings card is removed, not hidden. Its only render
         // condition is a non-empty wayland-restore-token, but the Wayland/pipewire capture path

@@ -22,6 +22,7 @@ pub mod direct_address;
 pub use direct_address::is_direct_address;
 pub mod public_port;
 pub mod wake;
+pub mod proxy;
 pub mod socket_client;
 pub mod moving_session;
 pub mod tcp;

@@ -61,7 +61,7 @@ own files and what you had copied in it or on the other computer. It says so if 
 before.
 
 - *Take your computers along:* "Keep settings beside this file" in the settings puts them into a folder on the stick: addresses, names of computers and of
-  users, the addresses of network cards for waking, the paths of unfinished transfers, and how you like the windows. Passwords never get there. The one for a
+  users, the addresses of network cards for waking, the paths of unfinished transfers, the address of a proxy, and how you like the windows. Passwords never get there. The one for a
   login screen can only be typed, not saved. Whoever finds the stick can read the rest. If there is such a folder already, for example because somebody else has opened the same file in *Downloads*, the start page
   says so, and "Keep nothing this time" leaves it as it was. Opened for one computer, as with `--connect 192.0.2.10`, the viewer only reads the folder.
 - *Windows warns of the file* because nobody known to Microsoft has signed it: *More info*, then *Run anyway*. [Check it](RELEASE-VERIFICATION.md)
@@ -132,6 +132,17 @@ other kinds of session.
 **Saved passwords.** Every program that runs under your account can read the passwords that the viewer has saved, and log in to those computers. No system
 prevents that without asking you each time. So do not save the password of an important computer, or use an account of its own for RustDesk. If the
 computer in front of you was infected, set new passwords on all computers that were saved there.
+
+**From a network that only lets a proxy out,** as in many companies: choose the proxy in the settings under *General*, SOCKS5 or HTTP CONNECT. All connections
+of this viewer go through it then, also those in your own network, and never around it. Many proxies only allow port 443, so [choose that one](#another-port)
+at the host. The proxy sees which address you connect to. The password and the session stay between the two computers. RustDesk does not look for a proxy
+by itself, and does not use the one of the system. Waking a computer directly only reaches your own network then; through
+[another computer](WAKE-ON-LAN.md) it works from anywhere. If the proxy refuses your user name and password, for example because the password has
+expired, RustDesk sends them only once, so that your account there is not locked. It tries again when you change the settings or click "Reconnect" or
+"Try again". Proxies that only take NTLM or Kerberos do not work. The login crosses the network unencrypted, and in a foreign network somebody can pose
+as the proxy and gets it.
+
+Your own SSH server is a proxy as well: `ssh -D 1080 me@server.example` on the computer in front of you, and then SOCKS5 with `127.0.0.1:1080`.
 
 **The login screen.** "Type system password" in the menu of the session types the password of your account there, so that you do not have to do it after
 each restart. The first time it asks for the password, and saves it if you want that; the pencil beside it changes or deletes it. Click into the field for the

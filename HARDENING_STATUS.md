@@ -216,6 +216,19 @@ directions.
   families is tried in turns, ten of them at most, so a network without IPv6 costs a quarter of a second. Looking up a
   name counts against the 18 seconds of a connection and ends with the session. A saved computer is found again however its
   address is written. (tested without a real name server)
+- For a network that only lets a proxy out, the user can choose one, SOCKS5 or HTTP CONNECT, for all connections of the viewer: the first one, the
+  search after an outage, tunnels and waking. None is taken from the system. If it cannot be used, there is no connection, and the message names it and the
+  reason. Its answer is read byte by byte, 8 KiB at most and within the 18 seconds, so what comes behind it reaches the session whole. It looks names up
+  itself. A packet that wakes a computer stays in the own network then. (tested with proxies that cut off, change or never end their answer, and with a tunnel over two outages; never with a real proxy of a company)
+- A login that the proxy refuses is sent once, whatever the program has open: every session, search, tunnel and the wait for a computer that wakes ends
+  with the sentence that names the proxy, and asks again only after a click or new settings. A few wrong ones would lock the account of the user at his
+  company. While nobody knows whether a login is right, one connection tries it and the others wait, for up to three seconds each, and only one for each
+  computer stands in line. A program that runs twice sends it twice, and an HTTP proxy that needs more than six seconds to refuse it is asked again by a
+  search. (tested) The login is a user name and a password (`Basic`, RFC 1929), unencrypted. NTLM and Kerberos do not work, and the message says so.
+- The choice of the proxy is in a file of its own, which every connection reads. Without the file, connections are direct. If it is damaged, nothing
+  connects until there is a new choice. (tested)
+- A computer counts as awake when RustDesk answers there. A connection alone is no sign: `ssh -D` reports one before it has tried. The question ends before
+  the proof of a password, so the host counts no attempt. (tested)
 - A false computer learns no more from a forgotten window than a stranger from a host: some 2,900 guesses a day, and some
   5,800 if it sits on the line and lets the right computer answer now and then. A window has a store of 20 proofs of the
   password that may lead to nothing, and gets one more every 30 seconds. A right proof gives back only itself, and fills the
@@ -1157,7 +1170,6 @@ The original has them and this program does not yet. All of these are wanted and
 | Function | Decision |
 | --- | --- |
 | A Windows computer without a monitor shows nothing | The viewer says so and names the way out: a dummy plug. No driver of others is shipped. Every account can change the settings of the Virtual Display Driver through its pipe and crash it, and that of Amyuni requires that the user accepts advertisements. One of our own would be a small one from the source of the first (MIT, IddCx), without its pipe and its settings file, and needs a signature that Windows accepts without a question. |
-| A proxy | At the viewer, SOCKS5 and HTTP CONNECT, only for its outgoing connections. |
 | "Stop service" and "Start service" in the window | With the question for administrator rights, as for the password. |
 
 **Left out on purpose:**

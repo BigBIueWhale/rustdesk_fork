@@ -1,5 +1,8 @@
 use crate::{
-    config::DIRECT_PORT, direct_address::DirectAddress, tcp::FramedStream, ResultType, Stream,
+    config::{chosen_proxy, DIRECT_PORT},
+    direct_address::DirectAddress,
+    tcp::{self, FramedStream},
+    ResultType, Stream,
 };
 use anyhow::{anyhow, Context as _};
 use futures::{stream::FuturesUnordered, StreamExt as _};
@@ -8,6 +11,7 @@ use std::{
     net::{IpAddr, SocketAddr, ToSocketAddrs as _},
     time::Duration,
 };
+use tokio::net::TcpStream;
 
 /// How long an attempt has for itself before the next address is tried as well (RFC 8305).
 const HEAD_START: Duration = Duration::from_millis(250);
@@ -25,20 +29,53 @@ pub async fn connect_tcp_local(
     .await
 }
 
+/// Connects to a computer as the viewer does: through the proxy that the user has chosen, or else directly. If the
+/// proxy fails, this fails, with an error that names it (`ProxyError`).
+pub async fn connect_as_viewer(target: &str, ms_timeout: u64) -> ResultType<Stream> {
+    match chosen_proxy()? {
+        Some(proxy) => proxy.connect(target, ms_timeout, true).await,
+        None => connect_tcp_local(target, None, ms_timeout).await,
+    }
+}
+
+/// The same for a search that tries again soon anyway. It fails at once if another connection to this computer waits for its
+/// turn at the proxy: that one brings the answer.
+pub async fn connect_in_search(target: &str, ms_timeout: u64) -> ResultType<Stream> {
+    match chosen_proxy()? {
+        Some(proxy) => proxy.connect(target, ms_timeout, false).await,
+        None => connect_tcp_local(target, None, ms_timeout).await,
+    }
+}
+
 async fn connect(
     target: String,
     local: Option<SocketAddr>,
     ms_timeout: u64,
     ask_system: impl FnOnce(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + 'static,
 ) -> ResultType<Stream> {
-    let connected = crate::timeout(ms_timeout, async {
+    let (socket, remote) = connect_socket(target, local, ms_timeout, ask_system).await?;
+    Ok(Stream::Tcp(FramedStream::connected(socket, remote)?))
+}
+
+/// The bare connection to an address as people write it.
+pub(crate) async fn connect_socket_to(target: &str, ms_timeout: u64) -> ResultType<TcpStream> {
+    let ask_system = |host: &str, port| Ok((host, port).to_socket_addrs()?.collect());
+    Ok(connect_socket(target.to_owned(), None, ms_timeout, ask_system).await?.0)
+}
+
+async fn connect_socket(
+    target: String,
+    local: Option<SocketAddr>,
+    ms_timeout: u64,
+    ask_system: impl FnOnce(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + 'static,
+) -> ResultType<(TcpStream, SocketAddr)> {
+    crate::timeout(ms_timeout, async {
         let found = addresses(&target, ask_system).await?;
         connect_to_any(found, local, ms_timeout).await
     })
     .await
     .unwrap_or_else(|elapsed| Err(elapsed.into()))
-    .with_context(|| format!("Failed to connect to {target}"))?;
-    Ok(Stream::Tcp(connected))
+    .with_context(|| format!("Failed to connect to {target}"))
 }
 
 /// Where to try the computer with an address as people write it, in this order.
@@ -109,13 +146,13 @@ async fn connect_to_any(
     addresses: Vec<SocketAddr>,
     local: Option<SocketAddr>,
     ms_timeout: u64,
-) -> ResultType<FramedStream> {
+) -> ResultType<(TcpStream, SocketAddr)> {
     let mut waiting = addresses.into_iter();
     let mut attempts = FuturesUnordered::new();
     let mut error = anyhow!("The name has no address");
     loop {
         if let Some(address) = waiting.next() {
-            attempts.push(FramedStream::new(address, local, ms_timeout));
+            attempts.push(async move { Ok((tcp::connect_socket(address, local, ms_timeout).await?, address)) });
         }
         tokio::select! {
             result = attempts.next() => match result {
@@ -202,8 +239,8 @@ mod tests {
             assert!(queue.len() < 16);
         }
         let started = Instant::now();
-        let stream = connect_to_any(vec![dead, alive], None, 5000).await.unwrap();
-        assert_eq!(stream.remote_addr(), Some(alive));
+        let (_, reached) = connect_to_any(vec![dead, alive], None, 5000).await.unwrap();
+        assert_eq!(reached, alive);
         assert!(started.elapsed() < HEAD_START * 3);
         // One that refuses costs nothing.
         let refusing = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();

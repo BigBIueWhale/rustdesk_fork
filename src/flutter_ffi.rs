@@ -390,7 +390,10 @@ pub fn session_get_recording_status(session_id: SessionID) -> SyncReturn<String>
     }
 }
 
-pub fn session_reconnect(session_id: SessionID) {
+pub fn session_reconnect(session_id: SessionID, by_click: bool) {
+    if by_click {
+        hbb_common::proxy::may_log_in_again();
+    }
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
         session.reconnect();
     }
@@ -1369,6 +1372,30 @@ pub fn main_start_status_sync() {
     start_main_status_sync();
 }
 
+/// The proxy for the connections of the viewer. The password stays here.
+pub struct ProxyChoice {
+    /// `socks5://proxy.example:1080` or `http://proxy.example:3128`, or empty for direct connections.
+    pub address: String,
+    pub user: String,
+    pub has_password: bool,
+}
+
+/// Fails if the choice cannot be read. Then nothing connects until there is a new one.
+pub fn main_get_proxy() -> Result<ProxyChoice> {
+    let settings = config::ProxySettings::saved()?.unwrap_or_default();
+    Ok(ProxyChoice { has_password: settings.has_password(), address: settings.address, user: settings.user })
+}
+
+/// The user has clicked: a login that the proxy has refused may be sent once more.
+pub fn main_try_proxy_again() {
+    hbb_common::proxy::may_log_in_again();
+}
+
+/// Without a password, the saved one stays if the proxy and the user do.
+pub fn main_set_proxy(address: String, user: String, password: Option<String>) -> Result<()> {
+    Ok(config::choose_proxy(&address, &user, password.as_deref())?)
+}
+
 pub fn main_get_local_option(key: String) -> SyncReturn<String> {
     SyncReturn(get_local_option(key))
 }
@@ -1896,9 +1923,12 @@ pub fn main_wake_computer(
     crate::client::wake::wake_computer(id, helper, password, remember)
 }
 
-/// Whether a computer takes connections now.
-pub fn main_computer_answers(id: String) -> bool {
-    crate::client::wake::answers(id)
+/// Whether a computer takes connections now. Fails if the user has to do something about the proxy first.
+pub fn main_computer_answers(id: String, by_click: bool) -> Result<bool> {
+    if by_click {
+        hbb_common::proxy::may_log_in_again();
+    }
+    Ok(crate::client::wake::answers(id)?)
 }
 
 /// The saved computers that could send the packet for `id`, as JSON: those that are probably `near` it, and

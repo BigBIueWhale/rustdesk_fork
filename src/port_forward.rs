@@ -7,6 +7,7 @@ use std::{
 
 use crate::{
     client::{
+        needs_user,
         network_return::{Keeper, Next},
         Client, Interface, PortForwardTarget, CLOSED_BY_HOST,
     },
@@ -465,6 +466,11 @@ fn report_connection_result(
             if err.is::<PasswordAsked>() {
                 return;
             }
+            if needs_user(&err) {
+                // The tunnel stays open. Its next connection works when the user has tried again or changed the settings.
+                interface.msgbox("proxy-needs-user", "Proxy", &err.to_string(), "");
+                return;
+            }
             if err.is::<SessionLost>() {
                 if told.map_or(false, |at| at.elapsed() < TELL_AGAIN_AFTER) {
                     return;
@@ -704,6 +710,8 @@ async fn serve_connection(
         )
         .await;
         match result {
+            // It has a message of its own.
+            Err(err) if needs_user(&err) => Err(err),
             Err(err) if setup_interface.on_unowned_establish_connection_error(&err) => {
                 Err(PasswordAsked(err.to_string()).into())
             }
@@ -867,6 +875,7 @@ pub(crate) async fn run_forward(
                         Next::Read(res) => res,
                         Next::LogIn => return Err(SessionLost(AWAY_FOR_TOO_LONG.to_owned()).into()),
                         Next::Ended => return Err(SessionLost(CLOSED_BY_HOST.to_owned()).into()),
+                        Next::Failed(err) if needs_user(&err) => return Err(err),
                         Next::Failed(err) => return Err(SessionLost(err.to_string()).into()),
                     };
                     match res {

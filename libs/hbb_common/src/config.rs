@@ -31,7 +31,9 @@ pub use beside::{
     settings_beside, SettingsBeside,
 };
 pub use memory::{keep_nothing, keeps_nothing};
+mod proxy_settings;
 mod system_password;
+pub use proxy_settings::{choose_proxy, chosen_proxy, is_behind_proxy, ProxySettings};
 pub use system_password::check_system_password;
 
 #[cfg(target_os = "linux")]
@@ -2475,7 +2477,7 @@ fn patch(path: PathBuf) -> PathBuf {
 #[cfg(all(test, target_os = "linux"))]
 mod host_settings_tests;
 #[cfg(all(test, target_os = "linux"))]
-mod option_tests;
+pub(crate) mod option_tests;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod memory_tests;
 
@@ -4193,6 +4195,20 @@ fn require_written(file: &mut fs::File, data: &[u8]) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// For settings that say something by not being there.
+fn remove_path(path: &Path) -> io::Result<()> {
+    if let Some(mut files) = memory::instead_of_files() {
+        files.remove(path);
+        drop(files);
+        beside::follow(path);
+        return Ok(());
+    }
+    match fs::remove_file(path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
 }
 
 /// Replaces a file, and removes `obsolete` beside it when the new file is complete, but before it

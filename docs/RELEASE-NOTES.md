@@ -147,6 +147,10 @@ These limits come from the former releases, and end when that computer is update
 - **The port can be chosen:** `rustdesk --port`, or *Security* in the settings. The former one stays open until you have come in by the new one.
 - **Sharper text.** What rests on the screen becomes as sharp as the quality setting allows, usually within a second or two, on a slow line later.
   Typing does not wait for it.
+- **Copying and typing at the same time:** beside a large paste or an upload on a slow line, the picture goes on and letters appear at once. Before, both waited for
+  the file.
+- **What you copy for a locked Windows computer** waits there until it is unlocked, and arrives then.
+- **Dragging files** from your computer onto the list of the other one in the file window sends them. That did nothing before.
 - **Keys in the terminal:** Ctrl+A now goes to the far computer. Ctrl+Shift+A marks everything. Ctrl+V and Ctrl+Shift+V paste.
 - **Copied folders** now bring what their links lead to, wherever that is, so they can be larger than you expect. What cannot be read is named at the end.
 - **Names that a drive refuses,** such as `12:30.log` on a USB stick, are adapted, and the job list says so.

@@ -70,13 +70,13 @@ if(WAYLAND_CLIENT_FOUND AND WAYLAND_PROTOCOLS_DIR AND WAYLAND_SCANNER)
   set(HAS_WAYLAND_PROTOCOLS TRUE)
   set(WAYLAND_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/wayland-protocols")
   file(MAKE_DIRECTORY ${WAYLAND_GENERATED_DIR})
-  foreach(PROTOCOL
-      unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1
-      unstable/pointer-constraints/pointer-constraints-unstable-v1
-      unstable/relative-pointer/relative-pointer-unstable-v1
-      staging/xdg-activation/xdg-activation-v1)
-    get_filename_component(PROTOCOL_NAME ${PROTOCOL} NAME)
-    set(PROTOCOL_XML "${WAYLAND_PROTOCOLS_DIR}/${PROTOCOL}.xml")
+  # The system we build on is older than xdg-activation, so that file is ours. It comes from the crate wayland-protocols 0.32.9.
+  foreach(PROTOCOL_XML
+      ${WAYLAND_PROTOCOLS_DIR}/unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1.xml
+      ${WAYLAND_PROTOCOLS_DIR}/unstable/pointer-constraints/pointer-constraints-unstable-v1.xml
+      ${WAYLAND_PROTOCOLS_DIR}/unstable/relative-pointer/relative-pointer-unstable-v1.xml
+      ${CMAKE_CURRENT_SOURCE_DIR}/protocols/xdg-activation-v1.xml)
+    get_filename_component(PROTOCOL_NAME ${PROTOCOL_XML} NAME_WE)
     set(PROTOCOL_HEADER "${WAYLAND_GENERATED_DIR}/${PROTOCOL_NAME}-client-protocol.h")
     set(PROTOCOL_CODE "${WAYLAND_GENERATED_DIR}/${PROTOCOL_NAME}-protocol.c")
     add_custom_command(

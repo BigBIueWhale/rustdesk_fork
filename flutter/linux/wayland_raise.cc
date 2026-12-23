@@ -25,7 +25,6 @@ const guint kPatience = 1500;
 struct Raising {
   GtkWindow* window;
   GtkWidget* helper;
-  wl_seat* seat;
   wl_keyboard* keyboard;
   xdg_activation_v1* activation;
   xdg_activation_token_v1* token;
@@ -44,8 +43,14 @@ void finish() {
   }
   g_clear_pointer(&done->token, xdg_activation_token_v1_destroy);
   g_clear_pointer(&done->activation, xdg_activation_v1_destroy);
-  g_clear_pointer(&done->keyboard, wl_keyboard_destroy);
-  g_clear_pointer(&done->seat, wl_seat_destroy);
+  if (done->keyboard != nullptr) {
+    // Without the release the desktop would go on sending every key to it.
+    if (wl_keyboard_get_version(done->keyboard) >= WL_KEYBOARD_RELEASE_SINCE_VERSION) {
+      wl_keyboard_release(done->keyboard);
+    } else {
+      wl_keyboard_destroy(done->keyboard);
+    }
+  }
   g_clear_pointer(&done->helper, gtk_widget_destroy);
   g_free(done);
 }
@@ -64,7 +69,8 @@ void on_enter(void* /*data*/, wl_keyboard* /*keyboard*/, uint32_t serial, wl_sur
   if (raising->token != nullptr || helper == nullptr || surface != gdk_wayland_window_get_wl_surface(helper)) return;
   raising->token = xdg_activation_v1_get_activation_token(raising->activation);
   xdg_activation_token_v1_add_listener(raising->token, &kTokenListener, nullptr);
-  xdg_activation_token_v1_set_serial(raising->token, serial, raising->seat);
+  GdkSeat* seat = gdk_display_get_default_seat(gtk_widget_get_display(raising->helper));
+  xdg_activation_token_v1_set_serial(raising->token, serial, gdk_wayland_seat_get_wl_seat(seat));
   xdg_activation_token_v1_set_surface(raising->token, surface);
   xdg_activation_token_v1_commit(raising->token);
 }
@@ -101,18 +107,24 @@ void raise_window(GtkWindow* window) {
     return;
   }
   if (raising != nullptr) finish();
-  wl_display* display = gdk_wayland_display_get_wl_display(gtk_widget_get_display(widget));
+  GdkDisplay* display = gtk_widget_get_display(widget);
+  GdkSeat* seat = gdk_display_get_default_seat(display);
+  // To ask for a keyboard where there never was one is an error that ends the program.
+  if (seat == nullptr || (gdk_seat_get_capabilities(seat) & GDK_SEAT_CAPABILITY_KEYBOARD) == 0) {
+    gtk_window_present(window);
+    return;
+  }
   raising = g_new0(Raising, 1);
   raising->window = window;
   g_object_add_weak_pointer(G_OBJECT(window), reinterpret_cast<gpointer*>(&raising->window));
-  raising->seat = wayland::bind<wl_seat>(display, &wl_seat_interface);
-  raising->activation = wayland::bind<xdg_activation_v1>(display, &xdg_activation_v1_interface);
-  if (raising->seat == nullptr || raising->activation == nullptr) {
+  raising->activation =
+      wayland::bind<xdg_activation_v1>(gdk_wayland_display_get_wl_display(display), &xdg_activation_v1_interface);
+  if (raising->activation == nullptr) {
     gtk_window_present(window);
     finish();
     return;
   }
-  raising->keyboard = wl_seat_get_keyboard(raising->seat);
+  raising->keyboard = wl_seat_get_keyboard(gdk_wayland_seat_get_wl_seat(seat));
   wl_keyboard_add_listener(raising->keyboard, &kKeyboardListener, nullptr);
   raising->timeout = g_timeout_add(kPatience, give_up, nullptr);
 

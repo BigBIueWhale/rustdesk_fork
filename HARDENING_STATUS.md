@@ -511,7 +511,13 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
   both sides. (used between Linux desktops with X11, with two sessions, with an interruption of 75 seconds during which both sides
   copied, and with a host as in a container, without service and logind: a quarter of a second after connecting. Used with Windows
   11 as the host and as the viewer of a Linux computer, also in the first session after a start of the service, after the loss of the
-  connection manager and over an interruption)
+  connection manager and over an interruption. Used with Plasma 6.6 on Wayland as the viewer and as the host)
+- It does not matter how long the host needs for its answer. Only a host that has nothing gets the older clip of the viewer. While the
+  user chooses between several sessions of a Windows host, nothing is exchanged. (used with the choice made after 20 seconds, and made
+  by itself after an interruption)
+- What a session has brought to a computer keeps its age there, also files on Windows. A newer text on a second computer wins over them.
+  (used with a Windows viewer of two computers) A viewer gets what another viewer has brought to the host, except files. (used on Linux;
+  on Windows with two viewers whose newer text wins; there the text of the first one for the second one is only tested)
 - A newer clip that the host cannot send, such as a drawing of one program, stays there; the older one of the viewer does not replace it.
   (used on Linux and Windows)
 - A secret of a password manager keeps its mark on the other computer. When the manager puts an empty text with the same mark in its
@@ -566,10 +572,13 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 - A phone as the viewer does not ask for what was copied on the computer before; it sends its own text. An app that is not in
   front sees an empty clipboard, so "nothing is here" must first be told apart from "Android does not say".
 - On macOS a program knows the age of a clip only from its own start. What was copied at the viewer before that wins over the clip of
-  the host, also if it is older. It is the same on Windows if the program is not installed, because then no host runs beside the viewer
-  that could say it.
-- A host on Windows takes what a viewer on the same computer has brought for newly copied: Windows does not show it our mark. A third
-  computer that connects then can get something older than its own clip. (read)
+  the host, also if it is older. It is the same on Windows and Wayland, and on X11 with programs that do not say since when they have the
+  clipboard, if no host of the same desktop runs beside the viewer that could say it.
+- A host on Windows takes a text or a picture that a viewer on the same computer has brought for newly copied: Windows does not show it
+  our mark. A third computer that connects then can get something older than its own clip. Files are only taken for newer than the clip
+  before them, if the viewer is the installed program. (read; the files tested)
+- Plasma never leaves the clipboard empty: it puts something from its history there. That counts as copied at an unknown time, so the
+  viewer keeps it. (used)
 - A password manager that only empties the clipboard, without a mark, does not take its secret back from the other computer.
 - Something that puts a clip back without saying so, such as the tools of a virtual machine, makes it look new.
 - After a password manager at the viewer has emptied the clipboard, that counts as the newest copy there: something older of the host does not
@@ -658,8 +667,8 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 
 **Works** (tested on Linux; terminal used there):
 
-- A terminal as the user of the desktop, or as root at a login screen without a user, with the `PATH` and the language of the
-  system and all rights of that user. It survives a lost connection and the end of the viewer.
+- A terminal as the user of the desktop, or as the account of the login screen while nobody has logged in, with the `PATH` and the language
+  of the system and all rights of that user. It survives a lost connection and the end of the viewer.
 - Tunnels to any address that the host reaches, encrypted, several mappings per computer. Remote Desktop through a tunnel.
 - A connection that the system cannot hand over, as on Windows when a program resets it early, or without free descriptors, does not end
   the tunnel and its other connections. A tunnel that can accept nothing for good ends after some seconds and says so. (tested on Linux)
@@ -710,7 +719,7 @@ with errors that are shown and can be repeated, all languages, right to left as 
 ## Linux
 
 **Works.** The package installs a service that starts at boot. It runs one server process, as the user of the desktop or as
-root at the login screen, and replaces it when it ends or when the desktop changes. (used with systemd)
+the account of the login screen, for example `gdm-greeter`, and replaces it when it ends or when the desktop changes. (used with systemd)
 
 - Ordinary desktops of Debian and Ubuntu with GDM, LightDM or SDDM and Xorg. A session for which the system names no display is
   found through its X server. (tested; used with LightDM)
@@ -777,7 +786,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   list of system calls, and only while their session is on display. A key brings the desktop back from an empty text console. (used with
   GNOME 48 on Debian 13, and most of it with GNOME 46 and 50 on Ubuntu 24.04 and 26.04, in virtual machines)
 - Wayland: several monitors, turned and scaled ones, one that is plugged in or pulled out during a session, also the last one, changing the
-  resolution, files and folders by copy and paste in both directions. (used in the same way)
+  resolution, files and folders by copy and paste in both directions. (used in the same way, with GNOME 50 at 125, 150 and 200 %)
 - Wayland with Plasma 6: the same, at SDDM's login screen on Wayland and on X11, also when accounts are switched and after a logout or restart
   from Plasma's own menu, with sound, and without a question to anybody at the computer. (used with Kubuntu 26.04, KWin 6.6, in a virtual machine)
 - KWin keeps a changed resolution for good. If the desktop or the computer ends during a session, the monitor gets its own one back at the next login,
@@ -785,7 +794,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   alone. (tested)
 - A viewer on Wayland: typing with an English, a German and a Hebrew layout, AltGr, dead keys, a held key, the shortcuts of the desktop, full
   screen, a turned monitor at 150 %, a call, and text, pictures and folders in both directions. What is typed at the viewer's own lock screen stays
-  there. (used with Plasma 6.6, and with GNOME 50 except for the scaled monitor)
+  there. (used with Plasma 6.6, and with GNOME 50 on two monitors at 100, 125 and 150 %, none of them turned)
 - The relative mouse of a viewer on Wayland: the desktop holds the pointer in place and tells how the mouse moves. Ctrl+Alt frees it, also when
   the host hangs, and it is free when the viewer dies. It works towards Linux computers too, from every viewer. (used with Plasma 6.6, towards
   and from X11, and with GNOME 50 towards X11)
@@ -809,8 +818,9 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   the viewer and the log say which card, driver and format it was.
 - Wayland, not tried yet: Plasma 6.3 of Debian 13, Plasma's own login manager, and other desktops than GNOME and Plasma. Changing the resolution
   is built for these two only.
-- A viewer on Wayland, not tried yet: GNOME 46 since the keyboard works there, several scaled monitors with GNOME, and the relative mouse towards
-  Windows.
+- A viewer on Wayland, not tried yet: GNOME 46 since the keyboard works there, and the relative mouse towards Windows.
+- A viewer on Wayland at 125, 150 or 175 %: "Scale original" shows the picture smaller than it is, at 62, 75 or 87 %. GTK 3 draws for 200 % there,
+  and the desktop shrinks that. "Scale adaptive" and "Scale custom" fill the window.
 - Plasma lets a real computer sleep after 15 minutes without a user, also on mains power, and GNOME does so in some distributions. Nobody can
   connect then. The owner has to switch it off once; the guide says how. (read)
 - "Show my cursor" draws the pointer on a Linux computer without the name beside it, if neither Courier New nor Arial is installed.

@@ -144,6 +144,21 @@ List<Object> _state(_Session s) => [s.canvasModel.scrollStyle,
   s.canvasModel.scale, s.canvasModel.scrollX, s.canvasModel.scrollY];
 
 void main() {
+  testWidgets('the original size follows the monitor that the window is on', (tester) async {
+    final s = _Session()..preferences.view = kRemoteViewStyleOriginal;
+    addTearDown(tester.view.reset);
+    Future<double> on(double ratio) async {
+      // The window keeps its size and only the scale of the monitor differs.
+      tester.view.devicePixelRatio = ratio;
+      tester.view.physicalSize = Size(1200, 800) * ratio;
+      expect(await s.canvasModel.updateViewStyle(owner: s.canvasModel.captureUpdateOwner()), isTrue);
+      return s.canvasModel.scale * ratio;
+    }
+
+    expect([await on(2), await on(1), await on(2)], [1, 1, 1]);
+    s.dispose();
+  });
+
   testWidgets('scroll menu owns and cancels its deferred preference read', (tester) async {
     final s = _Session()..preferences.style = kRemoteScrollStyleEdge;
     final first = Completer<int>();

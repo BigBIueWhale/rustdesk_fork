@@ -268,9 +268,7 @@ void main() {
           _ViewStyleMenu(session, save, () => failures++),
         ]),
       ))));
-      // CanvasModel reads dart:ui's native window, which the test binding's
-      // view override does not replace. Native resize acceptance runs in X11.
-      final originalWidth = 640 / ui.window.devicePixelRatio;
+      final originalWidth = 640 / tester.view.devicePixelRatio;
       final viewport = canvas.getSize();
       final adaptiveWidth = math.min(viewport.width, viewport.height * 640 / 480);
       expect(adaptiveWidth, greaterThan(originalWidth));

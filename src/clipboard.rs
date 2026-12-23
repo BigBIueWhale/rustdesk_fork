@@ -1921,6 +1921,9 @@ pub mod clipboard_listener {
             root: u32,
             window: u32,
             selection: u32,
+            is_wayland: bool,
+            /// What the desktop offers for a program, see `is_put_back`.
+            formats: Option<Vec<u32>>,
             handler: H,
         }
 
@@ -2193,7 +2196,8 @@ pub mod clipboard_listener {
                     .map_err(native_error)?.check().map_err(native_error)?;
                 connection.stream().check_live()?;
                 connection.stream().startup_deadline.set(None);
-                Ok(Self::X11(X11Master { connection, root, window, selection, handler }))
+                let is_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty());
+                Ok(Self::X11(X11Master { connection, root, window, selection, is_wayland, formats: None, handler }))
             }
 
             pub fn shutdown_channel(&self) -> Shutdown {
@@ -2253,6 +2257,15 @@ pub mod clipboard_listener {
             Changed(xfixes::SelectionNotifyEvent),
         }
 
+        /// GNOME does not tell programs on Wayland about copies. On X11, the desktop itself has whatever a program
+        /// copies on Wayland. When that program ends, the desktop keeps only the text or the picture of it, and says so
+        /// like a new copy, but with fewer formats.
+        fn is_put_back(before: Option<&[u32]>, formats: &[u32]) -> bool {
+            before.is_some_and(|before| {
+                !formats.is_empty() && formats.len() < before.len() && formats.iter().all(|format| before.contains(format))
+            })
+        }
+
         /// What the owner of the clipboard has said.
         enum Since {
             Ago(u32),
@@ -2294,9 +2307,7 @@ pub mod clipboard_listener {
                     return Ok(None);
                 }
                 // The user may copy something meanwhile, so this must not take long.
-                self.connection.stream().startup_deadline.set(Some(Instant::now() + Duration::from_millis(500)));
-                let since = self.ask_since();
-                self.connection.stream().startup_deadline.set(None);
+                let since = self.soon(|| self.ask_since());
                 let is_known = match since {
                     Ok(Since::Ago(millis)) => {
                         let at_least = u64::from(millis);
@@ -2316,7 +2327,35 @@ pub mod clipboard_listener {
                         age::begins_with_mark(&mark);
                     }
                 }
+                if self.is_wayland && self.keeps_clips(owner)? {
+                    match self.ask_formats()? {
+                        Ok(formats) => self.formats = Some(formats),
+                        Err(event) => return Ok(Some(event)),
+                    }
+                }
                 Ok(None)
+            }
+
+            /// Nobody waits long for the owner of a clip.
+            fn soon<T>(&self, ask: impl FnOnce() -> T) -> T {
+                self.connection.stream().startup_deadline.set(Some(Instant::now() + Duration::from_millis(500)));
+                let answer = ask();
+                self.connection.stream().startup_deadline.set(None);
+                answer
+            }
+
+            /// The formats that the desktop offers, none if it does not answer, or the change that has happened
+            /// meanwhile.
+            fn ask_formats(&self) -> io::Result<Result<Vec<u32>, xfixes::SelectionNotifyEvent>> {
+                let (targets, answer) = (self.atom("TARGETS")?, self.atom("RUSTDESK_SINCE")?);
+                match self.soon(|| self.ask_owner(targets, answer)) {
+                    Ok(Answer::Given(reply)) => {
+                        Ok(Ok(reply.and_then(|reply| Some(reply.value32()?.collect())).unwrap_or_default()))
+                    }
+                    Ok(Answer::Changed(event)) => Ok(Err(event)),
+                    Err(ConnectionError::IoError(error)) if error.kind() == io::ErrorKind::TimedOut => Ok(Ok(vec![])),
+                    Err(error) => Err(native_error(error)),
+                }
             }
 
             /// Asks the owner of the clipboard for `target`.
@@ -2405,17 +2444,30 @@ pub mod clipboard_listener {
                 }
             }
 
-            fn note(&self, event: &xfixes::SelectionNotifyEvent) -> io::Result<()> {
+            /// Returns a change that has happened meanwhile, and then only that one counts.
+            fn note(&mut self, event: &xfixes::SelectionNotifyEvent) -> io::Result<Option<xfixes::SelectionNotifyEvent>> {
+                let before = self.formats.take();
                 let change = if event.owner == 0 || event.subtype != xfixes::SelectionEvent::SET_SELECTION_OWNER {
                     Change::Gone
-                } else if self.keeps_clips(event.owner)? {
-                    Change::TakenOver
-                } else {
+                } else if !self.keeps_clips(event.owner)? {
                     let mark = self.mark_of(event.owner)?;
                     change_by_somebody(|_| mark)
+                } else if !self.is_wayland {
+                    Change::TakenOver
+                } else {
+                    let formats = match self.ask_formats()? {
+                        Ok(formats) => formats,
+                        Err(event) => {
+                            self.formats = before;
+                            return Ok(Some(event));
+                        }
+                    };
+                    let is_put_back = is_put_back(before.as_deref(), &formats);
+                    self.formats = Some(formats);
+                    if is_put_back { Change::TakenOver } else { Change::Copied }
                 };
                 age::changed(change);
-                Ok(())
+                Ok(None)
             }
 
             /// What another program of ours has noted on its window. This asks only the X server.
@@ -2451,7 +2503,8 @@ pub mod clipboard_listener {
                         Event::XfixesSelectionNotify(event)
                             if event.window == self.window && event.selection == self.selection =>
                         {
-                            self.note(&event)?;
+                            found = self.note(&event)?;
+                            if found.is_some() { continue; }
                             match self.handler.on_clipboard_change() {
                                 CallbackResult::Next => {},
                                 CallbackResult::Stop => return Ok(()),
@@ -2472,6 +2525,30 @@ pub mod clipboard_listener {
         mod tests {
             use super::*;
             use crate::wake_ups;
+
+            /// As GNOME 50 does it: 1 is `UTF8_STRING`, 2 `text/plain;charset=utf-8`, and the others are of programs.
+            #[test]
+            fn a_copy_on_gnome_is_told_from_what_stays_of_an_ended_program() {
+                let editor = [1, 2, 3, 4];
+                let files = [1, 2, 5, 6, 7];
+                let rest = [2, 1];
+                for (before, now, expected) in [
+                    (Some(&editor[..]), &editor[..], false),
+                    (Some(&editor[..]), &files[..], false),
+                    (Some(&files[..]), &editor[..], false),
+                    (Some(&editor[..]), &rest[..], true),
+                    (Some(&files[..]), &rest[..], true),
+                    // A new text of a program that offers no more than that.
+                    (Some(&rest[..]), &rest[..], false),
+                    // A program for X11 had something, or nothing was there.
+                    (None, &rest[..], false),
+                    // The desktop has not answered.
+                    (Some(&editor[..]), &[][..], false),
+                    (Some(&[][..]), &editor[..], false),
+                ] {
+                    assert_eq!(is_put_back(before, now), expected, "{before:?} {now:?}");
+                }
+            }
 
             /// It runs from the start of the program, so it must not look around while nothing happens.
             #[test]

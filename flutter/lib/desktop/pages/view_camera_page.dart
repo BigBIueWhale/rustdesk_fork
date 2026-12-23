@@ -555,6 +555,8 @@ class _ViewCameraPageState extends State<ViewCameraPage>
   Widget getBodyForDesktop(BuildContext context) {
     var paints = <Widget>[
       LayoutBuilder(builder: (context, constraints) {
+        // Again when the window comes to a monitor with another scale.
+        MediaQuery.devicePixelRatioOf(context);
         final c = Provider.of<CanvasModel>(context, listen: false);
         final owner = c.captureUpdateOwner();
         Future.delayed(Duration.zero, () => c.updateViewStyle(owner: owner));

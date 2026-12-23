@@ -1,18 +1,12 @@
-//! Files of RustDesk that another program holds, for example one that makes a backup or checksums. Windows Installer can
-//! neither delete nor rename them then. It plans that for the next start of Windows, and leaves old and new files mixed
-//! until then. So setup asks first whether all files are free. For a program that comes later, it looks at the plan.
+//! What Windows plans for its next start. If another program holds a file, Windows Installer can neither delete nor rename
+//! it, puts that into this plan, and leaves old and new files mixed until then. It may also plan the deletion of a file that
+//! is there again. This file needs nothing else of setup, so that the program can use it, too.
 
-#[cfg(windows)]
-use std::{os::windows::fs::OpenOptionsExt, time::Duration};
 use std::path::Path;
 #[cfg(windows)]
 use windows::{
     core::{w, PCWSTR},
-    Win32::{
-        Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SHARING_VIOLATION},
-        Storage::FileSystem::{DELETE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE},
-        System::Registry::*,
-    },
+    Win32::{Foundation::ERROR_FILE_NOT_FOUND, System::Registry::*},
 };
 
 /// A file and its new name. Without one, Windows deletes the file.
@@ -22,32 +16,6 @@ type Step = [Vec<u16>; 2];
 const KEY: PCWSTR = w!("SYSTEM\\CurrentControlSet\\Control\\Session Manager");
 #[cfg(windows)]
 const VALUE: PCWSTR = w!("PendingFileRenameOperations");
-
-/// RustDesk itself holds its files in a way that lets Windows Installer rename them, so it can go on running meanwhile.
-#[cfg(windows)]
-pub(crate) fn wait_until_files_are_free(folder: &Path, patience: Duration) -> Result<(), String> {
-    let begin = std::time::Instant::now();
-    while let Some(file) = first_held_file(folder) {
-        if begin.elapsed() > patience {
-            return Err(format!("another program uses {}", file.display()));
-        }
-        std::thread::sleep(Duration::from_secs(2));
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn first_held_file(folder: &Path) -> Option<std::path::PathBuf> {
-    std::fs::read_dir(folder).ok()?.flatten().find_map(|entry| {
-        let path = entry.path();
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            return first_held_file(&path);
-        }
-        let all = (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0;
-        let opened = std::fs::OpenOptions::new().access_mode(DELETE.0).share_mode(all).open(&path);
-        opened.is_err_and(|err| err.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32)).then_some(path)
-    })
-}
 
 /// Nothing of what was planned for the folder happens any more.
 #[cfg(windows)]
@@ -108,9 +76,9 @@ fn settled(steps: &[Step], folder: &Path, exists: impl Fn(&str) -> bool) -> Vec<
         let Some(file) = inside(&step[0], folder).filter(|file| step[1].is_empty() && exists(file)) else {
             return true;
         };
-        // The new version waits behind it.
-        let next = steps.get(at + 1).and_then(|next| inside(&next[1], folder));
-        next.is_some_and(|next| next.to_lowercase() == file.to_lowercase())
+        // The new version may wait anywhere behind it.
+        let mut new_names = steps[at + 1..].iter().filter_map(|later| inside(&later[1], folder));
+        new_names.any(|name| name.to_lowercase() == file.to_lowercase())
     };
     steps.iter().enumerate().filter(stays).map(|(_, step)| step.clone()).collect()
 }
@@ -205,6 +173,10 @@ mod tests {
         let expected = [&steps(&other[..1])[..], &steps(&ours[..4]), &steps(&other[1..])].concat();
         assert_eq!(settled(&plan, folder, |_| true), expected);
         assert_eq!(settled(&plan, folder, |_| false), plan);
+        // Something else may stand between the deletion and the new version.
+        let apart = [&steps(&ours[..1])[..], &steps(&ours[2..3]), &steps(&other), &steps(&ours[1..2]), &steps(&ours[5..])].concat();
+        let expected = [&steps(&ours[..1])[..], &steps(&other), &steps(&ours[1..2])].concat();
+        assert_eq!(settled(&apart, folder, |_| true), expected);
         assert_eq!(waiting_in(&plan, folder).as_deref(), Some(r"C:\Program Files\RustDesk\librustdesk.dll"));
         assert_eq!(waiting_in(&steps(&other), folder), None);
         assert_eq!(plan.iter().filter(|step| concerns(step, folder)).count(), ours.len());

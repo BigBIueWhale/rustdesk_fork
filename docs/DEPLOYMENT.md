@@ -130,7 +130,8 @@ worked, nothing leads back any more, so nobody can bring an older version with i
 - *What you see.* For these five minutes nobody can connect. Then the start page of the program, `rustdesk --fork-version` and a message in the viewer name
   the version that failed, and `sudo journalctl -u rustdesk` says why. `hardened.1` to `.6` cannot show a message; there each terminal of the viewer
   still begins with the line that the computer has an older version.
-- *What to do.* Install a better version soon, because whatever the new one was to repair is open again. You can also try the same package once more.
+- *What to do.* Install a better version soon, because whatever the new one was to repair is open again. To try the same package once more, write
+  `sudo apt install --reinstall` and the full path of the file; without that word `apt` thinks that it is installed.
   Do not run `apt autoremove` before that: `apt` counts the libraries of the old version as no longer needed.
 
 **If the service crashes later,** three times in a row, it goes on without the desktop: the terminal and the files work, the picture does not. It serves the

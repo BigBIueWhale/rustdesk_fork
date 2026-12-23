@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -43,6 +44,12 @@ class PortForwardPage extends StatefulWidget {
 
   FFI get ffi => (_lastState.value! as _PortForwardPageState)._ffi;
 
+  /// As in `FileManagerPage`.
+  Future<void> prepareForRemoval() async {
+    final state = _lastState.value;
+    if (state is _PortForwardPageState) await state._closeSession();
+  }
+
   @override
   State<PortForwardPage> createState() {
     final state = _PortForwardPageState();
@@ -58,6 +65,7 @@ class _PortForwardPageState extends State<PortForwardPage>
   final TextEditingController remotePortController = TextEditingController();
   RxList<_PortForward> pfs = RxList.empty(growable: true);
   late FFI _ffi;
+  Future<void>? _closing;
 
   @override
   void initState() {
@@ -72,9 +80,18 @@ class _PortForwardPageState extends State<PortForwardPage>
     debugPrint("Port forward page init success with id ${widget.id}");
   }
 
+  Future<void> _closeSession() => _closing ??= () async {
+        try {
+          await _ffi.close();
+        } catch (error, stackTrace) {
+          debugPrint('Failed to close the tunnels to ${widget.id}: $error');
+          debugPrintStack(stackTrace: stackTrace);
+        }
+      }();
+
   @override
   void dispose() {
-    _ffi.close();
+    unawaited(_closeSession());
     _ffi.dialogManager.dismissAll();
     Get.delete<FFI>(tag: 'pf_${widget.id}');
     super.dispose();

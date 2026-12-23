@@ -480,7 +480,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "Kendu horma-papera sarrerako saioetan"),
         ("Test", "Probatu"),
         ("display_is_plugged_out_msg", "Pantaila deskonektatuta dago, aldatu nagusira."),
-        ("No displays", "Ez dago pantailarik"),
         ("Open in new window", "Ireki leiho berrian"),
         ("Show displays as individual windows", "Erakutsi pantailak banakako leiho gisa"),
         ("Use all my displays for the remote session", "Erabili nire pantaila guztiak urruneko saiorako"),

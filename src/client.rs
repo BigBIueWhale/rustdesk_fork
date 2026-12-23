@@ -5486,6 +5486,9 @@ lazy_static::lazy_static! {
     ].iter().cloned().collect();
 }
 
+/// Why a session with a computer without any display shows nothing.
+pub const NO_SCREEN: &str = "The other computer has no screen, so there is no picture. Files and the terminal work. A monitor or a dummy plug at its graphics card gives it a screen.";
+
 /// Reasons of a host to end a session that do not pass by themselves. The host uses these constants.
 pub const CLOSED_BY_HOST: &str = "Closed manually by the peer";
 pub const CLOSED_FOR_INACTIVITY: &str = "Connection failed due to inactivity";

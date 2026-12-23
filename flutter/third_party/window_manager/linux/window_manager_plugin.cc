@@ -93,10 +93,10 @@ static FlMethodResponse* set_prevent_close(WindowManagerPlugin* self,
 }
 
 // The program knows a way that works on Wayland too, if it has one (wayland_raise.cc).
-static void raise_window(GtkWindow* window) {
-  auto raise = reinterpret_cast<void (*)(GtkWindow*)>(g_object_get_data(G_OBJECT(window), "rustdesk-raise"));
+static void raise_window(GtkWindow* window, gboolean may_take_keyboard = TRUE) {
+  auto raise = reinterpret_cast<void (*)(GtkWindow*, gboolean)>(g_object_get_data(G_OBJECT(window), "rustdesk-raise"));
   if (raise != nullptr) {
-    raise(window);
+    raise(window, may_take_keyboard);
   } else {
     gtk_window_present(window);
   }
@@ -180,13 +180,8 @@ static FlMethodResponse* show_unasked(WindowManagerPlugin* self, FlValue* args) 
   const bool may_take_keyboard = fl_value_get_bool(fl_value_lookup_string(args, "mayTakeKeyboard"));
 #ifdef GDK_WINDOWING_WAYLAND
   if (GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(GTK_WIDGET(window)))) {
-    if (may_take_keyboard) {
-      gtk_window_deiconify(window);
-      raise_window(window);
-    } else {
-      // The desktop refuses the focus to a program that nobody has just used, and marks the window instead.
-      gtk_window_present(window);
-    }
+    if (may_take_keyboard) gtk_window_deiconify(window);
+    raise_window(window, may_take_keyboard);
     return FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
   }
 #endif

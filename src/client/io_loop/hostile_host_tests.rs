@@ -574,6 +574,32 @@ async fn only_the_displays_that_the_viewer_wants_get_a_decoder() {
     }
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_computer_without_a_screen_is_told_from_a_fault() {
+    let mut nothing = login(0);
+    let info = nothing.mut_login_response().mut_peer_info();
+    info.displays.clear();
+    info.features.mut_or_insert_default().terminal = true;
+    let bytes = nothing.write_to_bytes().unwrap();
+    for (conn_type, reason) in [
+        (ConnType::DEFAULT_CONN, Some(client::NO_SCREEN)),
+        (ConnType::VIEW_CAMERA, Some("No cameras")),
+        (ConnType::TERMINAL, None),
+        (ConnType::FILE_TRANSFER, None),
+    ] {
+        let (mut viewer, _host) = keyed_pair().await;
+        let mut remote = remote(conn_type);
+        let goes_on = remote.handle_msg_from_peer(&bytes, std::time::Instant::now(), &mut viewer, None).await;
+        assert_eq!(goes_on, reason.is_none(), "{conn_type:?}");
+        // With this title the box offers to connect again.
+        let told: Vec<_> = reason.iter().map(|reason| format!("error: Connection Error: {reason}")).collect();
+        let mut errors = remote.handler.ui_handler.take_errors();
+        // This interface is made for pictures and complains about the other sessions.
+        errors.retain(|error| error.starts_with("error: "));
+        assert_eq!(errors, told);
+    }
+}
+
 /// A host up to hardened.6 names the display that was the main one when its server process began, and begins to capture
 /// it. When it is gone, the viewer has to ask for another one, or every attempt to control that computer ends the same.
 #[tokio::test(flavor = "current_thread")]

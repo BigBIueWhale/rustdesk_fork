@@ -253,7 +253,8 @@ void WindowManager::Blur() {
 }
 
 bool WindowManager::IsFocused() {
-  return GetMainWindow() == GetActiveWindow();
+  // GetActiveWindow() knows only the windows of this thread, also while the user works in another program.
+  return GetMainWindow() == GetForegroundWindow();
 }
 
 void WindowManager::Show() {
@@ -740,6 +741,11 @@ void WindowManager::SetBounds(const flutter::EncodableMap& args) {
   }
   if (null_or_width == nullptr || null_or_height == nullptr) {
     uFlags = SWP_NOSIZE;
+  }
+
+  // A window that the user does not work in stays like that when it changes its size.
+  if (GetForegroundWindow() != hwnd) {
+    uFlags |= SWP_NOACTIVATE;
   }
 
   SetWindowPos(hwnd, HWND_TOP, x, y, width, height, uFlags);

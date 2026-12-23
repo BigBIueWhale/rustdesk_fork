@@ -4,11 +4,22 @@ import 'package:flutter_hbb/common.dart' show desktopType, DesktopType;
 import 'package:flutter_hbb/common/widgets/chat_page.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/desktop/widgets/unasked_window.dart';
+import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/model.dart';
+import 'package:flutter_hbb/models/native_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:uuid/uuid.dart';
+
+class _Binding implements RustdeskImpl {
+  @override
+  String translate({required String name, required String locale, dynamic hint}) => name;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('Unexpected access: ${invocation.memberName}');
+}
 
 class _Server implements ServerModel {
   @override
@@ -60,6 +71,7 @@ void main() {
   late List<MethodCall> calls;
   late bool isFocused;
   const channel = MethodChannel('window_manager');
+  setUp(() => PlatformFFI.instance.ffiBind = _Binding());
 
   Future<UnaskedWindow> open(WidgetTester tester, TextEditingController text,
       FocusNode field, void Function() onPressed) async {
@@ -76,6 +88,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(
         home: window.around(Scaffold(
             body: Column(children: [
+      window.line(onTap: field.requestFocus),
       TextField(controller: text, focusNode: field),
       TextButton(onPressed: onPressed, child: const Text('Accept')),
     ])))));
@@ -131,6 +144,57 @@ void main() {
     expect(pressed, 1);
   }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
+  // Linux tells about the focus and about "active again" in two messages, in no certain order.
+  for (final (isActiveFirst, hasMessage) in [(true, false), (false, false), (true, true), (false, true)]) {
+    testWidgets(
+        'the focus of a call is not the return of the owner, however late it comes, '
+        '${isActiveFirst ? 'after' : 'before'} "active again", ${hasMessage ? 'with' : 'without'} a message in between',
+        (tester) async {
+      final text = TextEditingController(), field = FocusNode();
+      var pressed = 0;
+      final window = await open(tester, text, field, () => pressed++);
+      field.requestFocus();
+      await tester.pump();
+      window.onWindowFocus();
+      window.onWindowBlur();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+
+      await window.show(mayTakeKeyboard: true);
+      // The desktop takes its time.
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 2200)));
+      if (hasMessage) await window.show(mayTakeKeyboard: false);
+      void becomeActive() => tester.binding
+          .handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      if (isActiveFirst) becomeActive();
+      window.onWindowFocus();
+      await tester.pump();
+      await typeOn(tester);
+      if (!isActiveFirst) becomeActive();
+      await tester.pump();
+      await typeOn(tester);
+      // The desktop moves the focus away and back, as when a small window of its own goes.
+      window.onWindowBlur();
+      window.onWindowFocus();
+      await tester.pump();
+      await typeOn(tester);
+      expect(field.hasFocus, isFalse);
+      expect(tester.testTextInput.hasAnyClients, isFalse);
+      expect(pressed, 0);
+      expect(find.text('Click here to answer'), findsOneWidget);
+
+      // He has read the line.
+      final click = await tester.startGesture(
+          tester.getCenter(find.text('Click here to answer')));
+      await tester.pump(const Duration(milliseconds: 60));
+      await click.up();
+      await tester.pump();
+      expect(find.text('Click here to answer'), findsNothing);
+      expect(field.hasFocus, isTrue);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+  }
+
   testWidgets('it takes keys again when the owner comes back to it himself',
       (tester) async {
     final field = FocusNode();
@@ -138,13 +202,24 @@ void main() {
         await open(tester, TextEditingController(), field, () {});
     await window.show(mayTakeKeyboard: true);
     window.onWindowFocus();
-    expect(window.takesKeys, isFalse);
     window.onWindowBlur();
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 400)));
+    expect(window.isLocked.value, isTrue);
     window.onWindowFocus();
-    expect(window.takesKeys, isTrue);
+    expect(window.isLocked.value, isFalse);
     field.requestFocus();
     await tester.pump();
     expect(field.hasFocus, isTrue);
+
+    // After a message, the first focus is his: only the icon was marked.
+    window.onWindowBlur();
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 400)));
+    await window.show(mayTakeKeyboard: false);
+    expect(window.isLocked.value, isTrue);
+    window.onWindowFocus();
+    expect(window.isLocked.value, isFalse);
   });
 
   testWidgets('nothing changes for an owner who is in the window already',
@@ -185,9 +260,11 @@ void main() {
     await tester.enterText(find.byType(TextField), 'draft');
     await tester.pump();
     expect(chat.inputNode.hasFocus, isTrue);
+    unaskedWindow.onWindowBlur();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     await tester.pump();
 
+    await unaskedWindow.show(mayTakeKeyboard: true);
     for (var i = 0; i < 8; i++) {
       await chat.receive(7, 'message $i');
       // The desktop gives the window the keyboard, and he types on.

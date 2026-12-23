@@ -60,6 +60,8 @@ class MessageBody {
   static const maxTextCodeUnits = 256 * 1024;
 
   ChatUser chatUser;
+  // What is written to him and not sent yet, while another conversation is selected.
+  String draft = '';
   final List<ChatMessage> _chatMessages = [];
   late final List<ChatMessage> chatMessages = UnmodifiableListView(_chatMessages);
   int _textCodeUnits = 0;
@@ -379,6 +381,15 @@ class ChatModel with ChangeNotifier {
     }
   }
 
+  /// The field is the same for all conversations, but a draft must not go to somebody else.
+  void _select(MessageKey key) {
+    if (key != _currentKey) {
+      _messages[_currentKey]?.draft = textController.text;
+      textController.text = _messages[key]?.draft ?? '';
+    }
+    _currentKey = key;
+  }
+
   changeCurrentKey(MessageKey key) {
     updateConnIdOfKey(key);
     String? peerName;
@@ -396,7 +407,7 @@ class ChatModel with ChangeNotifier {
     if (peerName != null && peerName.isNotEmpty) {
       body.chatUser.firstName = peerName;
     }
-    _currentKey = key;
+    _select(key);
     notifyListeners();
     mobileClearClientUnread(key.connId);
   }
@@ -502,7 +513,7 @@ class ChatModel with ChangeNotifier {
         ChatMessage(text: text, user: chatUser, createdAt: DateTime.now()));
     if (id == clientModeID || _currentKey.peerId.isEmpty) {
       // client or invalid
-      _currentKey = messagekey;
+      _select(messagekey);
       mobileClearClientUnread(messagekey.connId);
     }
     latestReceivedKey = messagekey;

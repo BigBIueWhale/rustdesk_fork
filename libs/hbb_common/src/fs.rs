@@ -207,7 +207,14 @@ impl Directory {
     /// The names in this directory in a fixed order, and which are directories.
     fn names(&self) -> std::io::Result<Vec<(std::ffi::OsString, bool)>> {
         let mut names = Vec::new();
-        for entry in self.reach(std::ffi::OsStr::new("")).read_dir()? {
+        let entries = match self.reach(std::ffi::OsStr::new("")).read_dir() {
+            // An empty stick with FAT has not even "." in it. Windows then finds no file, and Rust before 1.77 calls that an error
+            // (rust-lang/rust#120040). Of a folder that does not exist, Windows says that there is no such path.
+            #[cfg(windows)]
+            Err(error) if error.raw_os_error() == Some(winapi::shared::winerror::ERROR_FILE_NOT_FOUND as i32) => return Ok(names),
+            entries => entries?,
+        };
+        for entry in entries {
             let entry = entry?;
             names.push((entry.file_name(), entry.file_type().map_or(false, |kind| kind.is_dir())));
         }
@@ -1591,7 +1598,7 @@ mod nt_nofollow {
         FILE_DIRECTORY_FILE, FILE_DIRECTORY_INFORMATION, FILE_DISPOSITION_INFORMATION,
         FILE_CREATE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_IF,
         FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT,
-        IO_STATUS_BLOCK,
+        FILE_INFORMATION_CLASS, IO_STATUS_BLOCK,
     };
     use winapi::shared::ntdef::{
         HANDLE, NTSTATUS, NT_SUCCESS, OBJECT_ATTRIBUTES, OBJ_CASE_INSENSITIVE, UNICODE_STRING,
@@ -1655,15 +1662,68 @@ mod nt_nofollow {
         }
     }
 
+    /// Asks the drive about an open file.
+    unsafe fn nt_query<T>(handle: HANDLE, class: FILE_INFORMATION_CLASS, found: &mut T) -> NTSTATUS {
+        #[cfg(test)]
+        if let Some(refused) = Windows10Stick::refuses(handle, class) { return refused; }
+        let mut iosb: IO_STATUS_BLOCK = zeroed();
+        NtQueryInformationFile(handle, &mut iosb, (found as *mut T).cast(), size_of::<T>() as u32, class)
+    }
+
+    /// Changes something about an open file.
+    unsafe fn nt_set<T>(handle: HANDLE, class: FILE_INFORMATION_CLASS, information: *mut T, length: u32) -> NTSTATUS {
+        #[cfg(test)]
+        if let Some(refused) = Windows10Stick::refuses(handle, class) { return refused; }
+        let mut iosb: IO_STATUS_BLOCK = zeroed();
+        NtSetInformationFile(handle, &mut iosb, information.cast(), length, class)
+    }
+
+    /// While it exists, everything in its folder answers like a stick with FAT32 or exFAT in Windows 10 (build 19044.1288).
+    /// The answers are those of the real one, which was asked for each of these.
+    #[cfg(test)]
+    pub(super) struct Windows10Stick(Vec<u16>);
+
+    #[cfg(test)]
+    static STICKS: std::sync::Mutex<Vec<Vec<u16>>> = std::sync::Mutex::new(Vec::new());
+
+    #[cfg(test)]
+    impl Windows10Stick {
+        pub(super) fn new(folder: &Path) -> Self {
+            let folder: Vec<u16> = std::fs::canonicalize(folder).unwrap().as_os_str().encode_wide().collect();
+            STICKS.lock().unwrap().push(folder.clone());
+            Self(folder)
+        }
+
+        fn refuses(handle: HANDLE, class: FILE_INFORMATION_CLASS) -> Option<NTSTATUS> {
+            let sticks = STICKS.lock().unwrap().clone();
+            if sticks.is_empty() { return None; }
+            let mut path = vec![0u16; 4096];
+            let length = unsafe {
+                winapi::um::fileapi::GetFinalPathNameByHandleW(handle, path.as_mut_ptr(), path.len() as u32, 0)
+            } as usize;
+            assert!(length > 0 && length < path.len(), "an open file without a path");
+            if !sticks.iter().any(|stick| path[..length].starts_with(stick)) { return None; }
+            #[allow(non_upper_case_globals)]
+            match class {
+                FileBasicInformation | FileRenameInformation | FileDispositionInformation => None,
+                FileAttributeTagInformation | FileDispositionInformationEx => Some(STATUS_INVALID_PARAMETER),
+                _ => panic!("nobody has asked Windows 10 for {class}"),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    impl Drop for Windows10Stick {
+        fn drop(&mut self) { STICKS.lock().unwrap().retain(|stick| *stick != self.0); }
+    }
+
     pub(super) unsafe fn nt_attributes(handle: HANDLE) -> io::Result<u32> {
         nt_attribute_tag(handle).map(|tag| tag.FileAttributes)
     }
 
     unsafe fn nt_basic(handle: HANDLE) -> io::Result<FILE_BASIC_INFORMATION> {
         let mut found: FILE_BASIC_INFORMATION = zeroed();
-        let mut iosb: IO_STATUS_BLOCK = zeroed();
-        let status = NtQueryInformationFile(handle, &mut iosb, (&mut found as *mut FILE_BASIC_INFORMATION).cast(),
-            size_of::<FILE_BASIC_INFORMATION>() as u32, FileBasicInformation);
+        let status = nt_query(handle, FileBasicInformation, &mut found);
         if NT_SUCCESS(status) { Ok(found) } else { Err(nt_err(status)) }
     }
 
@@ -1682,14 +1742,7 @@ mod nt_nofollow {
         let mut tag: FILE_ATTRIBUTE_TAG_INFORMATION = zeroed();
         tag.FileAttributes = nt_basic(handle)?.FileAttributes;
         if tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 { return Ok(tag); }
-        let mut iosb: IO_STATUS_BLOCK = zeroed();
-        let status = NtQueryInformationFile(
-            handle,
-            &mut iosb,
-            (&mut tag as *mut FILE_ATTRIBUTE_TAG_INFORMATION).cast(),
-            size_of::<FILE_ATTRIBUTE_TAG_INFORMATION>() as u32,
-            FileAttributeTagInformation,
-        );
+        let status = nt_query(handle, FileAttributeTagInformation, &mut tag);
         if NT_SUCCESS(status) {
             Ok(tag)
         } else {
@@ -2099,14 +2152,7 @@ mod nt_nofollow {
     unsafe fn nt_set_dispose_delete(handle: HANDLE) -> io::Result<()> {
         // ntapi 0.4 spells the field `DeleteFileA` (a naming artifact); it is the BOOLEAN DeleteFile.
         let mut info = FILE_DISPOSITION_INFORMATION { DeleteFileA: 1 };
-        let mut iosb: IO_STATUS_BLOCK = zeroed();
-        let st = NtSetInformationFile(
-            handle,
-            &mut iosb,
-            (&mut info as *mut FILE_DISPOSITION_INFORMATION).cast(),
-            size_of::<FILE_DISPOSITION_INFORMATION>() as u32,
-            FileDispositionInformation,
-        );
+        let st = nt_set(handle, FileDispositionInformation, &mut info, size_of::<FILE_DISPOSITION_INFORMATION>() as u32);
         if NT_SUCCESS(st) {
             Ok(())
         } else {
@@ -2121,14 +2167,8 @@ mod nt_nofollow {
         let mut info = FileDispositionInformationExBuffer {
             flags: FILE_DISPOSITION_DELETE | FILE_DISPOSITION_POSIX_SEMANTICS,
         };
-        let mut iosb: IO_STATUS_BLOCK = zeroed();
-        let st = NtSetInformationFile(
-            handle,
-            &mut iosb,
-            (&mut info as *mut FileDispositionInformationExBuffer).cast(),
-            size_of::<FileDispositionInformationExBuffer>() as u32,
-            FileDispositionInformationEx,
-        );
+        let st = nt_set(handle, FileDispositionInformationEx, &mut info,
+            size_of::<FileDispositionInformationExBuffer>() as u32);
         if NT_SUCCESS(st) {
             Ok(())
         } else if [STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED, STATUS_INVALID_INFO_CLASS,
@@ -2175,7 +2215,8 @@ mod nt_nofollow {
                 )
             };
             restart_scan = false;
-            if status == STATUS_NO_MORE_FILES {
+            // The second is the answer for a stick with FAT on which there is nothing, not even ".".
+            if status == STATUS_NO_MORE_FILES || status == STATUS_NO_SUCH_FILE {
                 break;
             }
             if !NT_SUCCESS(status) {
@@ -2465,8 +2506,7 @@ mod nt_nofollow {
             .filter(|length| *length <= u32::MAX as usize)
             .ok_or_else(|| invalid("rename information length overflow"))?
             as u32;
-        let mut iosb: IO_STATUS_BLOCK = zeroed();
-        let st = NtSetInformationFile(target, &mut iosb, p.cast(), length, FileRenameInformation);
+        let st = nt_set(target, FileRenameInformation, p, length);
         if NT_SUCCESS(st) {
             Ok(())
         } else {
@@ -7239,6 +7279,49 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[tokio::test]
+    async fn a_stick_in_windows_10_takes_files_and_lets_them_go() {
+        let tmp = TestTempDir::new("rustdesk_windows_10_stick");
+        let (from, stick) = (tmp.join("from"), tmp.join("stick"));
+        std::fs::create_dir_all(from.join("sub")).unwrap();
+        std::fs::create_dir_all(&stick).unwrap();
+        let _windows_10 = nt_nofollow::Windows10Stick::new(&stick);
+        let names = ["small.txt", "sub/empty", "sub/large"];
+        let to = stick.join("to");
+        // The second time, there is a file with each name.
+        for content in [b'1', b'2'] {
+            for (name, size) in names.into_iter().zip([10, 0, 300_000]) { std::fs::write(from.join(name), vec![content; size]).unwrap(); }
+            let mut sender = TransferJob::new_read(9, JobType::Generic, String::new(), from.clone(), 0, false, false, true).unwrap();
+            let mut receiver = TransferJob::new_write(9, JobType::Generic, String::new(), to.clone(), 0, false, false, true)
+                .with_files(sender.files().clone()).unwrap();
+            transfer(&mut sender, &mut receiver).await.unwrap();
+            for name in names { assert_eq!(std::fs::read(to.join(name)).unwrap(), std::fs::read(from.join(name)).unwrap(), "{name}"); }
+            // No part is left.
+            assert_eq!((std::fs::read_dir(&to).unwrap().count(), std::fs::read_dir(to.join("sub")).unwrap().count()), (2, 2));
+        }
+        create_dir(&get_string(&to.join("new/deeper"))).unwrap();
+        rename_file(&get_string(&to.join("small.txt")), "other.txt").unwrap();
+        for name in ["other.txt", "sub/empty", "sub/large"] { remove_file(&get_string(&to.join(name))).unwrap(); }
+        remove_empty_directory_tree(&to).unwrap();
+        assert_eq!(std::fs::read_dir(&stick).unwrap().count(), 0);
+    }
+
+    /// FAT has no links. If a drive has one and does not tell its kind, nothing goes through it.
+    #[cfg(windows)]
+    #[test]
+    fn a_link_of_a_kind_that_the_drive_does_not_tell_is_refused() {
+        let tmp = TestTempDir::new("rustdesk_untold_link");
+        let (target, link) = (tmp.join("target"), tmp.join("link"));
+        std::fs::create_dir_all(&target).unwrap();
+        assert!(make_junction(&link, &target));
+        create_dir(&get_string(&link.join("before"))).unwrap();
+        let _windows_10 = nt_nofollow::Windows10Stick::new(&tmp.path);
+        create_dir(&get_string(&link.join("after"))).unwrap_err();
+        remove_empty_directory_tree(&link).unwrap_err();
+        assert!(target.join("before").is_dir() && !target.join("after").exists());
+    }
+
+    #[cfg(windows)]
     #[test]
     fn r_s11hm_remove_empty_directory_tree_refuses_a_junction_root() {
         let tmp = TestTempDir::new("rustdesk_refuse_empty_tree_junction");
@@ -7571,7 +7654,6 @@ mod tests {
     }
 
     /// Passes everything that the sender sends to the receiver, as the two computers do.
-    #[cfg(unix)]
     async fn transfer(sender: &mut TransferJob, receiver: &mut TransferJob) -> ResultType<()> {
         while let Some(reason) = sender.take_not_sent() { receiver.skip_received_file(-1, &reason).await?; }
         loop {

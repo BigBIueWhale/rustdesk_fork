@@ -653,6 +653,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("There is not enough memory to show display {}. Show fewer displays, or choose a lower resolution.", "No hay memoria suficiente para mostrar la pantalla {}. Muestre menos pantallas o elija una resolución más baja."),
         ("There is no new picture at the moment. What you see here may be old.", "En este momento no llega ninguna imagen nueva. Lo que se ve aquí puede ser antiguo."),
         ("The remote computer cannot capture this display at the moment. It goes on trying.", "El equipo remoto no puede capturar esta pantalla en este momento. Sigue intentándolo."),
+        ("The screen of the phone is off. A click on the picture turns it on.", "La pantalla del teléfono está apagada. Un clic en la imagen la enciende."),
+        ("The phone does not show its screen. Somebody has to allow the screen capture there, or turn on Input Control.", "El teléfono no muestra su pantalla. Alguien tiene que permitir allí la captura de pantalla o activar el control de entrada."),
         ("Mouse and keyboard still reach the other computer.", "El ratón y el teclado siguen llegando al otro equipo."),
         ("Too many copied files were asked for at once, so the connection was closed.", "Se solicitaron demasiados archivos copiados a la vez, por lo que se cerró la conexión."),
         ("The remote computer is restarting. This window connects again as soon as it is back.", "El equipo remoto se está reiniciando. Esta ventana se conectará de nuevo en cuanto esté disponible."),

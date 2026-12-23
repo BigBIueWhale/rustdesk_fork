@@ -2609,6 +2609,23 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
   return false;
 }
 
+/// The main window comes forward, because it has a question. It is hidden while the program shows only the window of one computer.
+/// Another program chooses the moment, so the window does not take the keyboard from whoever types elsewhere.
+Future<void> mainWindowAsks() async {
+  try {
+    if (isLinux && !await windowManager.isVisible()) {
+      // There its icon would only get a mark, and a hidden window has none.
+      await windowOnTop(null);
+      return;
+    }
+    await windowManager.showUnasked(mayTakeKeyboard: false);
+    // The program does not end under the question when the last session is closed.
+    await rustDeskWinManager.registerActiveWindow(kWindowMainId);
+  } catch (error) {
+    debugPrint('The main window cannot ask: $error');
+  }
+}
+
 // R-X6: a rustdesk:// deep link MUST NOT initiate a connection without explicit user confirmation.
 // Routes a deep-link-initiated connect through an OK/Cancel dialog; onConfirm runs only on OK (Cancel
 // just dismisses). The embedded credential / trust-anchor strip is enforced separately (urlLinkToCmdArgs
@@ -2618,6 +2635,7 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
 // An open dialog may be about to grant something, and msgBox would replace it under the finger of the
 // person. Another app or a web page chooses the moment of a link, so the link waits for a new tap.
 void confirmDeepLinkConnect(String id, VoidCallback onConfirm) {
+  if (isDesktop) unawaited(mainWindowAsks());
   if (gFFI.dialogManager.hasOpenDialog) {
     showToast(translate(
         'A link was ignored because a dialog is open. Close the dialog, then open the link again.'));

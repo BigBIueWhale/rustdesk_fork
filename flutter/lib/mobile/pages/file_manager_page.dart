@@ -417,16 +417,23 @@ class _FileManagerPageState extends State<FileManagerPage> {
                   onPressed: () async {
                     final expectedSessionId = sessionId;
                     if (!gFFI.isCurrentSession(expectedSessionId)) return;
+                    final mode = selectMode.value;
                     selectMode.value = SelectMode.none;
                     final otherSide = showLocal
                         ? model.remoteController
                         : model.localController;
                     final thisSideData =
                         DirectoryData(currentDir, currentOptions);
-                    await otherSide.sendFiles(selectedItems, thisSideData,
+                    final isSent = await otherSide.sendFiles(
+                        selectedItems, thisSideData,
                         expectedSessionId: expectedSessionId);
                     if (!mounted ||
                         !gFFI.isCurrentSession(expectedSessionId)) return;
+                    if (!isSent) {
+                      // Nothing is lost: the same selection can be pasted into another folder.
+                      selectMode.value = mode;
+                      return;
+                    }
                     selectedItems.items.clear();
                     selectMode.value = SelectMode.none;
                   },

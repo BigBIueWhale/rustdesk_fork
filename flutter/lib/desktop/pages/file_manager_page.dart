@@ -402,16 +402,18 @@ class _FileManagerPageState extends State<FileManagerPage>
       // ignore local
       return;
     }
-    final items = SelectedItems(isLocal: false);
+    // What is dropped onto the list of the other computer are files of this one.
+    final items = SelectedItems(isLocal: true);
     for (var file in details.files) {
-      final f = File(file.path);
+      final isFolder = FileSystemEntity.isDirectorySync(file.path);
       items.add(Entry()
+        ..entryType = isFolder ? 0 : 4
         ..path = file.path
         ..name = file.name
-        ..size = FileSystemEntity.isDirectorySync(f.path) ? 0 : f.lengthSync());
+        ..size = isFolder ? 0 : File(file.path).lengthSync());
     }
-    final otherSideData = model.localController.directoryData();
-    await model.remoteController.sendFiles(items, otherSideData,
+    await model.localController.sendFiles(
+        items, model.remoteController.directoryData(),
         expectedSessionId: expectedSessionId);
   }
 }
@@ -822,6 +824,10 @@ class _FileManagerViewState extends State<FileManagerView> {
                   final directoryPath = controller.directory.value.path;
                   final targetIsWindows =
                       controller.options.value.isWindows;
+                  if (PathUtil.isDriveList(directoryPath, targetIsWindows)) {
+                    controller.showMessage(translate('Open a drive first'));
+                    return;
+                  }
                   final name = TextEditingController();
                   String? errorText;
                   final dialog =
@@ -1038,10 +1044,11 @@ class _FileManagerViewState extends State<FileManagerView> {
                             if (!isCurrentSession) return;
                             final otherSideData =
                                 controller.getOtherSideDirectoryData();
-                            await controller.sendFiles(
+                            final isSent = await controller.sendFiles(
                                 selectedItems, otherSideData,
                                 expectedSessionId: expectedSessionId);
-                            if (!mounted ||
+                            if (!isSent ||
+                                !mounted ||
                                 !_ffi.isCurrentSession(expectedSessionId)) {
                               return;
                             }

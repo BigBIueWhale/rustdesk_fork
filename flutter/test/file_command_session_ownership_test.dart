@@ -620,6 +620,52 @@ void main() {
     expect(jobController.jobTable.map((job) => job.id), [31, 32]);
   });
 
+  test('nothing is sent while the other side shows the list of drives',
+      () async {
+    final session = const Uuid().v4obj();
+    var nextJobId = 0;
+    final sent = <String>[];
+    final messages = <String>[];
+    final jobController = JobController(() => session, () => null,
+        isCurrentSession: (actual) => actual == session,
+        requests: _jobRequests(),
+        nextJobId: () => ++nextJobId);
+    final controller = FileController(
+      isLocal: true,
+      getSessionID: () => session,
+      getDialogManager: () => null,
+      isCurrentSession: (actual) => actual == session,
+      getPeerPlatform: () => 'Windows',
+      comparePeerVersion: (_) => 1,
+      jobController: jobController,
+      fileFetcher: FileFetcher(() => session, requests: _fetcherRequests()),
+      getOtherSideDirectoryData: () =>
+          DirectoryData(FileDirectory(), DirectoryOptions()),
+      translateText: _identityTranslate,
+      showMessage: messages.add,
+      requests: _controllerRequests(sendFiles: (actualSession, actionId, path,
+          to, fileNum, includeHidden, isRemote, isDirectory) async {
+        sent.add(to);
+      }),
+    );
+    final selected = SelectedItems(isLocal: true)
+      ..add(_file('one', '/source/one'));
+    DirectoryData shown(String path, bool isWindows) => DirectoryData(
+        FileDirectory()..path = path, DirectoryOptions(isWindows: isWindows));
+
+    // "This PC" of a Windows computer.
+    expect(await controller.sendFiles(selected, shown('/', true)), isFalse);
+    expect(sent, isEmpty);
+    expect(jobController.jobTable, isEmpty);
+    expect(messages, ['Open a drive first']);
+
+    // The root folder of a Linux computer and a drive are folders.
+    expect(await controller.sendFiles(selected, shown('/', false)), isTrue);
+    expect(await controller.sendFiles(selected, shown(r'C:\', true)), isTrue);
+    expect(sent, ['/', r'C:\']);
+    expect(messages, hasLength(1));
+  });
+
   test('retired send continuation cannot target replacement session',
       () async {
     final retiredSession = const Uuid().v4obj();

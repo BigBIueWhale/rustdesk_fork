@@ -705,5 +705,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("{} cannot be read. It says whether to use a proxy. Choose it again in the settings.", "No se puede leer {}. Allí consta si se usa un proxy. Elíjalo de nuevo en los ajustes."),
         ("Enter the password again. Without one, press OK once more.", "Introduzca de nuevo la contraseña. Si no hay ninguna, pulse Aceptar otra vez."),
         ("Try again", "Intentar de nuevo"),
+        ("Open a drive first", "Abra primero una unidad"),
     ].iter().cloned().collect();
 }

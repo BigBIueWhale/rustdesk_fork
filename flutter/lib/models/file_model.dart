@@ -600,6 +600,10 @@ class FileModel {
       final toPath = otherSideData.directory.path;
       final isWindows = otherSideData.options.isWindows;
       final showHidden = otherSideData.options.showHidden;
+      if (PathUtil.isDriveList(toPath, isWindows)) {
+        showToast(translate('Open a drive first'));
+        return;
+      }
       jobID = jobController.addTransferJob(entry, false, expectedSessionId);
       if (jobID == null) return;
       await webSendLocalFiles(
@@ -1097,14 +1101,20 @@ class FileController {
   }
 
   /// sendFiles from current side (FileController.isLocal) to other side (SelectedItems).
-  Future<void> sendFiles(
+  /// Returns false if nothing is sent because the other side shows no folder. Then the selection is worth keeping.
+  Future<bool> sendFiles(
       SelectedItems items, DirectoryData otherSideData,
       {SessionID? expectedSessionId}) async {
     if (items.isLocal != isLocal) {
-      return;
+      return true;
     }
     final selectedSessionId = expectedSessionId ?? sessionId;
-    if (!_isCurrentSession(selectedSessionId)) return;
+    if (!_isCurrentSession(selectedSessionId)) return true;
+    if (PathUtil.isDriveList(
+        otherSideData.directory.path, otherSideData.options.isWindows)) {
+      showMessage(_translate('Open a drive first'));
+      return false;
+    }
     final entries = items.items
         .map(_FileOperationEntry.fromEntry)
         .toList(growable: false);
@@ -1121,10 +1131,10 @@ class FileController {
     StackTrace? firstStackTrace;
     final sent = <_FileOperationEntry>[];
     for (final from in entries) {
-      if (!_isCurrentSession(selectedSessionId)) return;
+      if (!_isCurrentSession(selectedSessionId)) return true;
       final jobID = jobController.addTransferJob(
           from.toEntry(), isRemoteToLocal, selectedSessionId);
-      if (jobID == null) return;
+      if (jobID == null) return true;
       try {
         final destination = isWeb
             ? PathUtil.joinName(toPath, from.name, isPeerWindows)
@@ -1133,33 +1143,33 @@ class FileController {
             destination, 0, showHidden, isRemoteToLocal, from.isDirectory);
         sent.add(from);
       } catch (error, stackTrace) {
-        if (!_isCurrentSession(selectedSessionId)) return;
+        if (!_isCurrentSession(selectedSessionId)) return true;
         jobController.updateJobStatus(selectedSessionId, jobID,
             error: error.toString(), state: JobState.error);
         firstError ??= error;
         firstStackTrace ??= stackTrace;
       }
-      if (!_isCurrentSession(selectedSessionId)) return;
+      if (!_isCurrentSession(selectedSessionId)) return true;
       debugPrint('path: ${from.path}, to: $toPath');
     }
 
     if (enumerateEmptyDirectories) {
       for (final item in sent) {
-        if (!_isCurrentSession(selectedSessionId)) return;
+        if (!_isCurrentSession(selectedSessionId)) return true;
         if (!item.isDirectory) {
           continue;
         }
         final emptyDirs = await fileFetcher.readEmptyDirs(
             item.path, isLocal, showHidden,
             expectedSessionId: selectedSessionId);
-        if (!_isCurrentSession(selectedSessionId)) return;
+        if (!_isCurrentSession(selectedSessionId)) return true;
         for (final emptyDir in emptyDirs) {
           try {
             final created = await _createTransferredDirectory(
                 item.path, emptyDir.path, toPath, selectedSessionId);
-            if (!created) return;
+            if (!created) return true;
           } catch (error, stackTrace) {
-            if (!_isCurrentSession(selectedSessionId)) return;
+            if (!_isCurrentSession(selectedSessionId)) return true;
             firstError ??= error;
             firstStackTrace ??= stackTrace;
           }
@@ -1170,6 +1180,7 @@ class FileController {
       Error.throwWithStackTrace(
           firstError, firstStackTrace ?? StackTrace.current);
     }
+    return true;
   }
 
   Future<bool> _createTransferredDirectory(String path, String nested,
@@ -3092,6 +3103,11 @@ class PathUtil {
 
   /// Whether [name] is exactly one component of a path, and so names an entry
   /// of the directory that lists it.
+  /// Windows has a list of its drives where other systems have a root folder, and the window names it "/". What is
+  /// sent or made there would land on the drive of the program, mostly C:\.
+  static bool isDriveList(String path, bool isWindows) =>
+      isWindows && path == '/';
+
   static bool isSingleName(String name, bool isWindows) =>
       name.isNotEmpty &&
       name != '.' &&

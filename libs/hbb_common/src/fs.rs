@@ -2968,6 +2968,7 @@ impl TransferJob {
     /// Takes the list of the files that will come, or its next piece. This completes the file before it.
     pub async fn take_list(&mut self, files: Vec<FileEntry>, piece: Option<FileListPiece>) -> ResultType<()> {
         if self.role != TransferRole::Receive { bail!("a send job takes no file list"); }
+        require_a_drive(&self.path.to_string_lossy())?;
         self.saved().await?;
         self.in_pieces = piece.is_some();
         let piece = piece.unwrap_or_default();
@@ -5093,9 +5094,23 @@ pub fn remove_file(file: &str) -> ResultType<()> {
     Ok(())
 }
 
+/// Windows has a list of its drives where other systems have a root folder, and the windows name it "/". What is made below it
+/// would land on the drive of the program, mostly C:\, so nothing is. An older viewer still sends there.
+pub fn is_below_drive_list(path: &str) -> bool {
+    path.starts_with('/') && !path.starts_with("//")
+}
+
+fn require_a_drive(path: &str) -> ResultType<()> {
+    if cfg!(windows) && is_below_drive_list(path) {
+        bail!("open a drive first");
+    }
+    Ok(())
+}
+
 #[inline]
 pub fn create_dir(dir: &str) -> ResultType<()> {
     validate_fs_path_argument(dir, "directory path")?;
+    require_a_drive(dir)?;
     let path = get_path(dir);
     #[cfg(unix)]
     unix_create_directory(&path)?;
@@ -11429,6 +11444,28 @@ mod tests {
     fn remove_file_rejects_null_byte_path() {
         let err = remove_file("bad\0path").expect_err("null byte path must be rejected");
         assert_err_contains(err, "null bytes");
+    }
+
+    #[test]
+    fn the_list_of_drives_is_no_folder() {
+        for path in ["/", "/Set81", "/file.txt", "/C:/x"] {
+            assert!(is_below_drive_list(path), "{path}");
+        }
+        for path in ["C:\\", "C:/Users", "\\\\server\\share", "//server/share", "\\Temp", "name", ""] {
+            assert!(!is_below_drive_list(path), "{path}");
+        }
+    }
+
+    /// A viewer that does not know it sends there, with the names that it joins to "/".
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn nothing_is_made_below_the_list_of_drives() {
+        for path in ["/", "/Set81", "/file.txt"] {
+            let mut job = TransferJob::new_write(1, JobType::Generic, String::new(), PathBuf::from(path), 0, false, false, true);
+            let refused = job.take_list(vec![new_file_entry("a")], None).await.expect_err("a list was taken");
+            assert_eq!(refused.to_string(), "open a drive first", "{path}");
+            assert_eq!(create_dir(path).expect_err("a folder was made").to_string(), "open a drive first", "{path}");
+        }
     }
 
     #[test]

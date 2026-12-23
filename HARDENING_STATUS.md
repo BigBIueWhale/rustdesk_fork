@@ -410,15 +410,17 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   computer does not answer. Files, a terminal and a tunnel stay with the old connection if that speaks first. (tested with real code
   on both sides and a modelled network, not yet used) A line that falls silent for more than three seconds again and again moves the
   session each time, for the price of a key frame.
-- Beside a paste the pictures get up to a third of the line. (used: 8 to 15 a second at 4 Mbit/s, and a letter that is typed is there
+- Beside a paste the pictures get up to a third of the line. (used: up to 25 a second at 4 Mbit/s, and a letter that is typed is there
   after 0.4 seconds) The quality falls only if pictures have to wait and use a real part of the line, and then comes back to what it was
   before the paste. If one of two viewers pastes, the rate for both follows what his line takes. (used)
 - When the network has room again, the quality is back within ten seconds, also if somebody only reads or types, and as far as the line
   is known to carry it. A new viewer does not begin with the quality that a dead one has left. (used)
-- The pieces of a paste are as large as the line carries in a twelfth of a second, between 8 and 64 KiB. So a letter that is typed beside
-  it and a film at 1 Mbit/s is there after 0.4 seconds mostly and 0.9 at most, and an upload leaves 18 to 22 pictures a second at
-  4 Mbit/s. The paste gets nearly half of the line beside a film at 1 Mbit/s. (used) With a peer up to 1.4.7-hardened.6 the pieces have
-  64 KiB, that letter takes 1 to 2 seconds, and beside an upload there are 5 to 9 pictures a second.
+- The pieces of a paste are as large as the line carries in a twelfth of a second, between 8 and 64 KiB. So at 1 Mbit/s a letter that is
+  typed beside a paste and a film is there after 0.3 seconds mostly and 0.4 at most, and the paste gets nearly half of the line.
+  At 4 Mbit/s a film has 24 of 27 pictures a second beside it. (used) With a peer up to 1.4.7-hardened.6 the pieces have 64 KiB, and
+  that letter takes 1 to 2 seconds. A delay that fluctuates, as over Wi-Fi, does not slow a paste down. (simulated)
+- Files that go from the viewer to the host leave 15 to 17 pictures a second of a film at 4 Mbit/s, and 27 after it. The host does not
+  take the answers behind them for a bad network. (used for a paste)
 - The viewer decodes only the displays that its windows show.
 - A viewer whose decoder or window is slower than the line gets no queue: it tells the host which pictures its decoder has taken, and
   the host lets no more wait there than it takes in a round trip. The decoder waits until the window has taken the last picture, so a

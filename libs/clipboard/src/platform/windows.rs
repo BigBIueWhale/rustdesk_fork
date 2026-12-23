@@ -7,10 +7,13 @@
 
 use crate::{
     admit_peer_message, copied_files, dropped_files,
-    exchange::{descriptor_format_id, FILE_CONTENTS_FORMAT, FILE_GROUP_DESCRIPTOR_FORMAT},
+    copied_files::{MAX_LONG_PATH_UNITS, MAX_PATH_UNITS},
+    exchange::{
+        descriptor_format_id, write_long_paths, FILE_CONTENTS_FORMAT, FILE_GROUP_DESCRIPTOR_FORMAT, LONG_PATHS_FORMAT_ID,
+    },
     paste_names::{adapt_descriptor_names, ToldNames},
     send_data, send_data_exclude, ClipboardFile, CliprdrError, CliprdrServiceContext, LeftOut,
-    ResultType, ERR_CODE_INVALID_PARAMETER, ERR_CODE_SEND_MSG,
+    MAX_NATIVE_FILE_LIST_BYTES, ResultType, ERR_CODE_INVALID_PARAMETER, ERR_CODE_SEND_MSG,
     ERR_CODE_SERVER_FUNCTION_NONE, RESPONSE_FAIL,
 };
 use hbb_common::{allow_err, log};
@@ -649,6 +652,8 @@ lazy_static::lazy_static! {
     /// been told.
     static ref LEFT_OUT: Mutex<HashMap<i32, (LeftOut, bool)>> = Default::default();
     static ref TOLD_NAMES: Mutex<ToldNames> = Default::default();
+    /// The connections that are getting a list which can have longer paths, and those paths.
+    static ref LONG_PATHS: Mutex<HashMap<i32, Vec<(usize, Vec<u16>)>>> = Default::default();
 }
 
 /// Some computers ask for the list after each copy. So only a request for the content of a file means a paste,
@@ -685,16 +690,30 @@ unsafe extern "C" fn list_copied_files(
     };
     let copied: Vec<_> = paths.iter().map(|path| PathBuf::from(OsString::from_wide(path))).collect();
     let mut has_file = false;
-    let listed = copied_files::list(&copied, &mut |path, around, metadata| {
-        let name = path.strip_prefix(around).unwrap_or(path).as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let takes_long_paths = LONG_PATHS.lock().unwrap().contains_key(&conn_id);
+    let longest = if takes_long_paths { MAX_LONG_PATH_UNITS } else { MAX_PATH_UNITS };
+    let mut long_paths = Vec::new();
+    let mut count = 0;
+    let listed = copied_files::list(&copied, longest, MAX_NATIVE_FILE_LIST_BYTES, &mut |path, around, metadata| {
+        let mut name = path.strip_prefix(around).unwrap_or(path).as_os_str().encode_wide().collect::<Vec<_>>();
+        let is_long = name.len() > MAX_PATH_UNITS;
+        name.push(0);
+        let in_descriptor = if is_long { &[0][..] } else { &name[..] };
         let (attributes, written) = (metadata.file_attributes(), metadata.last_write_time());
         let place = native_path(path);
-        if add(list, place.as_ptr(), name.as_ptr(), attributes, metadata.file_size(), written) == FALSE {
+        if add(list, place.as_ptr(), in_descriptor.as_ptr(), attributes, metadata.file_size(), written) == FALSE {
             return Err(std::io::Error::new(std::io::ErrorKind::Other, "there are too many files for one paste"));
         }
+        // Only a file that is in the list has a place there.
+        if is_long {
+            name.pop();
+            long_paths.push((count, name));
+        }
+        count += 1;
         has_file = has_file || metadata.is_file();
         Ok(())
     });
+    if takes_long_paths { LONG_PATHS.lock().unwrap().insert(conn_id, long_paths); }
     match listed {
         Ok(left_out) => {
             if !left_out.is_empty() { LEFT_OUT.lock().unwrap().insert(conn_id, (left_out, has_file)); }
@@ -819,7 +838,13 @@ pub fn server_clip_file(
             requested_format_id,
         } => {
             log::debug!("server_format_data_request called");
+            // The C code knows only the usual list.
+            let takes_long_paths = requested_format_id == LONG_PATHS_FORMAT_ID;
+            let usual = || crate::route_exchange(conn_id)?.lock().unwrap().announced_format_id();
+            let requested_format_id = if takes_long_paths { usual() } else { None }.unwrap_or(requested_format_id);
+            if takes_long_paths { LONG_PATHS.lock().unwrap().insert(conn_id, Vec::new()); }
             ret = server_format_data_request(context, conn_id, requested_format_id);
+            LONG_PATHS.lock().unwrap().remove(&conn_id);
             tell_left_out(conn_id, true);
             log::debug!(
                 "server_format_data_request called, conn_id {}, requested_format_id {}, return {}",
@@ -1234,6 +1259,7 @@ extern "C" fn client_format_list(
         conn_id,
         &format_list
     );
+    if descriptor_format_id(&format_list).is_some() { format_list.push(crate::long_paths_format()); }
     let data = ClipboardFile::FormatList { format_list };
     if conn_id == 0 {
         send_data_exclude(0, data);
@@ -1308,7 +1334,7 @@ extern "C" fn client_format_data_response(
 ) -> UINT {
     let conn_id;
     let msg_flags;
-    let format_data;
+    let mut format_data;
     unsafe {
         conn_id = (*format_data_response).connID as i32;
         msg_flags = (*format_data_response).msgFlags as i32;
@@ -1327,6 +1353,9 @@ extern "C" fn client_format_data_response(
         conn_id,
         msg_flags
     );
+    if let Some(paths) = LONG_PATHS.lock().unwrap().get(&conn_id).filter(|_| msg_flags != RESPONSE_FAIL) {
+        write_long_paths(&mut format_data, paths.iter().map(|(index, path)| (*index, path.as_slice())));
+    }
     let data = ClipboardFile::FormatDataResponse {
         msg_flags,
         format_data,
@@ -1433,5 +1462,53 @@ extern "C" fn client_file_contents_response(
             log::error!("failed to send file contents response: {:?}", e);
             ERR_CODE_SEND_MSG
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_path_belongs_to_the_file_at_its_place_in_the_list() {
+        const ID: i32 = 7_300_001;
+        unsafe extern "C" fn add(
+            list: *mut ::std::os::raw::c_void,
+            file: *const u16,
+            _name: *const u16,
+            _attributes: DWORD32,
+            _size: UINT64,
+            _written: UINT64,
+        ) -> BOOL {
+            let length = (0..).take_while(|at| *file.add(*at) != 0).count();
+            let place = String::from_utf16_lossy(std::slice::from_raw_parts(file, length));
+            if place.ends_with("refused.txt") { return FALSE; }
+            (*list.cast::<Vec<String>>()).push(place);
+            TRUE
+        }
+        let root = std::env::temp_dir().join(format!("paste-index-{}", std::process::id()));
+        let deep = format!("a\\{}\\{}", "d".repeat(200), "e".repeat(100));
+        std::fs::create_dir_all(root.join(&deep)).unwrap();
+        for name in ["refused.txt", "last.txt", &format!("{deep}\\deep.txt")] { std::fs::write(root.join(name), "").unwrap(); }
+        // DROPFILES: where the names begin, a point and a flag that nobody needs, and that they are UTF-16.
+        let mut block: Vec<u8> = [20u32, 0, 0, 0, 1].iter().flat_map(|field| field.to_le_bytes()).collect();
+        for name in ["a", "refused.txt", "last.txt"] {
+            block.extend(root.join(name).as_os_str().encode_wide().chain([0]).flat_map(u16::to_le_bytes));
+        }
+        block.extend([0, 0]);
+
+        let mut places: Vec<String> = Vec::new();
+        LONG_PATHS.lock().unwrap().insert(ID, Vec::new());
+        let list = &mut places as *mut Vec<String>;
+        let listed = unsafe { list_copied_files(ID as _, block.as_ptr().cast(), block.len(), list.cast(), add) };
+        let long_paths = LONG_PATHS.lock().unwrap().remove(&ID).unwrap();
+        let left_out = LEFT_OUT.lock().unwrap().remove(&ID);
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert!(listed == TRUE && left_out.unwrap().0.to_string().contains("refused.txt (there are too many files"));
+        let long_paths: Vec<_> = long_paths.iter().map(|(at, path)| (*at, String::from_utf16_lossy(path))).collect();
+        assert_eq!(long_paths, [(3, deep.clone()), (4, format!("{deep}\\deep.txt"))]);
+        assert_eq!(places.len(), 5);
+        for (at, path) in long_paths { assert!(places[at].ends_with(&path), "{at}: {}", places[at]); }
     }
 }

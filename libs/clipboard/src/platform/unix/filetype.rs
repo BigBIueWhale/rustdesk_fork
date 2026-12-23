@@ -1,5 +1,5 @@
 use super::{filetime_to_system_time, FLAGS_FD_ATTRIBUTES, FLAGS_FD_LAST_WRITE, FLAGS_FD_UNIX_MODE};
-use crate::CliprdrError;
+use crate::{copied_files::MAX_LONG_PATH_UNITS, CliprdrError};
 use hbb_common::{
     bytes::{Buf, Bytes},
     path_style::{storable_paths, PathStyle},
@@ -51,7 +51,7 @@ impl FileDescription {
     fn parse_file_descriptor(
         bytes: &mut Bytes,
         conn_id: i32,
-    ) -> Result<FileDescription, CliprdrError> {
+    ) -> Result<(FileDescription, bool), CliprdrError> {
         let flags = bytes.get_u32_le();
         // skip reserved 32 bytes
         bytes.advance(32);
@@ -138,8 +138,7 @@ impl FileDescription {
             SystemTime::UNIX_EPOCH
         };
 
-        // Unix separates the names with a slash, and a backslash is a character of a name there.
-        let name = PathBuf::from(if from_unix { name } else { name.replace('\\', "/") });
+        let name = path_of(name, from_unix);
 
         let desc = FileDescription {
             conn_id,
@@ -153,7 +152,7 @@ impl FileDescription {
             perm,
         };
 
-        Ok(desc)
+        Ok((desc, from_unix))
     }
 
     /// parse file descriptions from a format data response PDU
@@ -175,19 +174,27 @@ impl FileDescription {
         }
 
         // The count is the peer's. What has arrived limits it, and so the allocation below.
-        if count.checked_mul(592) != Some(data.remaining()) {
-            return Err(CliprdrError::InvalidRequest {
-                description: "file descriptor request with invalid length".to_string(),
-            });
-        }
+        let invalid = || CliprdrError::InvalidRequest {
+            description: "file descriptor request with invalid length".to_string(),
+        };
+        if count.checked_mul(592).map_or(true, |length| length > data.remaining()) { return Err(invalid()); }
 
         let mut files = Vec::with_capacity(count);
-        for _ in 0..count {
-            let desc = Self::parse_file_descriptor(&mut data, conn_id)?;
-            files.push(desc);
+        for _ in 0..count { files.push(Self::parse_file_descriptor(&mut data, conn_id)?); }
+        // See `write_long_paths`.
+        if data.has_remaining() {
+            if data.remaining() < 4 { return Err(invalid()); }
+            for _ in 0..data.get_u32_le() {
+                if data.remaining() < 8 { return Err(invalid()); }
+                let (index, length) = (data.get_u32_le() as usize, data.get_u32_le() as usize);
+                if length > MAX_LONG_PATH_UNITS || length * 2 > data.remaining() { return Err(invalid()); }
+                let units: Vec<u16> = (0..length).map(|_| data.get_u16_le()).collect();
+                let (file, from_unix) = files.get_mut(index).ok_or_else(invalid)?;
+                file.name = path_of(String::from_utf16_lossy(&units), *from_unix);
+            }
+            if data.has_remaining() { return Err(invalid()); }
         }
-
-        Ok(files)
+        Ok(files.into_iter().map(|(file, _)| file).collect())
     }
 
     /// Rejects names that try to leave the paste target directory (absolute, parent/current-dir or NUL),
@@ -252,6 +259,11 @@ impl FileDescription {
 
         Ok(normalized)
     }
+}
+
+/// Unix separates the names with a slash, and a backslash is a character of a name there.
+fn path_of(name: String, from_unix: bool) -> PathBuf {
+    PathBuf::from(if from_unix { name } else { name.replace('\\', "/") })
 }
 
 fn unsafe_name_error(name: &Path, reason: &str) -> CliprdrError {

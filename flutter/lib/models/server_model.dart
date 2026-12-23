@@ -136,7 +136,7 @@ Future<void> requestCmClientClosures(List<Client> clients,
     Future<bool> Function(int, int) closeConnection) async {
   final owners = <int, int>{
     for (final client in clients)
-      if (!client.disconnected) client.id: client.registryGeneration,
+      if (!client.disconnected && !client.onlyShown) client.id: client.registryGeneration,
   };
   final admitted = await Future.wait(owners.entries.map(
       (owner) async => await closeConnection(owner.key, owner.value)));
@@ -944,6 +944,9 @@ class Client {
   bool isFileTransfer = false;
   bool isViewCamera = false;
   bool isTerminal = false;
+
+  /// Nothing that is done here has an effect on this session.
+  bool onlyShown = false;
   String portForward = "";
   String name = "";
   String peerId = ""; // peer user's id,show at app
@@ -980,6 +983,7 @@ class Client {
     // TODO: no entry then default.
     isViewCamera = json['is_view_camera'];
     isTerminal = json['is_terminal'] ?? false;
+    onlyShown = json['only_shown'] ?? false;
     portForward = json['port_forward'];
     name = json['name'];
     peerId = json['peer_id'];
@@ -1003,6 +1007,7 @@ class Client {
     data['is_file_transfer'] = isFileTransfer;
     data['is_view_camera'] = isViewCamera;
     data['is_terminal'] = isTerminal;
+    data['only_shown'] = onlyShown;
     data['port_forward'] = portForward;
     data['name'] = name;
     data['peer_id'] = peerId;

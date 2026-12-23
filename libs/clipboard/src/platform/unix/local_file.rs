@@ -1,11 +1,11 @@
 use super::{system_time_to_filetime, BLOCK_SIZE};
 use crate::{
-    copied_files::{self, MAX_PATH_UNITS, PATH_TOO_LONG},
+    copied_files::{self, MAX_LONG_PATH_UNITS, MAX_PATH_UNITS},
     platform::unix::{
         FLAGS_FD_ATTRIBUTES, FLAGS_FD_LAST_WRITE, FLAGS_FD_PROGRESSUI, FLAGS_FD_SIZE,
         FLAGS_FD_UNIX_MODE,
     },
-    CliprdrError, LeftOut,
+    CliprdrError, LeftOut, MAX_UNIX_FILE_LIST_BYTES,
 };
 use hbb_common::{
     bytes::{BufMut, BytesMut},
@@ -81,6 +81,14 @@ impl LocalFile {
             normal,
         })
     }
+
+    /// Its path in the paste.
+    pub fn pasted_path(&self) -> String {
+        self.path.strip_prefix(&self.relative_root).unwrap_or(&self.path).to_string_lossy().into_owned()
+    }
+
+    pub fn has_long_path(&self) -> bool { self.pasted_path().encode_utf16().count() > MAX_PATH_UNITS }
+
     pub fn as_bin(&self) -> Result<Vec<u8>, CliprdrError> {
         let mut buf = BytesMut::with_capacity(592);
 
@@ -107,13 +115,8 @@ impl LocalFile {
         let size_high = (self.size >> 32) as u32;
         let size_low = (self.size & (u32::MAX as u64)) as u32;
 
-        let path = self
-            .path
-            .strip_prefix(&self.relative_root)
-            .unwrap_or(&self.path)
-            .to_string_lossy()
-            .into_owned();
-
+        // The field has a fixed size, and the name in it ends with a zero. A longer one stands after the list.
+        let path = if self.has_long_path() { String::new() } else { self.pasted_path() };
         let wstr: WString<utf16string::LE> = WString::from(&path);
         let name = wstr.as_bytes();
 
@@ -151,10 +154,6 @@ impl LocalFile {
         buf.put_u32_le(size_high);
         // file size (low)
         buf.put_u32_le(size_low);
-        // The field has a fixed size, and the name in it ends with a zero.
-        if name.len() > MAX_PATH_UNITS * 2 {
-            return Err(CliprdrError::InvalidRequest { description: PATH_TOO_LONG.to_owned() });
-        }
         buf.put(name);
         buf.put(&vec![0u8; 520 - name.len()][..]);
 
@@ -211,7 +210,7 @@ pub(super) fn construct_file_list(paths: &[PathBuf]) -> Result<(Vec<LocalFile>, 
         return Err(CliprdrError::InvalidRequest { description: "empty file list".to_string() });
     }
     let mut files = Vec::new();
-    let left_out = copied_files::list(paths, &mut |path, around, metadata| {
+    let left_out = copied_files::list(paths, MAX_LONG_PATH_UNITS, MAX_UNIX_FILE_LIST_BYTES, &mut |path, around, metadata| {
         files.push(LocalFile::new(around, path, metadata)?);
         Ok(())
     })
@@ -401,7 +400,7 @@ mod file_list_test {
         lock(0o000);
 
         symlink("open", home.join("open again")).unwrap();
-        // The longest path that can be pasted, and a longer one.
+        // The longest path of the usual list, and a longer one, which comes after the others.
         let deep = home.join(["d".repeat(100), "e".repeat(100)].join("/"));
         std::fs::create_dir_all(&deep).unwrap();
         for length in [259, 260] { std::fs::write(deep.join("f".repeat(length - "home".len() - 203)), b"").unwrap(); }
@@ -427,10 +426,10 @@ mod file_list_test {
         let (names, left_out, count) = whole.unwrap();
         assert_eq!(names, ["home", "home/a.txt", "home/linked", "home/linked/d.txt", "home/open",
             "home/open/c.txt", "home/open/empty"]);
-        // Two folders and the file with the longest path.
-        assert_eq!(count, names.len() + 3);
-        // Links that lead nowhere, up twice and to a copied folder, a pipe, a locked folder and file, a long path.
-        assert!(left_out.starts_with("8 of the copied files and folders cannot be pasted: ") && left_out.ends_with(" and 5 more"),
+        // Two folders and the files with the long paths.
+        assert_eq!(count, names.len() + 4);
+        // Links that lead nowhere, up twice and to a copied folder, a pipe, a locked folder and file.
+        assert!(left_out.starts_with("7 of the copied files and folders cannot be pasted: ") && left_out.ends_with(" and 4 more"),
             "{left_out}");
         assert_eq!(same.unwrap(), (vec!["elsewhere/d.txt".to_owned(), "home/a.txt".to_owned()],
             "1 of the copied files and folders cannot be pasted: a.txt (another copied file has the same name)".to_owned(), 2));
@@ -438,6 +437,52 @@ mod file_list_test {
         assert_eq!((names, left_out.as_str()), (vec!["home/a.txt".to_owned()], "2 of the copied files and folders cannot be pasted: \
             dangling (it no longer exists), locked (no permission to read this)"));
         assert!(nothing.is_err());
+    }
+
+    #[test]
+    fn paths_that_windows_cannot_paste_go_to_those_who_ask_for_them() {
+        use crate::platform::unix::serv_files::list_local_files;
+        let root = std::env::temp_dir().join(format!("paste-long-{}", std::process::id()));
+        let deep = ["d".repeat(200), "\u{e9}\\".repeat(50)].join("/");
+        // In the order of the walk, a long path can come first.
+        std::fs::create_dir_all(root.join("a").join(&deep)).unwrap();
+        std::fs::write(root.join("a").join(&deep).join("last.txt"), "deep").unwrap();
+        std::fs::write(root.join("z.txt"), "flat").unwrap();
+        let copied = ["a", "z.txt"].map(|name| root.join(name).to_str().unwrap().to_owned());
+        let files = list_local_files(&copied).unwrap();
+        let names = |list: Vec<u8>| -> Vec<String> {
+            let files = FileDescription::parse_file_descriptors(list, 1).unwrap();
+            let files = FileDescription::sanitize_relative_names(files).unwrap();
+            files.iter().map(|file| file.name.to_str().unwrap().to_owned()).collect()
+        };
+        const LINUX: i32 = 1;
+        const WINDOWS: i32 = 2;
+        let whole = files.lock().file_list_pdu(LINUX, true);
+        let usual = files.lock().file_list_pdu(WINDOWS, false);
+        assert!(files.lock().take_left_out(LINUX, false).is_none());
+        let left_out = files.lock().take_left_out(WINDOWS, false).unwrap().to_string();
+        files.lock().file_list_pdu(WINDOWS, false);
+        assert!(files.lock().take_left_out(WINDOWS, false).is_none(), "told twice");
+
+        assert!(left_out.starts_with("2 of the copied files and folders cannot be pasted: ")
+            && left_out.contains("last.txt (its path is too long for a paste"), "{left_out}");
+        let (usual, all) = (names(usual), names(whole.clone()));
+        assert_eq!(usual.len(), 3);
+        assert_eq!(all[..3], usual[..]);
+        assert_eq!(all[3..], [format!("a/{deep}"), format!("a/{deep}/last.txt")]);
+        // The index in the list is all that a request for the content names.
+        let place = files.lock().place_of(4);
+        assert_eq!(std::fs::read_to_string(place).unwrap(), "deep");
+        std::fs::remove_dir_all(&root).unwrap();
+
+        for length in [whole.len() - 1, whole.len() - 500, 4 + 592 * 5 + 3, 4 + 592 * 5 + 6] {
+            assert!(FileDescription::parse_file_descriptors(whole[..length].to_vec(), 1).is_err());
+        }
+        let mut stranger = whole.clone();
+        stranger[4 + 592 * 5 + 4] = 5;
+        assert!(FileDescription::parse_file_descriptors(stranger, 1).is_err(), "a path of a file that is not there");
+        let more = [whole, vec![0]].concat();
+        assert!(FileDescription::parse_file_descriptors(more, 1).is_err());
     }
 
     /// As one computer lists them and the other one reads them.
@@ -456,8 +501,10 @@ mod file_list_test {
         for name in [&b"x\xff"[..], b"x\xfe"] { std::fs::write(root.join("folder\\1").join(OsStr::from_bytes(name)), b"").unwrap(); }
         let copied: Vec<_> = names.iter().chain(&["folder\\1"]).map(|name| root.join(name).to_str().unwrap().to_owned()).collect();
         let files = list_local_files(&copied).unwrap();
-        let mut list = files.lock().file_list_pdu();
-        let left_out = files.lock().take_left_out(false);
+        let mut list = files.lock().file_list_pdu(1, true);
+        let left_out = files.lock().take_left_out(1, false);
+        files.lock().file_list_pdu(2, true);
+        assert!(files.lock().take_left_out(2, false).is_some(), "the other user is told as well");
         std::fs::remove_dir_all(&root).unwrap();
         assert!(left_out.unwrap().to_string().starts_with("1 of the copied files and folders cannot be pasted: folder\\1/x\u{fffd} (another"));
 

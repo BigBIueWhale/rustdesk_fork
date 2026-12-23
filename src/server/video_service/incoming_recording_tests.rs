@@ -19,11 +19,15 @@ impl RecordingDirectory {
         Self(path)
     }
 
-    fn recorder(&self, workers: &mut RecordingWorkers) -> IncomingRecording {
-        workers.start(RecorderContext {
+    fn context(&self) -> RecorderContext {
+        RecorderContext {
             server: true, id: "native-incoming".into(),
             dir: self.0.to_str().unwrap().into(), display_idx: 0, camera: false,
-        }).unwrap()
+        }
+    }
+
+    fn recorder(&self, workers: &mut RecordingWorkers) -> IncomingRecording {
+        workers.start(self.context()).unwrap()
     }
 
     fn writable(&self, writable: bool) {
@@ -52,6 +56,30 @@ fn wait_status(predicate: impl Fn(IncomingRecordingStatus) -> bool) {
         assert!(std::time::Instant::now() < deadline, "recording status did not converge: {:?}", snapshot());
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
+}
+
+#[test]
+fn a_recording_goes_on_when_the_capture_starts_anew() {
+    let _turn = SHARED_VIDEO_TEST.lock().unwrap();
+    let directory = RecordingDirectory::new();
+    let mut workers = RecordingWorkers::default();
+    let mut recorder = None;
+    let mut capture = |records: bool| {
+        keep_recorder(&mut recorder, records, directory.context(), &mut workers);
+        // Each has an encoder of its own, whose clock begins at zero.
+        let mut encoder = encoder();
+        let picture = vec![128; encoder.yuvfmt().buffer_len];
+        let frame = encoder.encode_to_message(EncodeInput::YUV(&picture), 0).unwrap().unwrap();
+        if let Some(recorder) = recorder.as_mut() {
+            recorder.enqueue_frame(frame.union.as_ref().unwrap(), 64, 48).unwrap();
+            wait_status(|status| status.active == 1);
+        } else {
+            wait_status(|status| status.active + status.finishing == 0);
+        }
+        fs::read_dir(&directory.0).unwrap().count()
+    };
+    assert_eq!([capture(true), capture(true), capture(true)], [1, 1, 1]);
+    assert_eq!([capture(false), capture(true)], [1, 2], "recording was switched off and on");
 }
 
 #[test]

@@ -481,7 +481,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "Cacher le fond d’écran lors des sessions entrantes"),
         ("Test", "Test"),
         ("display_is_plugged_out_msg", "L’affichage est débranché, passez sur le premier affichage."),
-        ("No displays", "Aucun affichage"),
         ("Open in new window", "Ouvrir dans une nouvelle fenêtre"),
         ("Show displays as individual windows", "Montrer les affichages sous forme de fenêtres individuelles"),
         ("Use all my displays for the remote session", "Utiliser tous mes affichages pour la session à distance"),
@@ -656,5 +655,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The connections in the tunnel have ended, because the remote computer was away for too long or has restarted. New ones work as soon as it answers.", "Les connexions du tunnel sont terminées, car l’ordinateur distant a été absent trop longtemps ou a redémarré. De nouvelles fonctionneront dès qu’il répondra."),
         ("Each line runs as soon as it is pasted.", "Chaque ligne s’exécute dès qu’elle est collée."),
         ("Lines: {}", "Lignes : {}"),
+        ("The other computer asked for administrator rights. Only it can end this session.", "L’autre ordinateur a demandé des droits d’administrateur. Lui seul peut mettre fin à cette session."),
+        ("The other computer has no screen, so there is no picture. Files and the terminal work. A monitor or a dummy plug at its graphics card gives it a screen.", "L’autre ordinateur n’a pas d’écran, il n’y a donc pas d’image. Les fichiers et le terminal fonctionnent. Un moniteur ou une fiche factice sur sa carte graphique lui en donne un."),
     ].iter().cloned().collect();
 }

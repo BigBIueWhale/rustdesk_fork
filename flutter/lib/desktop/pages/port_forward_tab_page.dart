@@ -34,6 +34,10 @@ class _PortForwardTabPageState extends State<PortForwardTabPage> {
       WindowController.fromWindowId(windowId())
           .setTitle(getWindowNameWithId(id));
     };
+    tabController.onBeforeRemove = (tab, _) async {
+      final page = tab.page;
+      if (page is PortForwardPage) await page.prepareForRemoval();
+    };
     tabController.onRemoved = (_, id) => onRemoveId(id);
     tabController.add(TabInfo(
         key: params['id'],
@@ -80,7 +84,7 @@ class _PortForwardTabPageState extends State<PortForwardTabPage> {
               connToken: args['connToken'],
             )));
       } else if (call.method == "onDestroy") {
-        tabController.clear();
+        await tabController.closeAll();
       } else if (call.method == kWindowActionRebuild) {
         reloadCurrentWindow();
       }
@@ -97,7 +101,7 @@ class _PortForwardTabPageState extends State<PortForwardTabPage> {
       body: DesktopTab(
         controller: tabController,
         onWindowCloseButton: () async {
-          tabController.clear();
+          await tabController.closeAll();
           return true;
         },
         tail: AddButton(),

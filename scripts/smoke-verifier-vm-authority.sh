@@ -1229,6 +1229,7 @@ if [ "$MODE" = debian-maintainer-tests ]; then
     debian_maintainer_sources=("$SCRIPT_DIR/test-debian-maintainer-native.py"
         "$REPO_ROOT/res/DEBIAN/preinst" "$REPO_ROOT/res/DEBIAN/postinst"
         "$REPO_ROOT/res/DEBIAN/prerm" "$REPO_ROOT/res/DEBIAN/postrm"
+        "$REPO_ROOT/res/DEBIAN/config" "$REPO_ROOT/res/way-back"
         "$REPO_ROOT/res/rustdesk.init" "$REPO_ROOT/res/rustdesk.service")
 fi
 if [ "$MODE" = media-kernel-tests ]; then

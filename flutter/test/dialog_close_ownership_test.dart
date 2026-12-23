@@ -425,6 +425,30 @@ void main() {
     }
   });
 
+  testWidgets('an ended session can be connected again by hand',
+      (tester) async {
+    final manager = await _manager(tester);
+    final session = const Uuid().v4obj();
+    final events = <String>[];
+    try {
+      msgBox(session, 'error', 'Connection Error',
+          'Closed manually by the peer', '', manager,
+          onSubmit: () => events.add('submit'),
+          reconnect: (_, id) => events.add('reconnect ${id == session}'));
+      await tester.pump();
+      // Nothing happens by itself.
+      await tester.pump(const Duration(seconds: 40));
+      expect(events, isEmpty);
+      await tester.tap(find.text('Reconnect'));
+      await tester.pump();
+      expect(events, ['reconnect true']);
+      expect(find.byType(CustomAlertDialog), findsNothing);
+    } finally {
+      manager.dismissAll();
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
   testWidgets('retired message reconnect cannot act before unmount',
       (tester) async {
     final manager = await _manager(tester);

@@ -2411,6 +2411,7 @@ impl InvokeUiSession for FlutterHandler {
         for ref f in pi.features.iter() {
             features.insert("privacy_mode", f.privacy_mode);
             features.insert("file_list_pieces", f.file_list_pieces);
+            features.insert("is_administrator", f.is_administrator);
         }
         // compatible with 1.1.9
         if get_version_number(&pi.version) < get_version_number("1.2.0") {
@@ -2429,6 +2430,7 @@ impl InvokeUiSession for FlutterHandler {
                 ("displays", &displays),
                 ("version", &pi.version),
                 ("features", &features),
+                ("no_administrator", &pi.features.no_administrator),
                 ("current_display", &pi.current_display.to_string()),
                 ("resolutions", &resolutions),
                 ("platform_additions", &pi.platform_additions),

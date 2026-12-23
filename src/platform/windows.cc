@@ -4,6 +4,7 @@
 #include <comdef.h>
 #include <cstdio>
 #include <cstdint>
+#include <cstdlib>
 #include <intrin.h>
 #include <algorithm>
 #include <string>
@@ -13,6 +14,8 @@
 #include <versionhelpers.h>
 #include <vector>
 #include <sddl.h>
+#include <aclapi.h>
+#include <winternl.h>
 #include <memory>
 #include <utility>
 
@@ -106,6 +109,150 @@ static BOOL query_logged_on_user_token(DWORD dwSessionId, LPHANDLE lphUserToken,
     *lphUserToken = hToken;
     if (pDwTokenPid)
         *pDwTokenPid = kWtsUserTokenSource;
+    return TRUE;
+}
+
+static bool token_has_administrator_rights(HANDLE token)
+{
+    BYTE administrators[SECURITY_MAX_SID_SIZE];
+    DWORD size = sizeof(administrators);
+    HANDLE client = NULL;
+    BOOL isMember = FALSE;
+    if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, administrators, &size) ||
+        !DuplicateTokenEx(token, TOKEN_QUERY, NULL, SecurityIdentification, TokenImpersonation, &client))
+    {
+        return false;
+    }
+    // A group that Windows only uses to deny something does not count here.
+    bool has = CheckTokenMembership(client, administrators, &isMember) && isMember;
+    CloseHandle(client);
+    return has;
+}
+
+static bool tokens_have_same_user(HANDLE one, HANDLE other)
+{
+    struct
+    {
+        TOKEN_USER token;
+        BYTE sid[SECURITY_MAX_SID_SIZE];
+    } first, second;
+    DWORD size = 0;
+    return GetTokenInformation(one, TokenUser, &first, sizeof(first), &size) &&
+           GetTokenInformation(other, TokenUser, &second, sizeof(second), &size) &&
+           EqualSid(first.token.User.Sid, second.token.User.Sid);
+}
+
+// Each logon has drives of its own, in a folder of the kernel that Windows makes when they are needed first. For the
+// rights of an administrator this can be on behalf of a program without them. That program would own the folder and
+// could lead C: elsewhere.
+static bool administrator_owns_the_drives(HANDLE token)
+{
+    TOKEN_STATISTICS statistics;
+    DWORD size = 0;
+    HANDLE client = NULL;
+    if (!GetTokenInformation(token, TokenStatistics, &statistics, sizeof(statistics), &size) ||
+        !DuplicateTokenEx(token, TOKEN_QUERY | TOKEN_IMPERSONATE, NULL, SecurityImpersonation, TokenImpersonation, &client))
+    {
+        return false;
+    }
+    // Whoever asks for a drive has the folder made if it is not there yet.
+    BOOL isClient = ImpersonateLoggedOnUser(client);
+    if (isClient)
+    {
+        WCHAR drive[MAX_PATH];
+        QueryDosDeviceW(L"C:", drive, MAX_PATH);
+        if (!RevertToSelf())
+        {
+            abort();
+        }
+    }
+    CloseHandle(client);
+    typedef NTSTATUS(NTAPI * OpenDirectoryObject)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES);
+    auto open = reinterpret_cast<OpenDirectoryObject>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtOpenDirectoryObject"));
+    if (!isClient || open == NULL)
+    {
+        return false;
+    }
+    WCHAR path[64];
+    int length = swprintf_s(path, L"\\Sessions\\0\\DosDevices\\%08x-%08x",
+                            static_cast<unsigned>(statistics.AuthenticationId.HighPart),
+                            static_cast<unsigned>(statistics.AuthenticationId.LowPart));
+    UNICODE_STRING name;
+    name.Buffer = path;
+    name.Length = static_cast<USHORT>(length * sizeof(WCHAR));
+    name.MaximumLength = name.Length;
+    OBJECT_ATTRIBUTES attributes;
+    InitializeObjectAttributes(&attributes, &name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    HANDLE folder = NULL;
+    if (length <= 0 || open(&folder, READ_CONTROL, &attributes) != 0)
+    {
+        return false;
+    }
+    PSID owner = NULL;
+    PSECURITY_DESCRIPTOR descriptor = NULL;
+    bool isOwned = GetSecurityInfo(folder, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION, &owner, NULL, NULL, NULL,
+                                   &descriptor) == ERROR_SUCCESS &&
+                   (IsWellKnownSid(owner, WinBuiltinAdministratorsSid) || IsWellKnownSid(owner, WinLocalSystemSid));
+    if (descriptor != NULL)
+    {
+        LocalFree(descriptor);
+    }
+    CloseHandle(folder);
+    return isOwned;
+}
+
+// The rights that a program of this user has after he has allowed it in the question of Windows. Windows
+// keeps them as the other half of his logon. With "Administrator protection" it makes a new logon of another
+// account for each such program. That is ERROR_NOT_SUPPORTED here.
+static BOOL query_administrator_token(DWORD dwSessionId, LPHANDLE lphUserToken, DWORD *pDwTokenPid)
+{
+    HANDLE hToken = NULL;
+    if (!query_logged_on_user_token(dwSessionId, &hToken, pDwTokenPid))
+    {
+        return FALSE;
+    }
+    TOKEN_ELEVATION_TYPE elevation;
+    DWORD returned = 0;
+    if (!GetTokenInformation(hToken, TokenElevationType, &elevation, sizeof(elevation), &returned))
+    {
+        DWORD error = GetLastError();
+        CloseHandle(hToken);
+        SetLastError(error);
+        return FALSE;
+    }
+    if (elevation == TokenElevationTypeLimited)
+    {
+        TOKEN_LINKED_TOKEN linked = {};
+        BOOL found = GetTokenInformation(hToken, TokenLinkedToken, &linked, sizeof(linked), &returned);
+        DWORD error = GetLastError();
+        if (found && !tokens_have_same_user(hToken, linked.LinkedToken))
+        {
+            CloseHandle(linked.LinkedToken);
+            found = FALSE;
+            error = ERROR_NOT_SUPPORTED;
+        }
+        CloseHandle(hToken);
+        if (found && !administrator_owns_the_drives(linked.LinkedToken))
+        {
+            CloseHandle(linked.LinkedToken);
+            found = FALSE;
+            error = ERROR_INVALID_OWNER;
+        }
+        if (!found)
+        {
+            SetLastError(error);
+            return FALSE;
+        }
+        hToken = linked.LinkedToken;
+    }
+    if (!token_session_matches(hToken, dwSessionId) || !token_has_administrator_rights(hToken))
+    {
+        CloseHandle(hToken);
+        SetLastError(ERROR_ELEVATION_REQUIRED);
+        return FALSE;
+    }
+    *lphUserToken = hToken;
     return TRUE;
 }
 
@@ -364,7 +511,15 @@ private:
 // START the app as system
 extern "C"
 {
-    BOOL GetSessionUserTokenWin(OUT LPHANDLE lphUserToken, DWORD dwSessionId, BOOL as_user, DWORD *pDwTokenPid)
+    // Whose rights a process gets. `SessionRights` in windows.rs has the same numbers.
+    enum SessionRights : DWORD
+    {
+        RightsOfSystem = 0,
+        RightsOfUser = 1,
+        RightsOfAdministrator = 2,
+    };
+
+    BOOL GetSessionUserTokenWin(OUT LPHANDLE lphUserToken, DWORD dwSessionId, DWORD rights, DWORD *pDwTokenPid)
     {
         if (lphUserToken == NULL)
         {
@@ -372,11 +527,17 @@ extern "C"
             return FALSE;
         }
         *lphUserToken = NULL;
-        if (as_user)
+        switch (rights)
         {
+        case RightsOfSystem:
+            return query_trusted_winlogon_token(dwSessionId, lphUserToken, pDwTokenPid);
+        case RightsOfUser:
             return query_logged_on_user_token(dwSessionId, lphUserToken, pDwTokenPid);
+        case RightsOfAdministrator:
+            return query_administrator_token(dwSessionId, lphUserToken, pDwTokenPid);
         }
-        return query_trusted_winlogon_token(dwSessionId, lphUserToken, pDwTokenPid);
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
     }
 
     bool is_windows_server()
@@ -393,7 +554,7 @@ extern "C"
                             LPCWSTR cmd,
                             LPCWSTR currentDirectory,
                             DWORD dwSessionId,
-                            BOOL as_user,
+                            DWORD rights,
                             BOOL show,
                             LPCWSTR extraEnvironment,
                             HANDLE hJob,
@@ -413,7 +574,7 @@ extern "C"
         }
         *pProcessId = 0;
         *pDwTokenPid = 0;
-        if (GetSessionUserTokenWin(&hToken, dwSessionId, as_user, pDwTokenPid))
+        if (GetSessionUserTokenWin(&hToken, dwSessionId, rights, pDwTokenPid))
         {
             STARTUPINFOEXW si;
             ZeroMemory(&si, sizeof si);
@@ -436,7 +597,10 @@ extern "C"
             LPVOID lpEnvironment = NULL;
             DWORD dwCreationFlags = DETACHED_PROCESS;
             std::vector<wchar_t> mergedEnvironment;
-            if (!CreateEnvironmentBlock(&lpEnvironment, hToken, FALSE))
+            // Every program of the user can change his variables, so none of them reaches a process with more
+            // rights. It gets those of the computer.
+            HANDLE variablesOf = rights == RightsOfAdministrator ? NULL : hToken;
+            if (!CreateEnvironmentBlock(&lpEnvironment, variablesOf, FALSE))
             {
                 DWORD error = GetLastError();
                 CloseHandle(hToken);

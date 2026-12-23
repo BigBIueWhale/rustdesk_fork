@@ -26,4 +26,25 @@ if [ -e /usr/share/rustdesk/files/systemd/rustdesk.service ] && grep -q '/rustde
     if [ "$apt" -gt 1 ]; then kill "$apt"; fi
 fi
 
+# The same script deletes the command and the unit. Until the preinst script of this package has them back on the disk, a
+# power cut would leave a computer on which nothing starts. Then, and only then, this unit starts the old version. The preinst
+# script deletes it.
+if [ -e /usr/share/rustdesk/files/systemd/rustdesk.service ] && [ -d /run/systemd/system ] &&
+    systemctl is-enabled --quiet rustdesk.service 2>/dev/null; then
+    units=/etc/systemd/system guard=rustdesk-update-guard.service
+    # One of the conditions with a bar has to hold.
+    conditions='ConditionPathExists=/usr/share/rustdesk/rustdesk
+ConditionPathExists=|!/usr/bin/rustdesk
+ConditionFileNotEmpty=|!/usr/lib/systemd/system/rustdesk.service'
+    # Only hardened.1 also switches the service off.
+    if grep -qs 'systemctl disable' /var/lib/dpkg/info/rustdesk.prerm; then
+        conditions="$conditions
+ConditionPathExists=|!$units/multi-user.target.wants/rustdesk.service"
+    fi
+    if { echo '[Unit]'; echo "$conditions"; sed -e '/^\[Unit\]$/d' -e '/^ExecStop=/d' -e 's,/usr/bin/rustdesk,/usr/share/rustdesk/rustdesk,' \
+        /usr/share/rustdesk/files/systemd/rustdesk.service; } >"$units/$guard" && mkdir -p "$units/multi-user.target.wants" &&
+        ln -sf "../$guard" "$units/multi-user.target.wants/$guard" && sync -f "$units"; then :
+    else echo 'rustdesk: A power cut in the first moments of this update could leave no RustDesk running.' >&2; fi
+fi
+
 exit 0

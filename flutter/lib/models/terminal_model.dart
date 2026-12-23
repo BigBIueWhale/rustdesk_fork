@@ -56,6 +56,20 @@ class TerminalModel with ChangeNotifier {
 
   void Function(int w, int h, int pw, int ph)? onResizeExternal;
 
+  // The columns and rows that the remote computer knows.
+  (int, int)? _toldSize;
+  final Future<void> Function(int cols, int rows) _sendSize;
+
+  Future<void> _tellSize(int cols, int rows) async {
+    if (!_isCurrent || _toldSize == (cols, rows)) return;
+    _toldSize = (cols, rows);
+    try {
+      await _sendSize(cols, rows);
+    } catch (e) {
+      debugPrint('[TerminalModel] Error resizing terminal: $e');
+    }
+  }
+
   Future<void> _handleInput(String data) async {
     if (!_isCurrent) return;
     // Soft keyboards (notably iOS) emit '\n' when Enter is pressed, while a
@@ -81,6 +95,7 @@ class TerminalModel with ChangeNotifier {
 
   TerminalModel(this.parent, this.terminalId,
       {Future<void> Function(String data)? sendInput,
+      Future<void> Function(int cols, int rows)? sendSize,
       String Function(String text)? translateText,
       Stopwatch Function() stopwatch = Stopwatch.new})
       : id = parent.id,
@@ -91,6 +106,13 @@ class TerminalModel with ChangeNotifier {
                   sessionId: parent.sessionId,
                   terminalId: terminalId,
                   data: data,
+                )),
+        _sendSize = sendSize ??
+            ((cols, rows) => bind.sessionResizeTerminal(
+                  sessionId: parent.sessionId,
+                  terminalId: terminalId,
+                  rows: rows,
+                  cols: cols,
                 )) {
     terminal = Terminal(maxLines: 10000);
     terminalController = TerminalController();
@@ -119,19 +141,7 @@ class TerminalModel with ChangeNotifier {
           _scheduleMarkViewReady();
         }
 
-        if (_isCurrent && _terminalOpened) {
-          // Notify remote terminal of resize
-          try {
-            await bind.sessionResizeTerminal(
-              sessionId: parent.sessionId,
-              terminalId: terminalId,
-              rows: h,
-              cols: w,
-            );
-          } catch (e) {
-            debugPrint('[TerminalModel] Error resizing terminal: $e');
-          }
-        }
+        if (_terminalOpened) await _tellSize(w, h);
       } else {
         debugPrint(
             '[TerminalModel] Invalid terminal dimensions: ${w}x$h (pixel: ${pw}x$ph)');
@@ -212,6 +222,7 @@ class TerminalModel with ChangeNotifier {
 
     debugPrint(
         '[TerminalModel] Opening terminal $terminalId, sessionId: ${parent.sessionId}, size: ${cols}x$rows');
+    _toldSize = (cols, rows);
     try {
       await bind
           .sessionOpenTerminal(
@@ -379,6 +390,8 @@ class TerminalModel with ChangeNotifier {
       final generation = Object();
       _openGeneration = generation;
       _terminalOpened = true;
+      // With a saved password the login can be faster than the first layout of the window.
+      unawaited(_tellSize(terminal.viewWidth, terminal.viewHeight));
 
       // On reconnect, the server may replay recent output. That replay can include
       // terminal queries like DSR/DA; xterm answers them through onOutput as

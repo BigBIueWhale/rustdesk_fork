@@ -38,6 +38,7 @@ CONFFILE_PATHS = (
 )
 DATA_EXECUTABLES = {
     "./etc/init.d/rustdesk",
+    "./usr/lib/rustdesk-fork/way-back",
     "./usr/share/rustdesk/files/manual/rustdesk-service",
     "./usr/share/rustdesk/files/openrc/rustdesk",
     "./usr/share/rustdesk/files/runit/run",
@@ -97,6 +98,7 @@ DATA_REQUIRED_FILES = {
     "./usr/lib/systemd/system/rustdesk.service",
     "./usr/lib/udev/rules.d/60-rustdesk.rules",
     "./usr/lib/rustdesk-fork/libxdo.so.3",
+    "./usr/lib/rustdesk-fork/way-back",
     "./usr/share/applications/rustdesk-link.desktop",
     "./usr/share/applications/rustdesk.desktop",
     "./usr/share/icons/hicolor/256x256/apps/rustdesk.png",

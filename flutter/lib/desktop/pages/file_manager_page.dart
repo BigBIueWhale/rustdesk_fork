@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter_hbb/common/widgets/administrator_rights.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/popup_menu_position.dart';
@@ -69,6 +70,13 @@ class FileManagerPage extends StatefulWidget {
 
   FFI get ffi => (_lastState.value! as _FileManagerPageState)._ffi;
 
+  /// Returns when the other computer knows that the session is over. With its last window the program can end. If it
+  /// were faster, the other computer would wait for this one to come back, for minutes.
+  Future<void> prepareForRemoval() async {
+    final state = _lastState.value;
+    if (state is _FileManagerPageState) await state._closeSession();
+  }
+
   @override
   State<StatefulWidget> createState() {
     final state = _FileManagerPageState();
@@ -87,6 +95,7 @@ class _FileManagerPageState extends State<FileManagerPage>
 
   late FFI _ffi;
   late final SessionID _sessionId;
+  Future<void>? _closing;
 
   FileModel get model => _ffi.fileModel;
   JobController get jobController => model.jobController;
@@ -114,28 +123,30 @@ class _FileManagerPageState extends State<FileManagerPage>
     WidgetsBinding.instance.addObserver(this);
   }
 
+  Future<void> _closeSession() => _closing ??= () async {
+        try {
+          try {
+            await model.close(_sessionId);
+          } catch (error, stackTrace) {
+            debugPrint('Failed to close file model session $_sessionId: $error');
+            debugPrintStack(stackTrace: stackTrace);
+          }
+          await _ffi.close(expectedSessionId: _sessionId);
+        } catch (error, stackTrace) {
+          debugPrint('Failed to finish file session $_sessionId cleanup: $error');
+          debugPrintStack(stackTrace: stackTrace);
+        } finally {
+          if (_ffi.sessionId == _sessionId) {
+            _ffi.dialogManager.dismissAll();
+          }
+          Get.delete<FFI>(tag: 'ft_${widget.id}');
+        }
+      }();
+
   @override
   void dispose() {
     WakelockManager.disable(_uniqueKey);
-    unawaited(() async {
-      try {
-        try {
-          await model.close(_sessionId);
-        } catch (error, stackTrace) {
-          debugPrint('Failed to close file model session $_sessionId: $error');
-          debugPrintStack(stackTrace: stackTrace);
-        }
-        await _ffi.close(expectedSessionId: _sessionId);
-      } catch (error, stackTrace) {
-        debugPrint('Failed to finish file session $_sessionId cleanup: $error');
-        debugPrintStack(stackTrace: stackTrace);
-      } finally {
-        if (_ffi.sessionId == _sessionId) {
-          _ffi.dialogManager.dismissAll();
-        }
-        Get.delete<FFI>(tag: 'ft_${widget.id}');
-      }
-    }());
+    unawaited(_closeSession());
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -418,6 +429,39 @@ class FileManagerView extends StatefulWidget {
   State<StatefulWidget> createState() => _FileManagerViewState();
 }
 
+/// The buttons above a list of files. In a narrow window "Send" and "Receive" move below the others, so that they cover none.
+class FileButtons extends StatelessWidget {
+  const FileButtons(
+      {super.key,
+      required this.isLocal,
+      required this.buttons,
+      required this.send});
+
+  final bool isLocal;
+  final List<Widget> buttons;
+  final List<Widget> send;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: double.infinity,
+        child: Wrap(
+          textDirection: isLocal ? TextDirection.ltr : TextDirection.rtl,
+          // In languages from right to left the buttons stand beside "Send", so that the menu of the last one fits below it.
+          alignment: Directionality.of(context) == TextDirection.ltr
+              ? WrapAlignment.spaceBetween
+              : WrapAlignment.end,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Wrap(children: buttons),
+            Wrap(
+                textDirection: isLocal ? TextDirection.ltr : TextDirection.rtl,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: send),
+          ],
+        ),
+      );
+}
+
 class _FileManagerViewState extends State<FileManagerView> {
   static const _dividerThickness = 1.0;
   static const _dividerPadding = EdgeInsets.all(1.0);
@@ -582,7 +626,10 @@ class _FileManagerViewState extends State<FileManagerView> {
                       Text(isLocal
                               ? translate("Local Computer")
                               : translate("Remote Computer"))
-                          .marginOnly(left: 8.0)
+                          .marginOnly(left: 8.0),
+                      if (!isLocal)
+                        AdministratorSign(_ffi.ffiModel)
+                            .marginOnly(left: 8.0)
                     ],
                   ),
                   preferredSize: Size(double.infinity, 70))
@@ -748,169 +795,164 @@ class _FileManagerViewState extends State<FileManagerView> {
               ),
             ],
           ),
-          Row(
-            textDirection: isLocal ? TextDirection.ltr : TextDirection.rtl,
-            children: [
-              Expanded(
-                child: Row(
-                  mainAxisAlignment:
-                      isLocal ? MainAxisAlignment.start : MainAxisAlignment.end,
-                  children: [
-                    MenuButton(
-                      tooltip: translate('Home'),
-                      padding: EdgeInsets.only(
-                        right: 3,
-                      ),
-                      onPressed: () {
-                        controller.goToHomeDirectory(
-                            expectedSessionId: expectedSessionId);
-                      },
-                      child: SvgPicture.asset(
-                        "assets/home.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
-                      color: Theme.of(context).cardColor,
-                      hoverColor: Theme.of(context).hoverColor,
-                    ),
-                    MenuButton(
-                      tooltip: translate('Create Folder'),
-                      onPressed: () {
-                        if (!isCurrentSession) return;
-                        final directoryPath = controller.directory.value.path;
-                        final targetIsWindows =
-                            controller.options.value.isWindows;
-                        final name = TextEditingController();
-                        String? errorText;
-                        final dialog =
-                            _ffi.dialogManager.show((setState, close, context) {
-                          submit() async {
-                            if (!isCurrentSession) return;
-                            if (name.value.text.isNotEmpty) {
-                              if (!PathUtil.validName(name.value.text,
-                                  targetIsWindows)) {
-                                setState(() {
-                                  errorText = translate("Invalid folder name");
-                                });
-                                return;
-                              }
-                              late final bool created;
-                              try {
-                                created = await controller.createDir(PathUtil.join(
-                                  directoryPath,
-                                  name.value.text,
-                                  targetIsWindows,
-                                ), expectedSessionId: expectedSessionId);
-                              } catch (e) {
-                                if (!mounted ||
-                                    !_ffi.isCurrentSession(
-                                        expectedSessionId)) return;
-                                setState(() {
-                                  errorText = e.toString();
-                                });
-                                return;
-                              }
-                              if (!created ||
-                                  !mounted ||
-                                  !_ffi.isCurrentSession(
-                                      expectedSessionId)) return;
-                              close();
-                            }
-                          }
-
-                          cancel() => close(false);
-                          return CustomAlertDialog(
-                            title: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                SvgPicture.asset("assets/folder_new.svg",
-                                    colorFilter: svgColor(MyTheme.accent)),
-                                Text(
-                                  translate("Create Folder"),
-                                ).paddingOnly(
-                                  left: 10,
-                                ),
-                              ],
-                            ),
-                            content: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                TextFormField(
-                                  decoration: InputDecoration(
-                                    labelText: translate(
-                                      "Please enter the folder name",
-                                    ),
-                                    errorText: errorText,
-                                  ),
-                                  controller: name,
-                                  autofocus: true,
-                                  onChanged: (_) {
-                                    if (errorText != null &&
-                                        mounted &&
-                                        isCurrentSession) {
-                                      setState(() {
-                                        errorText = null;
-                                      });
-                                    }
-                                  },
-                                ),
-                              ],
-                            ),
-                            actions: [
-                              dialogButton(
-                                "Cancel",
-                                icon: Icon(Icons.close_rounded),
-                                onPressed: cancel,
-                                isOutline: true,
-                              ),
-                              dialogButton(
-                                "Ok",
-                                icon: Icon(Icons.done_rounded),
-                                onPressed: submit,
-                              ),
-                            ],
-                            onSubmit: submit,
-                            onCancel: cancel,
-                          );
-                        });
-                        unawaited(dialog.whenComplete(name.dispose));
-                      },
-                      child: SvgPicture.asset(
-                        "assets/folder_new.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
-                      color: Theme.of(context).cardColor,
-                      hoverColor: Theme.of(context).hoverColor,
-                    ),
-                    Obx(() => MenuButton(
-                          tooltip: translate('Delete'),
-                          onPressed: SelectedItems.valid(selectedItems.items)
-                              ? () async {
-                                  if (!isCurrentSession) return;
-                                  final completed = await (controller
-                                      .removeAction(selectedItems,
-                                          expectedSessionId:
-                                              expectedSessionId));
-                                  if (!completed ||
-                                      !mounted ||
-                                      !_ffi.isCurrentSession(
-                                          expectedSessionId)) return;
-                                  selectedItems.clear();
-                                }
-                              : null,
-                          child: SvgPicture.asset(
-                            "assets/trash.svg",
-                            colorFilter: svgColor(
-                                Theme.of(context).tabBarTheme.labelColor),
-                          ),
-                          color: Theme.of(context).cardColor,
-                          hoverColor: Theme.of(context).hoverColor,
-                        )),
-                    menu(isLocal: isLocal),
-                  ],
+          FileButtons(
+            isLocal: isLocal,
+            buttons: [
+              MenuButton(
+                tooltip: translate('Home'),
+                padding: EdgeInsets.only(
+                  right: 3,
                 ),
+                onPressed: () {
+                  controller.goToHomeDirectory(
+                      expectedSessionId: expectedSessionId);
+                },
+                child: SvgPicture.asset(
+                  "assets/home.svg",
+                  colorFilter:
+                      svgColor(Theme.of(context).tabBarTheme.labelColor),
+                ),
+                color: Theme.of(context).cardColor,
+                hoverColor: Theme.of(context).hoverColor,
               ),
+              MenuButton(
+                tooltip: translate('Create Folder'),
+                onPressed: () {
+                  if (!isCurrentSession) return;
+                  final directoryPath = controller.directory.value.path;
+                  final targetIsWindows =
+                      controller.options.value.isWindows;
+                  final name = TextEditingController();
+                  String? errorText;
+                  final dialog =
+                      _ffi.dialogManager.show((setState, close, context) {
+                    submit() async {
+                      if (!isCurrentSession) return;
+                      if (name.value.text.isNotEmpty) {
+                        if (!PathUtil.validName(name.value.text,
+                            targetIsWindows)) {
+                          setState(() {
+                            errorText = translate("Invalid folder name");
+                          });
+                          return;
+                        }
+                        late final bool created;
+                        try {
+                          created = await controller.createDir(PathUtil.join(
+                            directoryPath,
+                            name.value.text,
+                            targetIsWindows,
+                          ), expectedSessionId: expectedSessionId);
+                        } catch (e) {
+                          if (!mounted ||
+                              !_ffi.isCurrentSession(
+                                  expectedSessionId)) return;
+                          setState(() {
+                            errorText = fileErrorText(e);
+                          });
+                          return;
+                        }
+                        if (!created ||
+                            !mounted ||
+                            !_ffi.isCurrentSession(
+                                expectedSessionId)) return;
+                        close();
+                      }
+                    }
+
+                    cancel() => close(false);
+                    return CustomAlertDialog(
+                      title: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          SvgPicture.asset("assets/folder_new.svg",
+                              colorFilter: svgColor(MyTheme.accent)),
+                          Text(
+                            translate("Create Folder"),
+                          ).paddingOnly(
+                            left: 10,
+                          ),
+                        ],
+                      ),
+                      content: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          TextFormField(
+                            decoration: InputDecoration(
+                              labelText: translate(
+                                "Please enter the folder name",
+                              ),
+                              errorText: errorText,
+                              errorMaxLines: 5,
+                            ),
+                            controller: name,
+                            autofocus: true,
+                            onChanged: (_) {
+                              if (errorText != null &&
+                                  mounted &&
+                                  isCurrentSession) {
+                                setState(() {
+                                  errorText = null;
+                                });
+                              }
+                            },
+                          ),
+                        ],
+                      ),
+                      actions: [
+                        dialogButton(
+                          "Cancel",
+                          icon: Icon(Icons.close_rounded),
+                          onPressed: cancel,
+                          isOutline: true,
+                        ),
+                        dialogButton(
+                          "Ok",
+                          icon: Icon(Icons.done_rounded),
+                          onPressed: submit,
+                        ),
+                      ],
+                      onSubmit: submit,
+                      onCancel: cancel,
+                    );
+                  });
+                  unawaited(dialog.whenComplete(name.dispose));
+                },
+                child: SvgPicture.asset(
+                  "assets/folder_new.svg",
+                  colorFilter:
+                      svgColor(Theme.of(context).tabBarTheme.labelColor),
+                ),
+                color: Theme.of(context).cardColor,
+                hoverColor: Theme.of(context).hoverColor,
+              ),
+              Obx(() => MenuButton(
+                    tooltip: translate('Delete'),
+                    onPressed: SelectedItems.valid(selectedItems.items)
+                        ? () async {
+                            if (!isCurrentSession) return;
+                            final completed = await (controller
+                                .removeAction(selectedItems,
+                                    expectedSessionId:
+                                        expectedSessionId));
+                            if (!completed ||
+                                !mounted ||
+                                !_ffi.isCurrentSession(
+                                    expectedSessionId)) return;
+                            selectedItems.clear();
+                          }
+                        : null,
+                    child: SvgPicture.asset(
+                      "assets/trash.svg",
+                      colorFilter: svgColor(
+                          Theme.of(context).tabBarTheme.labelColor),
+                    ),
+                    color: Theme.of(context).cardColor,
+                    hoverColor: Theme.of(context).hoverColor,
+                  )),
+              menu(isLocal: isLocal),
+            ],
+            send: [
               if (isWeb)
                 Obx(() => ElevatedButton.icon(
                       style: ButtonStyle(
@@ -1065,7 +1107,8 @@ class _FileManagerViewState extends State<FileManagerView> {
   }
 
   Widget menu({bool isLocal = false}) {
-    final List<MenuEntryBase<String>> items = [
+    // Made when it is opened, because only then it is known what the computer can do.
+    List<MenuEntryBase<String>> makeItems() => [
       MenuEntrySwitch<String>(
         switchType: SwitchType.scheckbox,
         text: translate("Show Hidden Files"),
@@ -1079,6 +1122,15 @@ class _FileManagerViewState extends State<FileManagerView> {
         padding: kDesktopMenuPadding,
         dismissOnClicked: true,
       ),
+      if (!isLocal && _ffi.ffiModel.pi.platform == kPeerPlatformWindows)
+        MenuEntrySwitch<String>(
+          switchType: SwitchType.scheckbox,
+          text: translate(AdministratorRights.label),
+          getter: () => AdministratorRights.ofFiles.areChosen(_ffi),
+          setter: (bool v) => AdministratorRights.ofFiles.choose(_ffi, v),
+          padding: kDesktopMenuPadding,
+          dismissOnClicked: true,
+        ),
       MenuEntryButton(
           childBuilder: (style) => Text(translate("Select All"), style: style),
           proc: () {
@@ -1110,7 +1162,7 @@ class _FileManagerViewState extends State<FileManagerView> {
           mod_menu.showMenu(
             context: context,
             position: popupMenuPosition(context, offset),
-            items: items
+            items: makeItems()
                 .map(
                   (e) => e.build(
                     context,

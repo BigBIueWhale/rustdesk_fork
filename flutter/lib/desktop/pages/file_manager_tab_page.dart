@@ -35,6 +35,10 @@ class _FileManagerTabPageState extends State<FileManagerTabPage> {
       WindowController.fromWindowId(windowId())
           .setTitle(getWindowNameWithId(id));
     };
+    tabController.onBeforeRemove = (tab, _) async {
+      final page = tab.page;
+      if (page is FileManagerPage) await page.prepareForRemoval();
+    };
     tabController.onRemoved = (_, id) => onRemoveId(id);
     tabController.add(TabInfo(
         key: params['id'],
@@ -79,7 +83,7 @@ class _FileManagerTabPageState extends State<FileManagerTabPage> {
               connToken: args['connToken'],
             )));
       } else if (call.method == "onDestroy") {
-        tabController.clear();
+        await tabController.closeAll();
       } else if (call.method == kWindowActionRebuild) {
         reloadCurrentWindow();
       }
@@ -134,7 +138,7 @@ class _FileManagerTabPageState extends State<FileManagerTabPage> {
     if (connLength == 1) {
     }
     if (connLength <= 1) {
-      tabController.clear();
+      await tabController.closeAll();
       return true;
     } else {
       final bool res;
@@ -145,7 +149,7 @@ class _FileManagerTabPageState extends State<FileManagerTabPage> {
         res = await closeConfirmDialog();
       }
       if (res) {
-        tabController.clear();
+        await tabController.closeAll();
       }
       return res;
     }

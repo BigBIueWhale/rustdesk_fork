@@ -65,8 +65,8 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
   restart of the service: none was refused
 - the chat in both directions with long, Hebrew and multi-line messages, copying out of it, and the restart from the viewer
 - the update from the published `hardened.1` and `.5`, also in the RustDesk terminal: the connection was back after 5 to 10 seconds, and the
-  former passwords went on opening the desktop of their accounts. With the power cut from 0.05 seconds after the start of the unpacking on, the
-  old or the new version ran after the boot.
+  former passwords went on opening the desktop of their accounts. With the power cut at a dozen points of it, also while `hardened.5` had deleted its own
+  service, the old or the new version ran after the boot, and one command finished the update.
 
 A Windows 11 and a Debian 12 computer, each controlling the other:
 
@@ -76,7 +76,19 @@ A Windows 11 and a Debian 12 computer, each controlling the other:
 - a restart, the login screen, logging in over the connection, the lock screen, another user, Ctrl+Alt+Del, and the question for
   administrator rights, answered from the other computer
 - a server process that was killed while new connections came every 50 ms: none was refused
-- the sound and the camera of the Windows computer, seen and heard from Linux
+- the sound and the camera of the Windows computer, seen and heard from Linux; a voice call in both directions
+- the file manager from Windows to Linux over a line of 10 Mbit/s: 200 MB, 5,000 small files, two downloads of which one was cancelled, and the
+  cable out for ten seconds; a tunnel with 300 MB
+- the file manager and the terminal of Windows with ordinary and with administrator rights: files and folders below `Program Files`, one with a
+  path of 382 characters, created, renamed and deleted, an installer started in the terminal, and the files three seconds after a restart. A
+  standard user gets ordinary rights and reads why. Nothing of a session runs on after it.
+- folders with empty ones inside, in both directions, and paths above 259 characters by copy and paste
+- a session that somebody at the computer has ended, and "Reconnect"
+- privacy mode while the user logs off and another one logs on, with Ctrl+P typed by the viewer and pressed at the computer
+- a recording of two monitors one after the other, one of them with another resolution in between: one file for each size of the picture
+- a second monitor that was plugged in, chosen, given another resolution and unplugged while it was on view
+- a viewer that comes back by itself after 77 seconds without a network
+- a connection manager that was killed or hung: files copied before can still be pasted, and newer text stays
 - setting the password: in the window that asks for administrator rights, with these rights refused, with a weak password, and as a standard
   user who enters the name of an administrator
 - a standard user who tries to read the settings, to replace files of the program, to stop or change the service, to end its processes, to set
@@ -99,6 +111,9 @@ A Windows 11 and a Debian 12 computer, each controlling the other:
   and a viewer could connect. The log says how many visitors it left out, and keeps what was written before.
 - a package that Windows Installer takes for older than the installed files: it reports success and removes the program. Setup notices that and
   installs once more.
+- an update of the MSI, good or failing, while another program has the service open, as the window "Services" does: the service stays, and after a
+  failure the version before runs again with all its files and its firewall rule. Before, Windows deleted the service then, and nobody could
+  connect any more.
 
 What was found there and is still wrong:
 
@@ -154,6 +169,19 @@ directions.
   the new password, never one that counts as both, and logins do not wait while an account removes its own. (tested)
 - After `apt purge` of `hardened.1` to `.6`, the former password stays in the settings of the accounts, where it opens nothing. Nobody notices if the
   owner then sets the same one. The guide says that he should not.
+- If the server process of a desktop on Linux fails three times in a row, hangs twice, or the service itself crashes three times, the next server runs
+  without this desktop, as the same user and with the same password: the terminal and the files work, the picture does not, and the viewer says so.
+  When nobody has been connected for ten minutes and no terminal is open, not even one without its viewer, the desktop is tried again. Each failure
+  doubles this time, up to a day, until the desktop has worked for five minutes or another session comes to the screen: nobody can connect for some
+  seconds while a server ends at the desktop, and for a minute while one hangs there. (used on Debian 12 and, at the login screen of GDM on Wayland,
+  on Ubuntu 24.04, both also with the password of `hardened.5`)
+- An update on Linux that does not serve gives its place back to the version before it. Before the new service opens anything for others, it logs
+  in to a server process of its own with the stored password. If that has not worked after five minutes, because the program ends, hangs, refuses the
+  password, does not find it or cannot open its port, the former version comes back with its settings. So it does if a power cut has left
+  half of the new files. Once the login has worked, nothing leads back, whatever crashes later. No other account can reach the
+  service before, so none can cause a way back, except by taking all memory or processor time for five minutes. The start page, a message in the
+  viewer and the log say what happened. (used on Debian 12 with ten kinds of faulty versions, from `hardened.1`, `.5` and `.7`, with the power cut
+  at many points of the update and of the way back, a full disk, 3 % of one processor, and two updates in a row; from `.5` and `.7` also on Ubuntu 24.04, from `.7` on 26.04)
 - The old version ends everything in its RustDesk terminal when it is updated. If `apt` runs there, the new package starts the
   same command once more outside of it before anything has changed. `dpkg -i` cannot do that, nor can `apt` without `apt-utils`:
   then nobody can connect until a restart. The viewer says so in every terminal that it opens on such a computer. (used on
@@ -194,6 +222,11 @@ directions.
 
 **Open.**
 
+- An update on Linux that has let its owner log in once stays, also if it fails with the first picture or expects another value for the same
+  password. Without systemd there is no way back at all. On Windows only the setup program has one, for `hardened.1` to `.6`, and on macOS
+  there is none.
+- When `hardened.1` or `.5` has come back, it cannot say so itself. The log does, and a line that a new viewer puts into each terminal (compiled). Do not run `apt autoremove` then: it
+  removes libraries that only the old version needs.
 - On macOS, any local account can occupy two sockets of the service (`run_service_ipc` in `src/ipc.rs`) and so delay a
   change of the password. The account has to be checked before a place is taken, as on Linux.
 - If the disk is full when the second copy of a new password is written, there is none until the next start.
@@ -264,9 +297,10 @@ control only. (tested on Linux; read elsewhere)
   Meanwhile there are no chat, no calls and, on Windows, no clipboard from there and no pasting of files into it, and somebody at the
   computer sees the number of connections only at the tray icon and can end none. A file transfer needs the manager, which reads and
   writes with the rights of the user, and ends. (tested)
-- A manager that cannot be reached for 45 seconds is ended before the next one starts, also under other sessions. (tested) One that hangs
-  after its start still seems to be reached, because the system takes the connection for it: on Linux each time, on Windows for the first
-  session, and the next one replaces it. Until then a file transfer waits without an answer, and only the viewer can end a running call.
+- A manager is reached when it has answered the login of a session. One that has answered nobody for 45 seconds is ended, also under other
+  sessions, and the next one gets twice as long, up to 12 minutes, so that a slow computer does not lose it each time. (tested; used on
+  Windows with a manager that could not be reached) A file transfer waits that long and then ends, and the viewer connects again. A
+  manager that hangs later is noticed by the next session; until then only the viewer can end a running call.
 - After another manager has taken the place of a lost one, files that the viewer had copied can still be pasted into Windows, unless
   something else was copied since. (tested) What somebody copies in Windows itself just while there is none, they replace.
 - The connection manager stays with a server that answers late, as on a computer that swaps, and ends only after ten missing answers in a
@@ -315,8 +349,6 @@ control only. (tested on Linux; read elsewhere)
   connection has broken.
 - What waits for a new connection stays readable in the memory of the program for up to 5 minutes.
 - For ten minutes after a change of the password, 100 terminals of the former one can keep a new terminal out.
-- A host that lists no display at all, as Windows can for a moment, ends the login of a viewer with "Failed to establish the initial
-  display owner" instead of "No displays" (`bind_initial_display_owner` in `src/flutter.rs`). (read)
 
 ## Picture
 
@@ -369,8 +401,8 @@ while input still worked is corrected: it needed a slow viewer without texture r
 ## Keyboard and mouse
 
 **Works on Linux** (tested, used): the session under the pointer has the keyboard, and only while its window has the
-focus. What is typed into another window stays there. Touch screens and viewers inside of a virtual machine work. View-only
-sessions take no keys.
+focus. What is typed into another window stays there. A click into a dialog over the picture does not take the keyboard
+away. Touch screens and viewers inside of a virtual machine work. View-only sessions take no keys.
 
 - Mode "map", the default, presses the same keys there: what appears depends on the layout of the remote computer. "Translate" and
   "legacy" send the characters, for computers with different layouts. In "map", the remote Caps Lock follows the viewer's.
@@ -419,8 +451,9 @@ sessions take no keys.
 **Open.**
 
 - Pictures above 32 MiB, large texts and thousands of files between Windows and Linux: never used.
-- A path of more than 259 characters inside of a copied folder cannot be pasted; it is left out and named. The format of the
-  list is that of Windows and has no more room. The file transfer has no such limit.
+- A path of more than 259 characters inside of a copied folder can be pasted on Linux and macOS, also if it was copied on Windows. (used
+  on Linux) On Windows it is left out and named, because the Explorer takes the list in a format that has no more room. The file
+  transfer has no such limit.
 - What was copied on a controlled computer or phone before the login does not come to the viewer. The host only reports
   what is copied from then on, and the clip that the viewer brings replaces the older one.
 - A controlled phone sends its clipboard only while Input Control is on and the screen is unlocked. Pictures stay on it.
@@ -447,7 +480,7 @@ sessions take no keys.
   destination for up to 14 days. Only cancelling the transfer, or an error of the file itself, removes it. (tested, not yet
   used)
 - A transfer does its next step as soon as the line has taken the last one. A Windows host reads a file only as fast as the line
-  takes it. (tested on Linux, where the same code runs; not yet run on Windows)
+  takes it. (used)
 - Small files are written to the drive in groups. After a power failure, a file that has its name has its content.
 - A file that appears under the same name during a transfer stays, and the new one becomes `name (1)`. A transfer that goes on
   by itself does not replace what was changed at the destination since it began, also after "overwrite all": such a file
@@ -485,7 +518,8 @@ sessions take no keys.
 - When the cancellation of a transfer fails, the button does nothing visible.
 - Never run: NTFS and shares on Windows, NFS, shared storage on Android, macOS.
 - *Still refused, on purpose:* on Windows, a process with administrator rights does not follow a link that other accounts can
-  change, if it leads to a directory that they cannot change. On Unix, root does not follow another user's link to a directory
+  change, if it leads to a directory that they cannot change; the user himself counts as another one, because his programs
+  without these rights have the same account. On Unix, root does not follow another user's link to a directory
   that is not his. Another account could lead the receiver elsewhere. The direct path works.
 
 ## Terminal, tunnels and other functions
@@ -497,6 +531,8 @@ sessions take no keys.
 - Tunnels to any address that the host reaches, encrypted, several mappings per computer. Remote Desktop through a tunnel.
 - A connection that the system cannot hand over, as on Windows when a program resets it early, or without free descriptors, does not end
   the tunnel and its other connections. A tunnel that can accept nothing for good ends after some seconds and says so. (tested on Linux)
+- A recording is one file, also when the encoder of the host starts anew or the viewer goes over to another monitor. Only another picture size
+  or codec begins a new one, because a file has one of each. (used with a Windows host) The host records each monitor by itself, while somebody watches it. (tested)
 - Camera, recording on both sides, chat, voice calls, screenshots, whiteboard, blocking of local input, changing the
   resolution on X11. All of them ran in component tests or older builds on Linux; none has been used in the current program.
 - Whatever a program prints, the window of the terminal stays usable, and everyday programs look right. The program on the host
@@ -691,10 +727,21 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   another account could have put there. Its pipes are below a prefix that only administrators can create.
 - `hardened.1` also put the password into the settings of the user who had set it, where each of his programs can read it. As soon as the
   service has the password, the programs of RustDesk that this user runs remove it there, and from what is left of damaged settings. For
-  another account that happens at its next logon. (tested) Whoever has read it before still knows it; only a new password helps against that.
+  another account that happens at its next logon. (used after an update from `hardened.1`; another account is only tested) Whoever has read it before still knows it; only a new password helps against that.
 - Whether a local program is ours is decided by the names that the kernel gives, without opening its file.
 - An update that the owner starts in the RustDesk terminal goes on when the terminal ends with the service. (used) This needs a
   version that already has it, so it works from the second update on.
+- The file manager and the terminal can have the administrator rights of the logged-on user, if the owner chooses that in the viewer. The
+  service takes them from his logon, so nobody has to answer at the computer. A process of its own gets them, never the connection manager,
+  because the other programs of the user can reach into that. The manager only shows such a session: it can neither answer for the process nor
+  end the session, or a program there could keep the owner out for good. In place of its button it says so. This goes for every terminal
+  that was asked for with these rights, also if it did not get them. The
+  process takes neither the variables, the PowerShell profile, the history nor the modules of the user, and behind a link of his it changes
+  only what he can change himself. It gets no rights if another program may have made the drives of this logon. A user without these rights
+  keeps his own, and the viewer says why. (used, also with the server killed in the middle of a copy and with traps in the profile of the
+  user; that the manager cannot end such a session is only tested)
+- After somebody at the computer has ended a session, the viewer offers to connect again. (used)
+- The viewer deletes nothing outside of the chosen folder, whatever the list says that the other computer has sent. (tested)
 - The password can be changed by every administrator, also over Remote Desktop, SSH or in a task. (read; used at the screen)
 - The service stores the settings of the window, such as the sound input. An administrator switches the recording of incoming
   sessions on with `rustdesk --option allow-auto-record-incoming Y`; the window only names this command. (compiled)
@@ -702,9 +749,10 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   the present one within ten seconds, the usual one is shown. (used beside Remote Desktop: the console chosen, and its server killed
   twice, once with a tunnel open; the ten seconds are only tested)
 - Privacy mode covers all screens with a program of its own, without injecting code. It is offered only after a trial on that
-  computer has worked. Ctrl+P at the computer ends it. (used with two monitors: it lies over the desktop, the question for
+  computer has worked. Ctrl+P at the computer ends it, also on the sign-in page; typed by the viewer, it reaches the program there. (used with two monitors: it lies over the desktop, the question for
   administrator rights, the lock screen and the sign-in page, and the viewer sees all of them. It goes when the server is killed or the
   service restarts, and about 30 seconds after the network of the viewer is gone)
+- The wallpaper is hidden without changing the settings of the user. If the server is killed meanwhile, the next one shows it again. (used)
 - The installer is a normal MSI, loads its libraries only from the system folder, does not start the program, never restarts
   the computer, and leaves the password, recordings and logs in place when it is removed.
 - The fork refuses to install over the original RustDesk and the other way round.
@@ -716,17 +764,12 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 **Open.** In this order:
 
-1. Not tried yet: sound to the Windows computer and calls, the file manager, tunnels, recording, several monitors and unplugging the last one, two Windows
-   computers with each other, Windows 10, and a real graphics card.
+1. Not tried yet: sound to the Windows computer, recording on it, unplugging the last monitor, Windows 10,
+   and a real graphics card.
 2. Two builds from the same source, to compare them.
 3. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
    setup.
 4. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
-5. A Ctrl+P that the remote user types, for example to print, ends privacy mode. The screen of the computer is then
-   visible to everybody there, and the program does not get the keys.
-6. If the server process is killed while the wallpaper is hidden, the desktop stays black.
-7. A connection manager counts as reached only when it has answered the login. The 45 seconds double after each
-   replacement, so that a slow computer does not lose its manager every time.
 
 Known limits:
 
@@ -975,10 +1018,9 @@ if it does not make the program much larger or easier to attack.
 
 | Function | Decision |
 | --- | --- |
-| A Windows computer without a monitor shows nothing | Back: ship the signed driver and use it only when there is no display. |
+| A Windows computer without a monitor shows nothing | The viewer says so and names the way out: a dummy plug. No driver of others is shipped. Every account can change the settings of the Virtual Display Driver through its pipe and crash it, and that of Amyuni requires that the user accepts advertisements. One of our own would be a small one from the source of the first (MIT, IddCx), without its pipe and its settings file, and needs a signature that Windows accepts without a question. |
 | Video coding by the graphics hardware | Back: encoding first, decoding with the system's own decoders later. AV1 stays out. |
 | Using it on Windows without installation | Back as a portable viewer. |
-| A terminal with administrator rights on Windows | Back, with the user's own elevated token. |
 | Sending a stored system password by a click | Later. Only by a click, never by itself. |
 | Files and pictures from the host to an iOS viewer | Back, with a limit of size. |
 | Permissions per connection | Later, if small |

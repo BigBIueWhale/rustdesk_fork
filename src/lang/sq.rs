@@ -480,7 +480,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "Hiq sfondin gjatë seancave hyrëse"),
         ("Test", "Testo"),
         ("display_is_plugged_out_msg", "Ekrani është shkëputur, kalo te ekrani i parë."),
-        ("No displays", "Nuk ka ekrane"),
         ("Open in new window", "Hap në dritare të re"),
         ("Show displays as individual windows", "Shfaq ekranet si dritare individuale"),
         ("Use all my displays for the remote session", "Përdor të gjitha ekranet e mia për seancën në distancë"),

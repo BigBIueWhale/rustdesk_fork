@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/desktop/widgets/shown_drop_target.dart';
 
 class ListSearchActionListener extends StatelessWidget {
   final FocusNode node;
@@ -27,6 +28,8 @@ class ListSearchActionListener extends StatelessWidget {
           if (!hasFocus) buffer.clear();
         },
         onKeyEvent: (_, kv) {
+          // Not for a list on a tab that is not shown: it would be selected or searched unseen.
+          if (!isOnShownPage(context)) return KeyEventResult.ignored;
           final keyboard = HardwareKeyboard.instance;
           // Ctrl+Alt can produce text through AltGr keyboard layouts.
           if (keyboard.isMetaPressed ||

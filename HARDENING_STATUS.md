@@ -315,7 +315,8 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
 - The viewer decodes only the displays that its windows show.
 - A viewer whose decoder or window is slower than the line gets no queue: it tells the host which pictures its decoder has taken, and
   the host lets no more wait there than it takes in a round trip. The decoder waits until the window has taken the last picture, so a
-  slow computer decodes nothing that nobody would see. A hidden window is not waited for. (simulated and tested) A viewer up to
+  slow computer decodes nothing that nobody would see. A hidden window is not waited for. (simulated, tested and used: with 15 % of
+  a processor core 4 to 7 pictures a second, 0.3 to 0.5 s old) A viewer up to
   hardened.6 does not tell this. It asks for fewer pictures when its decoder falls behind, and until then up to eight can wait there,
   as between two old programs.
 - A second viewer that becomes slow no longer restarts the video of the others. The host sees how fast its decoder is and limits the
@@ -325,13 +326,18 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
 - A decoder that hangs for ten seconds is replaced, three times at most; then a message says so. (tested)
 - What is copied, a large clip or the content of pasted files, goes in pieces of 64 KiB, and only as much of it is on the line as
   waits there for some 40 ms. Pictures and input go between the pieces. (simulated: at 10 Mbit/s a key waits 0.12 s at most, and
-  the copy uses nine tenths of the line; tested) With an older version at the other end the content of a file still goes in one
-  message of up to 8 MiB, when Windows pastes it. A file transfer has a connection of its own.
+  the copy uses nine tenths of the line; used: a picture of 8 MB copied beside a video at 10 Mbit/s left 23 pictures a second, and
+  the longest standstill was 0.16 s) With an older version at the other end the content of a file still goes in one message of up to
+  8 MiB, when Windows pastes it. A file transfer has a connection of its own.
 - The pictures of all sessions and windows together take at most two fifths of the memory of the computer, and no more than is
   free; swap and a page file count. A 4K display needs about 220 MiB, and up to 350 where Dart draws it. A display that finds no
   room, or whose resolution is too high, says so instead of its picture, and the others go on. It appears by itself when so much is
   free as it needs, whoever gives it back, or when its resolution changes. (tested with the real decoders; used with four 4K displays
   and 2 GB)
+- One click on "all displays" no longer ends the server of a small host, and with it all sessions. A capture begins only if there is
+  memory for it, also for a picture that is nothing but noise. If not, the display goes without 4:4:4, then with VP8 instead of VP9,
+  and only then its viewers read that there is not enough memory. It is tried again every five seconds. A 4K display takes 160 to
+  220 MiB with VP8, which hosts up to 4 GB use, and 280 to 350 with VP9. (measured with the encoders, tested)
 - How many processor cores the video uses depends on the size of the picture and the computer. Being busy at the moment of
   connecting no longer slows down the whole session. (measured on a PC)
 - The picture goes on when the remote screen gets another resolution or a phone is turned. (tested with the real encoder and
@@ -369,10 +375,8 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
     0.7, 2 and 5 Mbit/s instead of 14, 36 and 89. But a page that is turned is then sharp only after 0.3 to 0.8 seconds instead of at
     once, and it stays a little worse (a likeness of 0.986 to 0.989 instead of 0.991 to 0.992). Flat areas are up to 22 levels off at
     first, and `libs/scrap/tests/size_change.rs`, which allows 3, fails. VP8 has a switch of that kind, which changes nothing.
-- The limit for the memory of all pictures is a share of the whole memory and not of what is free, so a small computer can run out
-  of it before. It has to look at what the system says is available when a display is added (`MemAvailable` on Linux), and leave a
-  rest for other programs. What is shown already stays. (`libs/scrap/src/common/picture_memory.rs`)
-- What a host needs for four 4K displays has not been measured. One with 2 GB ran out of memory.
+- A host cannot send a display in a lower resolution than it has. That would be the next thing to save when the memory is short,
+  before a display is refused (`Saves` in `src/server/video_service.rs`).
 - On macOS a display stream that the system ends looks like a screen that does not change
   (`libs/scrap/src/quartz/capturer.rs`).
 - Dart runs on the thread of the windows, so every slow call into Rust stops all of them. The worst are

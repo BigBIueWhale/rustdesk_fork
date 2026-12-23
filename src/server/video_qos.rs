@@ -1,5 +1,5 @@
 use super::*;
-use scrap::codec::{Quality, BR_BALANCED, BR_BEST, BR_SPEED};
+use scrap::codec::{Part, Quality, BR_BALANCED, BR_BEST, BR_SPEED};
 use std::{
     collections::VecDeque,
     sync::{Arc, Condvar, MutexGuard},
@@ -44,6 +44,14 @@ const HISTORY_DELAY_LEN: usize = 2;
 const ADJUST_RATIO_INTERVAL: usize = 3; // Adjust quality ratio every 3 seconds
 const DYNAMIC_SCREEN_THRESHOLD: usize = 2; // Allow increase quality ratio if encode more than 2 times in one second
 const DELAY_THRESHOLD_150MS: u32 = 150; // 150ms is the threshold for good network condition
+
+/// The line is busy with a part of a resting picture for so long, and then free for as long.
+pub(super) const PART_TAKES: Duration = Duration::from_millis(100);
+/// Bytes a second, as long as nothing has arrived. That is 1 Mbit/s.
+const UNKNOWN_LINE: f32 = 125_000.0;
+
+/// At four fifths of a line there is no more to gain.
+const FULL_LINE: f32 = 0.8;
 
 /// What a viewer's `FramePacer` tells while a clip or a file is on the line as well.
 #[derive(Clone, Copy, Debug, Default)]
@@ -92,8 +100,7 @@ impl UserDelay {
             Some(rtt) => delay.saturating_sub(rtt),
             None => delay,
         };
-        // At four fifths of the line there is no more to gain.
-        delay.max((self.line_load / 0.8 * DELAY_THRESHOLD_150MS as f32) as u32)
+        delay.max((self.line_load / FULL_LINE * DELAY_THRESHOLD_150MS as f32) as u32)
     }
 }
 
@@ -104,6 +111,10 @@ struct UserData {
     custom_fps: Option<u32>,
     /// What its decoders can follow, as `FramePacer` measures it.
     decoder_fps: Option<u32>,
+    /// How many bytes its line carries in a second, from there as well.
+    line_speed: Option<f32>,
+    /// The same, if it is known to carry no more.
+    line_is_full: Option<f32>,
     delay: UserDelay,
     record: bool,
     silent: bool,
@@ -305,7 +316,11 @@ impl VideoQoS {
     /// What happens every three seconds.
     #[cfg(test)]
     pub(super) fn adjusted_quality(&mut self, pictures: usize) -> f32 {
+        let before = self.ratio;
         self.adjust_ratio(pictures >= ADJUST_RATIO_INTERVAL * DYNAMIC_SCREEN_THRESHOLD);
+        for display in self.displays.values_mut() {
+            display.bitrate = (display.bitrate as f32 * self.ratio / before).round() as u32;
+        }
         self.ratio
     }
 
@@ -325,8 +340,14 @@ impl VideoQoS {
 
     // Initialize new user session
     pub fn on_connection_open(&mut self, id: i32) {
+        let nobody_answers = self.users.iter().all(|(other, user)| *other == id || user.silent);
         self.users.insert(id, UserData::default());
         self.retire_quality(id);
+        if nobody_answers {
+            // The quality fell for a network that is gone, and says nothing about the one of this viewer.
+            self.ratio = self.latest_quality().ratio();
+            self.ratio_before = None;
+        }
         let was_available = self.in_vbr_state();
         self.abr_config = Config::get_option("enable-abr") != "N";
         if was_available != self.in_vbr_state() {
@@ -424,6 +445,41 @@ impl VideoQoS {
         }
     }
 
+    pub fn user_line_speed(&mut self, id: i32, bytes: f32) {
+        if let Some(user) = self.users.get_mut(&id) {
+            user.line_speed = Some(bytes);
+        }
+    }
+
+    pub fn user_line_is_full(&mut self, id: i32, at: Option<f32>) {
+        if let Some(user) = self.users.get_mut(&id) {
+            user.line_is_full = at;
+        }
+    }
+
+    /// How much of a resting picture may go now, so that a letter that is typed next does not wait longer than `PART_TAKES` for it on
+    /// the slowest line. It becomes as sharp as the viewers have chosen, also if the line is too slow for a moving picture like that.
+    pub(super) fn part(&self, is_still: bool) -> Part {
+        let slowest = self.pacing_users().map(|user| user.line_speed.unwrap_or(UNKNOWN_LINE)).fold(f32::MAX, f32::min);
+        let bytes = slowest * PART_TAKES.as_secs_f32() / self.displays.len().max(1) as f32;
+        Part { quality: self.latest_quality().ratio(), bytes: bytes as usize, is_still }
+    }
+
+    /// How long after a part the next one may go. `None` if none may go now: beside a film that needs most of the line, a letter would wait
+    /// behind both. And the film stands still in a part, which counts if the network allows only few pictures.
+    pub(super) fn pause_after_part(&self, is_still: bool) -> Option<Duration> {
+        let least = 2 * PART_TAKES;
+        if is_still {
+            return Some(least);
+        }
+        if self.pacing_users().any(|user| user.delay.line_load > 0.6) {
+            return None;
+        }
+        // Beside a paste nobody knows how much of the line the pictures take.
+        let is_shared = self.pacing_users().any(|user| user.delay.beside_other_data.is_some());
+        Some((6 * self.spf()).max(if is_shared { 10 * PART_TAKES } else { least }))
+    }
+
     pub fn user_line_load(&mut self, id: i32, load: f32) {
         if let Some(user) = self.users.get_mut(&id) {
             user.delay.line_load = load.min(100.0);
@@ -436,6 +492,7 @@ impl VideoQoS {
         if let Some(user) = self.users.get_mut(&id) {
             // The paste goes on, too.
             user.delay = UserDelay { fps: user.delay.fps, beside_other_data: user.delay.beside_other_data, ..Default::default() };
+            (user.line_speed, user.line_is_full) = (None, None);
         }
     }
 
@@ -535,7 +592,7 @@ impl VideoQoS {
             user.delay.fps = Some(fps);
             hbb_common::log::debug!(
                 target: "rustdesk::video_qos",
-                "completed_probe id={id} delay_ms={delay} previous_avg_ms={old_avg_delay} avg_ms={avg_delay} previous_fps={previous_fps} sending_fps={sending_fps} user_fps={fps} requested_fps={highest_fps}"
+                "completed_probe id={id} delay_ms={delay} previous_avg_ms={old_avg_delay} avg_ms={avg_delay} previous_fps={previous_fps} sending_fps={sending_fps} user_fps={fps} requested_fps={highest_fps} quality={:.3}", self.ratio
             );
         }
         self.adjust_fps();
@@ -726,6 +783,17 @@ impl VideoQoS {
             .unwrap_or_default()
     }
 
+    /// With this quality, the bitrate of all displays would just fit into the slowest line, if one is known to be slow.
+    fn ratio_that_fits(&self) -> f32 {
+        let bitrate = self.total_bitrate() as f32 * 1000.0;
+        let share = self.pacing_users().filter_map(|user| {
+            // Beside a paste the pictures get a third.
+            let share = if user.delay.beside_other_data.is_some() { 0.33 } else { FULL_LINE };
+            user.line_is_full.map(|bytes| bytes * 8.0 * share)
+        });
+        share.reduce(f32::min).filter(|_| bitrate > 0.0).map_or(f32::MAX, |fits| self.ratio * fits / bitrate)
+    }
+
     // Adjust quality ratio based on network delay and screen changes
     fn adjust_ratio(&mut self, dynamic_screen: bool) {
         if !self.in_vbr_state() {
@@ -806,10 +874,16 @@ impl VideoQoS {
         };
         let max = target_ratio * MAX_BR_MULTIPLE;
 
+        // Few pictures use little of the network, so nothing is at risk if the quality that the user has chosen comes back. Before, text
+        // stayed blurred for as long as somebody read or typed. But the next moment he can scroll. If the line is known not to carry
+        // that quality then, it would only have to fall again. What rests becomes as sharp as he has chosen anyway (`part`).
+        let has_few_pictures = !dynamic_screen && max_delay < 100 && held_back.map_or(true, |share| share < 0.25);
         let mut v = current_ratio;
 
         // Adjust ratio based on network delay thresholds
-        if let (Some(before), Some(share), true) = (self.ratio_before, held_back, max_delay < DELAY_THRESHOLD_150MS) {
+        if has_few_pictures {
+            v = (current_ratio + target_ratio / 4.0).min(self.ratio_that_fits().max(current_ratio));
+        } else if let (Some(before), Some(share), true) = (self.ratio_before, held_back, max_delay < DELAY_THRESHOLD_150MS) {
             if dynamic_screen && share < 0.25 {
                 v = (current_ratio * 1.05).min(before.max(current_ratio));
             }
@@ -840,6 +914,7 @@ impl VideoQoS {
         if let Some(ratio_add_150kbps) = ratio_add_150kbps {
             if v > ratio_add_150kbps
                 && current_ratio >= BR_SPEED
+                && !has_few_pictures
             {
                 v = ratio_add_150kbps;
             }
@@ -1047,6 +1122,9 @@ mod tests {
         let _ = qos.update_display_data(name, generation, &mut activity);
     }
 
+    /// Where half of the usual quality is after three seconds with few pictures.
+    const A_CALM_STEP: f32 = BR_BALANCED / 2.0 + BR_BALANCED / 4.0;
+
     #[test]
     fn display_support_and_activity_require_the_exact_generation() {
         let mut outcomes = Vec::new();
@@ -1088,7 +1166,7 @@ mod tests {
                     after.3 == Some((false, 0, 0)) && after.2 > before.2
                 } else {
                     after.3 == Some((true, 0, 0)) && after.2 > before.2
-                        && after.0 == before.0 && after.1 == before.1
+                        && after.0 == before.0 && after.1 == A_CALM_STEP
                 };
                 println!("VIDEO_QOS_ACTIVITY_OWNER=observed role={role} action={action} current={} unchanged={} correct={correct}",
                     role == "current", before == after);
@@ -1173,8 +1251,8 @@ mod tests {
             let before = qos.ratio();
             qos.adjust_ratio_instant = Instant::now().checked_sub(Duration::from_secs(4)).unwrap();
             qos.update_test_display_data("monitor", count);
-            let expected = if count >= threshold { qos.ratio() > before }
-                else { qos.ratio() == before };
+            let expected = if count >= threshold { qos.ratio() > before && qos.ratio() < before * 1.2 }
+                else { qos.ratio() == A_CALM_STEP };
             let retired = qos.displays["monitor"].send_counter == 0;
             println!("VIDEO_QOS_ACTIVITY=observed case=threshold count={count} expected={expected} retired={retired}");
             outcomes.push(expected && retired);
@@ -1364,7 +1442,8 @@ mod tests {
                         let current = qos.ratio();
                         let increase = f64::from(remaining_bitrate)
                             * (f64::from(current) / f64::from(previous) - 1.0);
-                        budgeted &= remaining_bitrate == 0 || increase <= 150.0 + 1e-6;
+                        // The limit is for a screen that uses the bitrate.
+                        budgeted &= !dynamic || remaining_bitrate == 0 || increase <= 150.0 + 1e-6;
                         valid &= current.is_finite() && current >= previous && current <= BR_BEST;
                         increases.push(increase);
                     }
@@ -1990,6 +2069,99 @@ mod tests {
         }
     }
 
+    /// Somebody reads or types after the network had to catch up. Before, only a screen that moved brought the quality back.
+    #[test]
+    fn a_calm_screen_gets_the_chosen_quality_back() {
+        for quality in [ImageQuality::Best.value(), ImageQuality::Balanced.value(), ImageQuality::Low.value(), 75 << 8] {
+            for (bitrate, paste) in [(700, None), (30_000, None), (700, Some(0.0)), (30_000, Some(0.2))] {
+                let mut qos = healthy_controller().with_a_display();
+                qos.user_image_quality(7, quality);
+                store_test_bitrate(&mut qos, bitrate);
+                let chosen = qos.ratio();
+                for _ in 0..12 {
+                    qos.user_network_delay(7, 700);
+                    qos.adjusted_quality(20);
+                }
+                let low = qos.ratio();
+                assert!(low < chosen * 0.8, "{quality} {bitrate}: {low} of {chosen}");
+                let mut calm = |delay: u32, pictures: usize| {
+                    for _ in 0..3 {
+                        match paste {
+                            Some(share) => qos.user_delay_beside_other_data(7, beside(share, 12.0), false),
+                            None => qos.user_network_delay(7, delay),
+                        }
+                    }
+                    qos.adjusted_quality(pictures)
+                };
+                if paste.is_none() {
+                    // The probes still have to wait.
+                    assert!(calm(400, 2) <= low, "{quality} {bitrate}");
+                }
+                let back: Vec<_> = [0, 5, 2, 4].iter().map(|pictures| calm(20, *pictures)).collect();
+                assert_eq!(back[3], chosen, "{quality} {bitrate} {paste:?}: {back:?}");
+                assert!(calm(20, 0) == chosen, "no more than what was chosen");
+            }
+        }
+        // At 700 kbit/s for the chosen quality. Of a line that is known, four fifths are for the pictures, or a third beside a paste.
+        // One that has never been full says nothing.
+        for (line, is_full, paste, share) in [
+            (500, true, false, 400.0 / 700.0), (500, false, false, 1.0), (4_000, true, false, 1.0),
+            (500, true, true, 0.0), (1_600, true, true, 528.0 / 700.0),
+        ] {
+            let mut qos = healthy_controller().with_a_display();
+            store_test_bitrate(&mut qos, 700);
+            let chosen = qos.ratio();
+            for _ in 0..12 {
+                qos.user_network_delay(7, 700);
+                qos.adjusted_quality(20);
+            }
+            let low = qos.ratio();
+            qos.user_line_speed(7, line as f32 * 125.0);
+            qos.user_line_is_full(7, is_full.then_some(line as f32 * 125.0));
+            for _ in 0..10 {
+                match paste {
+                    true => qos.user_delay_beside_other_data(7, beside(0.0, 12.0), false),
+                    false => qos.user_network_delay(7, 20),
+                }
+                qos.adjusted_quality(3);
+            }
+            let expected = low.max(chosen * share);
+            assert!((qos.ratio() - expected).abs() < 0.01, "{line} {paste}: {} instead of {expected}", qos.ratio());
+        }
+        // Few pictures go because they have to wait for the paste.
+        let mut qos = healthy_controller().with_a_display();
+        for _ in 0..6 {
+            qos.user_delay_beside_other_data(7, beside(0.7, 2.0), false);
+            qos.adjusted_quality(4);
+        }
+        let low = qos.ratio();
+        qos.user_delay_beside_other_data(7, beside(0.4, 2.0), false);
+        assert_eq!(qos.adjusted_quality(4), low);
+    }
+
+    /// The viewer has crashed or its computer is off, and its user connects from another one. The host notices only later that the first
+    /// one is gone.
+    #[test]
+    fn a_new_viewer_does_not_get_the_quality_that_a_dead_one_has_left() {
+        for others_answer in [false, true] {
+            let mut qos = healthy_controller().with_a_display();
+            let chosen = qos.ratio();
+            if others_answer {
+                qos.on_connection_open(9);
+                qos.user_network_delay(9, 20);
+            }
+            for seconds in 1..20 {
+                qos.user_delay_response_elapsed(7, seconds * 1000);
+                qos.adjusted_quality(0);
+            }
+            qos.user_silent(7, true);
+            let low = qos.ratio();
+            assert!(low < chosen * 0.8);
+            qos.on_connection_open(8);
+            assert_eq!(qos.ratio(), if others_answer { low } else { chosen });
+        }
+    }
+
     /// How far the quality comes back in a paste in which nothing has to wait.
     fn quality_in_a_calm_paste(qos: &mut VideoQoS) -> f32 {
         for _ in 0..40 {
@@ -2042,7 +2214,7 @@ mod tests {
                     true => qos.user_silent(7, true),
                     false => qos.user_network_delay(7, 20),
                 }
-                qos.adjusted_quality(0);
+                qos.adjusted_quality(20);
                 qos.user_silent(7, false);
             }
             assert!(qos.ratio() < before * 0.6);
@@ -2185,4 +2357,51 @@ mod tests {
         assert!(qos.fps() >= 10 && owner_preserved);
     }
 
+    #[test]
+    fn beside_a_film_the_parts_live_on_what_it_leaves() {
+        let mut qos = healthy_controller();
+        let pauses = |qos: &VideoQoS| [true, false].map(|is_still| qos.pause_after_part(is_still).map(|pause| pause.as_millis()));
+        assert_eq!(pauses(&qos), [Some(200), Some(200)]);
+        qos.user_line_load(7, 0.5);
+        assert_eq!(pauses(&qos), [Some(200), Some(200)]);
+        qos.user_line_load(7, 0.8);
+        assert_eq!(pauses(&qos), [Some(200), None]);
+        // Another viewer does not make the line of the first one free.
+        qos.on_connection_open(8);
+        assert_eq!(pauses(&qos), [Some(200), None]);
+        qos.on_connection_close(8);
+        qos.user_line_load(7, 0.0);
+        qos.user_custom_fps(7, 10);
+        assert_eq!(pauses(&qos), [Some(200), Some(600)]);
+        qos.user_delay_beside_other_data(7, beside(0.0, 12.0), false);
+        assert_eq!(pauses(&qos), [Some(200), Some(1_000)]);
+    }
+
+    /// A letter that is typed next waits for the part of a resting picture that is on the line.
+    #[test]
+    fn a_part_of_a_resting_picture_suits_the_slowest_line() {
+        let mut qos = VideoQoS::default().with_a_display();
+        qos.on_connection_open(1);
+        assert_eq!(qos.part(true).bytes, 12_500, "a tenth of a second at 1 Mbit/s, as long as nobody knows the line");
+        qos.user_line_speed(1, 1_000_000.0);
+        assert_eq!(qos.part(true).bytes, 100_000);
+        // From the network at home to that of a phone.
+        qos.user_moved(1);
+        assert_eq!(qos.part(true).bytes, 12_500);
+        qos.user_line_speed(1, 1_000_000.0);
+        qos.on_connection_open(2);
+        assert_eq!(qos.part(true).bytes, 12_500, "the line of the new viewer");
+        qos.user_line_speed(2, 500_000.0);
+        assert_eq!(qos.part(true).bytes, 50_000);
+        // Its network is gone, and nobody waits for it.
+        qos.user_silent(2, true);
+        assert_eq!(qos.part(true).bytes, 100_000);
+        // All displays can rest at the same time.
+        qos.new_display("monitor1".to_owned());
+        assert_eq!(qos.part(true).bytes, 50_000);
+        // What the user has chosen, and not what a bad network leaves of it.
+        qos.user_image_quality(1, ImageQuality::Best.value());
+        qos.ratio = BR_MIN;
+        assert_eq!(qos.part(true).quality, BR_BEST);
+    }
 }

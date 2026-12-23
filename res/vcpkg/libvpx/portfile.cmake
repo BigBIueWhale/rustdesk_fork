@@ -33,6 +33,7 @@ vcpkg_extract_source_archive(SOURCE_PATH
         0012-zeroed-pages-from-the-system.patch
         0013-small-tokens.patch
         0014-zeroed-pages-again.patch
+        0015-vp9-flat-blocks.patch
 )
 
 if(CMAKE_HOST_WIN32)

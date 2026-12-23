@@ -24,7 +24,9 @@ use tokio::sync::watch;
 mod former_passwords;
 mod permanent_password;
 mod last_password;
+mod proxy_settings;
 mod system_password;
+pub use proxy_settings::{choose_proxy, chosen_proxy, is_behind_proxy, ProxySettings};
 pub use system_password::check_system_password;
 
 #[cfg(target_os = "linux")]
@@ -2456,7 +2458,7 @@ fn patch(path: PathBuf) -> PathBuf {
 #[cfg(all(test, target_os = "linux"))]
 mod host_settings_tests;
 #[cfg(all(test, target_os = "linux"))]
-mod option_tests;
+pub(crate) mod option_tests;
 
 impl Config2 {
     fn load() -> Config2 {
@@ -3915,7 +3917,9 @@ fn read_config_record_at<'a>(path: &'a Path, _parent: Option<&fs::File>) -> io::
             let descriptors = fs::OpenOptions::new().read(true)
                 .custom_flags(crate::libc::O_PATH | crate::libc::O_DIRECTORY
                     | crate::libc::O_NOFOLLOW | crate::libc::O_CLOEXEC)
-                .open("/proc/thread-self/fd")?;
+                .open("/proc/thread-self/fd")
+                // Not the kind "not found": that would mean that there are no settings, and here it is /proc that is missing.
+                .map_err(|err| io::Error::new(io::ErrorKind::Other, format!("no settings can be read without /proc: {err}")))?;
             let mut filesystem = std::mem::MaybeUninit::<crate::libc::statfs>::uninit();
             if unsafe { crate::libc::fstatfs(descriptors.as_raw_fd(), filesystem.as_mut_ptr()) } != 0 {
                 return Err(io::Error::last_os_error());
@@ -4985,9 +4989,11 @@ impl Config {
     }
 
     #[cfg(windows)]
+    /// `before_reading` gets the folder when nobody can exchange it any more.
     pub fn initialize_windows_service_owned_root(
         program_data: &Path,
         write_authority: bool,
+        before_reading: impl FnOnce(&Path),
     ) -> crate::ResultType<PathBuf> {
         if !windows_config_acl::current_process_is_local_system()? {
             return Err(anyhow!(
@@ -4997,6 +5003,7 @@ impl Config {
         let app_name = APP_NAME.read().unwrap().clone();
         let root = windows_service_owned_config_root_from(program_data, &app_name)?;
         let root = windows_machine_config::initialize(root, write_authority)?;
+        before_reading(&root);
         if write_authority {
             // The durable writer can only restore what it has read, and a file it cannot trust has
             // to be out of the way before the server child looks for it.

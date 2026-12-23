@@ -6,6 +6,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge.dart' show FfiException;
 import 'package:get/get.dart';
 
 /// What is known about waking a computer.
@@ -86,7 +87,8 @@ Future<void> showWakeDialog(
             helper: helper,
             password: password,
             remember: remember),
-        answers: () => bind.mainComputerAnswers(id: peer.id),
+        answers: (byClick) =>
+            bind.mainComputerAnswers(id: peer.id, byClick: byClick),
         save: (helper, connects) async {
           await mainSetPeerOption(peer.id, _throughOption,
               helper.isEmpty ? _thisComputer : helper);
@@ -128,7 +130,10 @@ class WakeDialog extends StatefulWidget {
   final bool connects;
   final Future<WakeAnswer> Function(
       String helper, String password, bool remember) wake;
-  final Future<bool> Function() answers;
+
+  /// Fails if the user has to do something first, for example about a proxy
+  /// that refuses the login. After a click it asks the proxy again.
+  final Future<bool> Function(bool byClick) answers;
   final Future<void> Function(String helper, bool connects) save;
   final VoidCallback connect;
   final VoidCallback close;
@@ -189,7 +194,7 @@ class _WakeDialogState extends State<WakeDialog> {
       _calls = 0;
     });
     // Perhaps somebody has switched it on already.
-    if (await _call()) return;
+    if (await _call(byClick: true)) return;
     var answer = const WakeAnswer(outcome: WakeOutcome.Failed, reason: '');
     try {
       answer = await widget.wake(_helper, _password.text, _remember);
@@ -217,10 +222,19 @@ class _WakeDialogState extends State<WakeDialog> {
   }
 
   /// Returns whether there is nothing left to wait for.
-  Future<bool> _call() async {
+  Future<bool> _call({bool byClick = false}) async {
     var answers = false;
     try {
-      answers = await widget.answers();
+      answers = await widget.answers(byClick);
+    } on FfiException catch (error) {
+      _patience?.cancel();
+      if (mounted) {
+        setState(() {
+          _step = _Step.choose;
+          _problem = widget.translate(error.message.split('\n').first);
+        });
+      }
+      return true;
     } catch (error) {
       debugPrint('The computer cannot be called: $error');
     }

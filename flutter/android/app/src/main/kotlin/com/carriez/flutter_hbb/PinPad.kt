@@ -24,7 +24,8 @@ import kotlin.math.abs
 
 private const val PAUSE_MILLIS = 15_000L
 private const val LOOK_AGAIN_MILLIS = 300L
-private const val CLOSING_MILLIS = 400L
+/** A pad that was open closes in up to half a second. A swipe before that is lost. */
+private const val CLOSING_MILLIS = 900L
 private const val SWIPE_MILLIS = 200L
 private const val OPENING_MILLIS = 400L
 private const val MAX_OPENING_MILLIS = 2_000L

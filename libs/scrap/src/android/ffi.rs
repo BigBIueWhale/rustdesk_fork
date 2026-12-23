@@ -252,14 +252,17 @@ pub extern "system" fn Java_ffi_FFI_onVideoFrameUpdate(
         log::warn!("dropping an Android video frame without a direct buffer");
         return;
     };
+    // The caller keeps the image that owns this buffer open until this function returns.
+    publish_picture(generation, unsafe { std::slice::from_raw_parts(data, len) });
+}
+
+fn publish_picture(generation: u64, pixels: &[u8]) {
     // MainService publishes this size before it creates an ImageReader of that size, and its
     // monitor keeps both from changing during this call.
     let Some((width, height, _)) = screen_size_for_generation(generation) else {
         log::warn!("dropping an Android video frame without a current screen size");
         return;
     };
-    // The caller keeps the image that owns this buffer open until this function returns.
-    let pixels = unsafe { std::slice::from_raw_parts(data, len) };
     let published = VIDEO_RAW.lock().unwrap().publish(
         generation,
         (width, height),
@@ -267,8 +270,107 @@ pub extern "system" fn Java_ffi_FFI_onVideoFrameUpdate(
         MAX_ANDROID_VIDEO_RAW_BYTES,
     );
     if let Err(refusal) = published {
-        log::warn!("dropping a {len}-byte Android video frame for {width}x{height}: {refusal:?}");
+        log::warn!("dropping a {}-byte Android video frame for {width}x{height}: {refusal:?}", pixels.len());
     }
+}
+
+/// `AHardwareBuffer_Desc`.
+#[repr(C)]
+#[derive(Default)]
+struct HardwareBufferDescription {
+    width: u32,
+    height: u32,
+    layers: u32,
+    format: u32,
+    usage: u64,
+    /// In pixels.
+    stride: u32,
+    reserved: u32,
+    reserved_too: u64,
+}
+
+/// What Android has for a picture in the memory of the graphics driver. Each Android that runs this app has it, but the libraries of
+/// API level 21, for which this is compiled, do not.
+struct HardwareBuffers {
+    of_java: unsafe extern "C" fn(*mut jni::sys::JNIEnv, jni::sys::jobject) -> *mut c_void,
+    describe: unsafe extern "C" fn(*const c_void, *mut HardwareBufferDescription),
+    lock: unsafe extern "C" fn(*mut c_void, u64, i32, *const c_void, *mut *mut c_void) -> i32,
+    unlock: unsafe extern "C" fn(*mut c_void, *mut i32) -> i32,
+}
+
+impl HardwareBuffers {
+    const RGBA: u32 = 1;
+    const READ_OFTEN: u64 = 3;
+
+    fn load() -> Option<Self> {
+        let find = |library: &std::ffi::CStr, name: &std::ffi::CStr| unsafe {
+            let library = hbb_common::libc::dlopen(library.as_ptr(), hbb_common::libc::RTLD_NOW);
+            let function = if library.is_null() { library } else { hbb_common::libc::dlsym(library, name.as_ptr()) };
+            (!function.is_null()).then_some(function)
+        };
+        let name = |name: &'static [u8]| std::ffi::CStr::from_bytes_with_nul(name).ok();
+        let window = name(b"libnativewindow.so\0")?;
+        let of_java = find(name(b"libandroid.so\0")?, name(b"AHardwareBuffer_fromHardwareBuffer\0")?)?;
+        let describe = find(window, name(b"AHardwareBuffer_describe\0")?)?;
+        let lock = find(window, name(b"AHardwareBuffer_lock\0")?)?;
+        let unlock = find(window, name(b"AHardwareBuffer_unlock\0")?)?;
+        // These are their types in android/hardware_buffer.h and android/hardware_buffer_jni.h.
+        unsafe {
+            Some(Self {
+                of_java: std::mem::transmute(of_java),
+                describe: std::mem::transmute(describe),
+                lock: std::mem::transmute(lock),
+                unlock: std::mem::transmute(unlock),
+            })
+        }
+    }
+
+    /// Calls `with` with the pixels, whose rows may end in padding. Returns false if they cannot be read this way. Nobody may still
+    /// be drawing the picture.
+    fn read(&self, env: &JNIEnv, buffer: &JObject, with: impl FnOnce(&[u8])) -> bool {
+        let mut description = HardwareBufferDescription::default();
+        let mut pixels = std::ptr::null_mut();
+        // Kotlin holds the buffer until this returns.
+        let buffer = unsafe { (self.of_java)(env.get_raw(), buffer.as_raw()) };
+        if buffer.is_null() {
+            return false;
+        }
+        unsafe { (self.describe)(buffer, &mut description) };
+        let length = (description.stride as usize).checked_mul(4).and_then(|row| row.checked_mul(description.height as usize));
+        let Some(length) = length.filter(|length| (1..=MAX_ANDROID_VIDEO_RAW_BYTES).contains(length)) else {
+            return false;
+        };
+        if description.format != Self::RGBA || description.stride < description.width {
+            return false;
+        }
+        let locked = unsafe { (self.lock)(buffer, Self::READ_OFTEN, -1, std::ptr::null(), &mut pixels) };
+        if locked != 0 {
+            return false;
+        }
+        if !pixels.is_null() {
+            with(unsafe { std::slice::from_raw_parts(pixels as *const u8, length) });
+        }
+        // Without a place for a fence it returns when everything is done.
+        let unlocked = unsafe { (self.unlock)(buffer, std::ptr::null_mut()) };
+        !pixels.is_null() && unlocked == 0
+    }
+}
+
+/// The same for a picture that Kotlin has waited for. Returns false if it has to go the other way.
+#[no_mangle]
+pub extern "system" fn Java_ffi_FFI_onHardwarePicture(
+    env: JNIEnv,
+    _class: JClass,
+    generation: jlong,
+    buffer: JObject,
+) -> jboolean {
+    lazy_static! {
+        static ref HARDWARE_BUFFERS: Option<HardwareBuffers> = HardwareBuffers::load();
+    }
+    let (Ok(generation), Some(buffers)) = (u64::try_from(generation), HARDWARE_BUFFERS.as_ref()) else {
+        return jboolean::from(false);
+    };
+    jboolean::from(buffers.read(&env, &buffer, |pixels| publish_picture(generation, pixels)))
 }
 
 /// Reads the clip that Kotlin serialized into `buffer`.

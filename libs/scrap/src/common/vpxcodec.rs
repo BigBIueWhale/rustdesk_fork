@@ -55,6 +55,7 @@ pub struct VpxEncoder {
     is_behind: bool,
     /// How many pictures the encoder has seen since the last key frame.
     since_key: usize,
+    budget: Budget,
     blocks: Blocks,
 }
 
@@ -92,6 +93,32 @@ impl Effort {
         }
         *self = Self { is_low: !self.is_low, reasons: 0 };
         Some(if self.is_low { Self::LOW } else { Self::USUAL })
+    }
+}
+
+/// What the usual pictures have not used of their bitrate, counted as libvpx does it. It leaves pictures out if this is small. A part of a
+/// resting picture is encoded with another bitrate, and on the way back libvpx fills it up to five seconds of the bitrate. A film
+/// took twice as much then.
+struct Budget {
+    bits: f64,
+    at: i64,
+}
+
+impl Budget {
+    /// Time passes.
+    fn earns(&mut self, usual: &vpx_codec_enc_cfg_t, ms: i64) {
+        let most = f64::from(usual.rc_target_bitrate) * f64::from(usual.rc_buf_sz);
+        self.bits = (self.bits + f64::from(usual.rc_target_bitrate) * (ms - self.at).max(0) as f64).min(most);
+        self.at = ms;
+    }
+
+    /// The settings that take libvpx back to the usual bitrate with this budget, for one picture.
+    fn returns(&self, usual: &vpx_codec_enc_cfg_t) -> vpx_codec_enc_cfg_t {
+        let mut c = *usual;
+        c.rc_buf_sz = (self.bits / f64::from(usual.rc_target_bitrate.max(1))).clamp(1.0, f64::from(usual.rc_buf_sz)) as _;
+        c.rc_buf_optimal_sz = c.rc_buf_sz;
+        c.rc_buf_initial_sz = c.rc_buf_sz;
+        c
     }
 }
 
@@ -374,6 +401,7 @@ impl EncoderApi for VpxEncoder {
                     was_too_large: false,
                     is_behind: false,
                     since_key: 0,
+                    budget: Budget { bits: f64::from(c.rc_target_bitrate * c.rc_buf_initial_sz), at: 0 },
                     blocks: Blocks::new(config.width as _, config.height as _),
                 })
             }
@@ -424,6 +452,10 @@ impl EncoderApi for VpxEncoder {
             #[cfg(target_os = "android")]
             self.android_scale,
         );
+        let (before, after) = (f64::from(self.usual.rc_target_bitrate), f64::from(c.rc_target_bitrate));
+        if self.id == VpxVideoCodecId::VP9 && (after / 3.0 > before / 2.0 || after < before / 2.0) {
+            self.budget.bits = after * f64::from(c.rc_buf_optimal_sz);
+        }
         // After a part, the next usual picture sets it.
         if self.is_usual {
             self.configure(&c)?;
@@ -444,17 +476,23 @@ impl EncoderApi for VpxEncoder {
 impl VpxEncoder {
     /// With the bitrate and the quality of a screen that changes. This is the only place where a part ends.
     fn encode_usual(&mut self, picture: &[u8], ms: i64) -> ResultType<Option<VideoFrame>> {
+        let usual = self.usual;
+        self.budget.earns(&usual, ms);
         if !self.is_usual {
             self.set_active(None)?;
-            let usual = self.usual;
+            self.configure(&self.budget.returns(&usual))?;
+        }
+        let begun = Instant::now();
+        let encoded = self.encode_frame(picture, ms)?;
+        if !self.is_usual {
             self.configure(&usual)?;
             self.is_usual = true;
         }
-        let begun = Instant::now();
-        let Some(encoded) = self.encode_frame(picture, ms)? else {
+        let Some(encoded) = encoded else {
             self.left_out_since.get_or_insert(ms);
             return Ok(None);
         };
+        self.budget.bits -= encoded.bytes as f64 * 8.0;
         // One that is left out takes no time.
         if self.id == VpxVideoCodecId::VP9 && Effort::USUAL != Effort::LOW {
             if let Some(speed) = self.effort.after(begun.elapsed()) {
@@ -501,6 +539,8 @@ impl VpxEncoder {
     fn encode_whole(&mut self, picture: &[u8], ms: i64) -> ResultType<Option<VideoFrame>> {
         let coarsest = if self.was_too_large { 63 } else { self.usual.rc_max_quantizer };
         let encoded = self.encode_at_once(picture, ms, coarsest, None)?;
+        // The debts are forgotten, or the next ones would be left out as well.
+        self.budget.bits = f64::from(self.usual.rc_target_bitrate) * f64::from(self.usual.rc_buf_optimal_sz);
         Ok(encoded.map(|encoded| self.sent_whole(encoded, picture, coarsest as _, ms)))
     }
 

@@ -10,6 +10,7 @@ pub enum MainConfigKey {
     VoiceCallInput {},
     DirectListenerBound {},
     PublicPort {},
+    FormerPassword {},
 }
 
 #[cfg(test)]
@@ -26,6 +27,7 @@ mod tests {
             (MainConfigKey::VoiceCallInput {}, "VoiceCallInput"),
             (MainConfigKey::DirectListenerBound {}, "DirectListenerBound"),
             (MainConfigKey::PublicPort {}, "PublicPort"),
+            (MainConfigKey::FormerPassword {}, "FormerPassword"),
         ] {
             let wire = format!(r#"{{"t":"{tag}"}}"#);
             assert_eq!(serde_json::to_string(&key).unwrap(), wire);

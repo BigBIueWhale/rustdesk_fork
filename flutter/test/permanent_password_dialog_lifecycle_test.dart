@@ -264,6 +264,25 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('the password of the older version is refused with the reason',
+      (tester) async {
+    var closes = 0;
+    await tester.pumpWidget(_harness(
+      writePassword: (_) async => PasswordMutationOutcome.Former,
+      mutationCoordinator: PermanentPasswordMutationCoordinator(),
+      close: () => closes += 1,
+    ));
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'Runtime1x');
+    await tester.enterText(fields.at(1), 'Runtime1x');
+    await tester.tap(find.text('OK'));
+    await tester.pump();
+
+    expect(find.textContaining('Set a different one.'), findsOneWidget);
+    expect(closes, 0);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('denied mutation permits an explicit authorized retry',
       (tester) async {
     var writes = 0;

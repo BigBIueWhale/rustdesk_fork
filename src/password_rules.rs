@@ -13,6 +13,7 @@ use hbb_common::{
     config::{Config, PermanentPasswordPrsRead},
     rand::{rngs::OsRng, Rng},
     sha2::{Digest, Sha256},
+    sodiumoxide::base64,
 };
 use std::{collections::HashMap, sync::OnceLock};
 
@@ -89,6 +90,23 @@ fn mark(derived: &str) -> [u8; MARK_BYTES] {
     let mut mark = [0; MARK_BYTES];
     mark.copy_from_slice(&Sha256::digest(derived)[..MARK_BYTES]);
     mark
+}
+
+/// What a server says about its password, so that whoever types one can tell whether it is the same. It says
+/// nothing about what was typed to the server.
+pub fn check_value(derived: &str) -> String {
+    let salt: [u8; 16] = OsRng.gen();
+    check_value_with(&base64::encode(salt, base64::Variant::Original), derived)
+}
+
+fn check_value_with(salt: &str, derived: &str) -> String {
+    let hash = Sha256::digest(format!("{salt}:{derived}"));
+    format!("{salt}:{}", base64::encode(hash, base64::Variant::Original))
+}
+
+pub fn is_password_of(check_value: &str, derived: &str) -> bool {
+    let salt = check_value.split(':').next().unwrap_or_default();
+    check_value == check_value_with(salt, derived)
 }
 
 /// Whether the current password is among the first that strangers try. The desktop then recommends
@@ -256,6 +274,18 @@ mod tests {
     fn refused(password: &str) -> Option<&'static str> {
         let names = ["maria.lindqvist", "Workshop-PC", "RustDesk"].map(str::to_owned);
         weakness(password, &names)
+    }
+
+    #[test]
+    fn a_check_value_fits_only_its_password() {
+        let value = check_value("one");
+        assert!(is_password_of(&value, "one"));
+        assert!(!is_password_of(&value, "another"));
+        assert!(!value.contains("one"));
+        assert_ne!(value, check_value("one"), "nobody can compare two of them");
+        for wrong in ["", ":", "no value"] {
+            assert!(!is_password_of(wrong, "one"), "{wrong:?}");
+        }
     }
 
     #[test]

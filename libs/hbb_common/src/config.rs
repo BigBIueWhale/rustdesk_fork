@@ -2167,6 +2167,9 @@ pub struct Config {
     // envelope; an empty password clears both, so the handshake fails closed (R-S9).
     #[serde(default, deserialize_with = "deserialize_string")]
     password_prs: String,
+    /// Which former passwords this one has ended, if there were any. See `former_passwords`.
+    #[serde(default, deserialize_with = "deserialize_string", skip_serializing_if = "String::is_empty")]
+    ended_former_passwords: String,
     #[serde(default, deserialize_with = "deserialize_string")]
     salt: String,
     /// See `Config::public_ports`. Empty stands for the usual one.
@@ -4926,6 +4929,7 @@ impl Config {
             && self.key_pair.0.is_empty()
             && self.password.is_empty()
             && self.password_prs.is_empty()
+            && self.ended_former_passwords.is_empty()
             && self.salt.is_empty()
             && self.public_ports.is_empty()
     }
@@ -5474,6 +5478,8 @@ impl Config {
         };
         next.password = stored;
         next.password_prs = prs;
+        #[cfg(target_os = "linux")]
+        former_passwords::end_with(&mut next)?;
         persist(&next)?;
         *config = next;
         drop(config);
@@ -5481,6 +5487,9 @@ impl Config {
             advance_permanent_password_credential_generation(&mut generation);
             Self::publish_permanent_password_state(&generation);
         }
+        drop(generation);
+        #[cfg(target_os = "linux")]
+        former_passwords::rename_ended_mark();
         Ok(true)
     }
 

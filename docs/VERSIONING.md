@@ -47,7 +47,11 @@ original, because Windows Installer finds another product only by that, and has 
 | Windows | Refused. But `rustdesk-setup.exe` of `hardened.1` to `.5` overwrites a newer release without asking: do not run it again. |
 | Android | Refused by the system. |
 
-To go back on purpose, uninstall first. On Debian and Windows the password stays, on Android everything is deleted.
+To go back on purpose, uninstall first. On Windows the password stays, on Android everything is deleted.
+
+**On Linux, nobody can connect after that until you set a password again.** The older versions look for it in the settings of the account, and it has gone
+from there since you set a different one after the update. So have a second way in before you go back, such as SSH or somebody who is there. In these
+versions, all programs of the account can read the password. So set a different one once more when you have the newer release again.
 
 Releases before `hardened.7` know no [port of your own](DEPLOYMENT.md#another-port). They listen on 21118 again, so let that in at the
 firewall before you go back from afar.

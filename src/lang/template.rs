@@ -690,7 +690,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The settings for the proxy {} are not valid.", ""),
         ("The text is too long to be typed. Copy it, or send it as a file.", ""),
         ("The proxy {} takes no login with a user name and a password. Other kinds, such as NTLM or Kerberos, are not supported.", ""),
-        ("The file {} cannot be read. It says which proxy to use. Choose it again in the settings.", ""),
+        ("{} cannot be read. It says whether to use a proxy. Choose it again in the settings.", ""),
         ("Enter the password again. Without one, press OK once more.", ""),
         ("Try again", ""),
     ].iter().cloned().collect();

@@ -3917,7 +3917,9 @@ fn read_config_record_at<'a>(path: &'a Path, _parent: Option<&fs::File>) -> io::
             let descriptors = fs::OpenOptions::new().read(true)
                 .custom_flags(crate::libc::O_PATH | crate::libc::O_DIRECTORY
                     | crate::libc::O_NOFOLLOW | crate::libc::O_CLOEXEC)
-                .open("/proc/thread-self/fd")?;
+                .open("/proc/thread-self/fd")
+                // Not the kind "not found": that would mean that there are no settings, and here it is /proc that is missing.
+                .map_err(|err| io::Error::new(io::ErrorKind::Other, format!("no settings can be read without /proc: {err}")))?;
             let mut filesystem = std::mem::MaybeUninit::<crate::libc::statfs>::uninit();
             if unsafe { crate::libc::fstatfs(descriptors.as_raw_fd(), filesystem.as_mut_ptr()) } != 0 {
                 return Err(io::Error::last_os_error());

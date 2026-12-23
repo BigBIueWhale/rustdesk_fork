@@ -391,6 +391,91 @@ fn a_login_that_is_refused_is_sent_once_until_the_user_does_something() {
     });
 }
 
+/// Some proxies wait before they refuse a login. The attempts of a search have been given up by then, but somebody still listens.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refusal_that_comes_late_still_counts() {
+    in_private_process("proxy::tests::a_refusal_that_comes_late_still_counts", |_| {
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            for (kind, scheme, most) in [(Kind::Socks5, "socks5", 1), (Kind::Http, "http", 4)] {
+                let judge = Judge::new(kind, Duration::from_secs(9)).await;
+                let proxy = Proxy::new(&format!("{scheme}://{}", judge.address), "me", "expired").unwrap();
+                let begun = Instant::now();
+                // Two searches, each with an attempt every half second that is given up after three.
+                let search = |computer: &'static str| {
+                    let proxy = proxy.clone();
+                    async move {
+                        while begun.elapsed() < Duration::from_secs(15) {
+                            let attempt = proxy.connect(computer, 3_000, false);
+                            tokio::spawn({ let proxy = proxy.clone(); async move { proxy.connect(computer, 3_000, false).await.is_ok() } });
+                            if attempt.await.err().map_or(false, |error| error.downcast_ref::<ProxyError>().unwrap().needs_user()) {
+                                return begun.elapsed();
+                            }
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                        }
+                        panic!("the search goes on");
+                    }
+                };
+                let (first, second) = tokio::join!(search("away.example"), search("home.example"));
+                let logins = judge.count().0;
+                println!("LATE_REFUSAL {scheme} logins={logins} ended_after={first:?},{second:?}");
+                assert!((1..=most).contains(&logins), "{scheme}: {logins} logins");
+            }
+        });
+    });
+}
+
+/// The password was changed at the company a moment ago, and the next page opens six connections through a tunnel.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_login_that_was_right_before_does_not_go_out_many_times_at_once() {
+    in_private_process("proxy::tests::a_login_that_was_right_before_does_not_go_out_many_times_at_once", |_| {
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            for (kind, scheme, most) in [(Kind::Socks5, "socks5", 1), (Kind::Http, "http", 2)] {
+                let judge = Judge::new(kind, Duration::from_millis(300)).await;
+                judge.is_right.store(true, Ordering::SeqCst);
+                judge.choose(scheme, "former");
+                assert_eq!((connections(6).await, judge.count().0), (6, 6), "{scheme}");
+                tokio::time::sleep(FRESH).await;
+                judge.is_right.store(false, Ordering::SeqCst);
+                assert_eq!(connections(6).await, 0);
+                let logins = judge.count().0;
+                assert!((1..=most).contains(&logins), "{scheme}: {logins} logins");
+            }
+        });
+    });
+}
+
+/// The session of a window that is behind others can stop to ask for its connection without giving it up.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_connection_that_nobody_drives_holds_up_nobody() {
+    in_private_process("proxy::tests::a_connection_that_nobody_drives_holds_up_nobody", |_| {
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let judge = Judge::new(Kind::Http, Duration::from_millis(100)).await;
+            judge.is_right.store(true, Ordering::SeqCst);
+            let proxy = Proxy::new(&format!("http://{}", judge.address), "me", "right").unwrap();
+            let mut left = Vec::new();
+            for wait in [0, 1, 20, 120] {
+                let mut connection = Box::pin(proxy.connect("away.example", 5_000, true));
+                assert!(futures::poll!(&mut connection).is_pending());
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                left.push(connection);
+            }
+            let begun = Instant::now();
+            assert!(proxy.connect("home.example", 5_000, true).await.is_ok());
+            assert!(begun.elapsed() < Duration::from_secs(1), "{:?}", begun.elapsed());
+            // Those that were left get their connection when somebody asks again.
+            for connection in left {
+                assert!(connection.await.is_ok());
+            }
+        });
+    });
+}
+
 /// An HTTP proxy at the end of a long line. It says nothing about a computer that is away, for as long as it is.
 async fn silent_proxy(round_trip: Duration, is_away: Arc<AtomicBool>) -> SocketAddr {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -434,7 +519,7 @@ fn many_connections_to_a_computer_that_is_away_do_not_keep_another_waiting() {
             assert!(connect_as_viewer("home.example", 18_000).await.is_ok());
             let waited = begun.elapsed();
             println!("ANOTHER_COMPUTER_WAITED {waited:?}");
-            assert!(waited < PATIENCE + Duration::from_secs(2), "{waited:?}");
+            assert!(waited < PATIENCE + Duration::from_secs(1), "{waited:?}");
         });
     });
 }

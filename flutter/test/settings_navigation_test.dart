@@ -225,6 +225,9 @@ class _NativeSettings implements RustdeskImpl {
           return Future<String>.value('{"ports":[21118],"open":[21118]}');
         }
         break;
+      case #mainGetProxy:
+        return Future<ProxyChoice>.value(
+            const ProxyChoice(address: '', user: '', hasPassword: false));
       case #mainWakeReadiness:
         return Future<String>.value('{"cards":1,"isReady":true}');
       case #mainGetVersion:

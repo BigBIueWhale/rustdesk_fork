@@ -20,7 +20,7 @@ use hbb_common::{
     message_proto::*,
     protobuf::Message as _,
     proxy::ProxyError,
-    socket_client::connect_as_viewer,
+    socket_client::{connect_as_viewer, connect_in_search},
     timeout, tokio,
     wake::{self, HardwareAddress},
     ResultType, Stream,
@@ -70,7 +70,14 @@ pub(crate) async fn wake_computer(
 /// and learns no password.
 #[tokio::main(flavor = "current_thread")]
 pub(crate) async fn answers(id: String) -> ResultType<bool> {
-    let mut stream = match connect_as_viewer(&id, 3000).await {
+    /// For all of it: the dialog asks again soon, and the packet waits for the first answer.
+    const LIMIT_MS: u64 = 8000;
+    timeout(LIMIT_MS, ask_whether_awake(&id)).await.unwrap_or(Ok(false))
+}
+
+async fn ask_whether_awake(id: &str) -> ResultType<bool> {
+    // It does not stand in line behind the connections of a tunnel to the computer that is to be woken.
+    let mut stream = match connect_in_search(id, 3000).await {
         Ok(stream) => stream,
         Err(err) if super::needs_user(&err) => return Err(err),
         Err(_) => return Ok(false),

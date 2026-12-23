@@ -7,6 +7,7 @@ mod public_port;
 mod service_child;
 mod gnome_displays;
 mod monitor;
+mod plasma;
 mod service_child_account;
 mod screen;
 mod systemd;
@@ -1747,7 +1748,6 @@ struct DesktopProcessEnvironment {
 #[derive(Debug, Default)]
 struct DesktopProcessSnapshot {
     environments: Vec<DesktopProcessEnvironment>,
-    xwayland_running: bool,
 }
 
 fn process_is_kded(args: &[String]) -> bool {
@@ -1779,7 +1779,7 @@ fn classify_desktop_process(args: &[String], app_name: &str) -> Option<DesktopPr
         Some(DesktopProcessKind::Tray)
     } else if process_basename_eq(args, "xfce4-panel") {
         Some(DesktopProcessKind::XfcePanel)
-    } else if process_basename_eq(args, "sddm-greeter") {
+    } else if process_basename_eq(args, "sddm-greeter") || process_basename_eq(args, "sddm-greeter-qt6") {
         Some(DesktopProcessKind::SddmGreeter)
     } else {
         None
@@ -1805,9 +1805,6 @@ fn observe_desktop_processes(uid: &str) -> ResultType<DesktopProcessSnapshot> {
         else {
             continue;
         };
-        if kind == DesktopProcessKind::Xwayland {
-            snapshot.xwayland_running = true;
-        }
         snapshot
             .environments
             .push(DesktopProcessEnvironment { pid, kind, environ });
@@ -2460,6 +2457,10 @@ mod process_cleanup_tests {
                 Some(DesktopProcessKind::Xwayland),
             ),
             (
+                vec!["/usr/bin/sddm-greeter-qt6".to_owned(), "--socket".to_owned()],
+                Some(DesktopProcessKind::SddmGreeter),
+            ),
+            (
                 vec!["/usr/bin/kded6".to_owned()],
                 Some(DesktopProcessKind::Kded),
             ),
@@ -2566,7 +2567,6 @@ mod process_cleanup_tests {
                     environ: b"DISPLAY=remote:9\0XAUTHORITY=relative\0WAYLAND_DISPLAY=bad\nname\0DBUS_SESSION_BUS_ADDRESS=tcp:host=127.0.0.1\n\0".to_vec(),
                 },
             ],
-            xwayland_running: false,
         };
         let environment = snapshot.best_environment(
             DesktopProcessKind::Portal,
@@ -2697,7 +2697,8 @@ fn xrandr_query() -> ResultType<String> {
 
 pub fn resolutions(name: &str) -> Vec<Resolution> {
     if !is_x11() {
-        return gnome_displays::resolutions(name).unwrap_or_else(|err| {
+        let resolutions = if plasma::is_plasma() { plasma::resolutions(name) } else { gnome_displays::resolutions(name) };
+        return resolutions.unwrap_or_else(|err| {
             log::warn!("The resolutions of {name} are unknown: {err}");
             Vec::new()
         });
@@ -2771,7 +2772,7 @@ pub fn resolutions(name: &str) -> Vec<Resolution> {
 
 pub fn current_resolution(name: &str) -> ResultType<Resolution> {
     if !is_x11() {
-        return gnome_displays::current_resolution(name);
+        return if plasma::is_plasma() { plasma::current_resolution(name) } else { gnome_displays::current_resolution(name) };
     }
     let xrandr_output = xrandr_query()?;
     let re = Regex::new(&xrandr_query::connected_output_pattern(name))?;
@@ -2789,7 +2790,11 @@ pub fn current_resolution(name: &str) -> ResultType<Resolution> {
 
 pub fn change_resolution_directly(name: &str, width: usize, height: usize) -> ResultType<()> {
     if !is_x11() {
-        return gnome_displays::change_resolution(name, width, height);
+        return if plasma::is_plasma() {
+            plasma::change_resolution(name, width, height)
+        } else {
+            gnome_displays::change_resolution(name, width, height)
+        };
     }
     let xrandr_output = xrandr_query()?;
     let re = Regex::new(&xrandr_query::connected_output_pattern(name))?;
@@ -3270,14 +3275,8 @@ mod desktop {
             self.dbus = environment.dbus;
         }
 
-        fn get_display_xauth_wayland(&mut self, snapshot: &DesktopProcessSnapshot) {
-            self.apply_environment(snapshot.best_environment(
-                DesktopProcessKind::Portal,
-                &WAYLAND_ENVIRONMENT_PRIORITY,
-            ));
-        }
-
-        fn get_display_xauth_xwayland(&mut self, snapshot: &DesktopProcessSnapshot) {
+        /// `Xwayland` may start only when the first program needs it. The desktop names its display before.
+        fn get_environment_wayland(&mut self, snapshot: &DesktopProcessSnapshot) {
             let mut fallback = DesktopSessionEnvironment::default();
             let mut fallback_count = 0u8;
             let mut fallback_mask = 0u8;
@@ -3358,11 +3357,7 @@ mod desktop {
             }
             let snapshot = observe_desktop_processes(&self.uid)?;
             if is_wayland {
-                if snapshot.xwayland_running {
-                    self.get_display_xauth_xwayland(&snapshot);
-                } else {
-                    self.get_display_xauth_wayland(&snapshot);
-                }
+                self.get_environment_wayland(&snapshot);
             } else {
                 self.get_xauth_x11(&snapshot);
             }
@@ -3573,38 +3568,34 @@ mod desktop {
                 ..Default::default()
             };
             let mut served = ServiceChildDesktopIdentity::default();
-            let mut look = |environs: &[(DesktopProcessKind, &str)], is_xwayland_there: bool| {
+            let mut look = |environs: &[(DesktopProcessKind, &str)]| {
                 let environments = environs.iter().map(|(kind, environ)| program(*kind, environ)).collect();
-                let snapshot = DesktopProcessSnapshot { environments, ..Default::default() };
-                if is_xwayland_there {
-                    desktop.get_display_xauth_xwayland(&snapshot);
-                } else {
-                    desktop.get_display_xauth_wayland(&snapshot);
-                }
+                desktop.get_environment_wayland(&DesktopProcessSnapshot { environments });
                 let is_replaced = update_service_child_desktop_identity(&mut served, &desktop);
                 (is_replaced, desktop.display.clone(), desktop.wl_display.clone(), desktop.dbus.clone())
             };
             let bus = "unix:path=/run/user/1000/bus".to_owned();
             let without_x = |is_replaced| (is_replaced, String::new(), "wayland-0".to_owned(), bus.clone());
-            assert_eq!(look(&[(DesktopProcessKind::Portal, &portal)], false), without_x(true));
-            assert_eq!(look(&[], false), without_x(false), "the portal is gone");
-            assert_eq!(look(&[(DesktopProcessKind::Portal, "LANG=C\0")], false), without_x(false));
-            assert_eq!(look(&[(DesktopProcessKind::Portal, &portal)], false), without_x(false));
+            assert_eq!(look(&[(DesktopProcessKind::Portal, &portal)]), without_x(true));
+            assert_eq!(look(&[]), without_x(false), "the portal is gone");
+            assert_eq!(look(&[(DesktopProcessKind::Portal, "LANG=C\0")]), without_x(false));
+            assert_eq!(look(&[(DesktopProcessKind::Portal, &portal)]), without_x(false));
 
-            // Xwayland starts only when a program needs it, and ends without one.
+            // Plasma names the display of Xwayland before that runs, but not to every program.
             let with_x = |is_replaced| (is_replaced, ":0".to_owned(), "wayland-0".to_owned(), bus.clone());
-            let ibus = "DISPLAY=:0\0XAUTHORITY=/run/user/1000/xauth\0";
-            assert_eq!(look(&[(DesktopProcessKind::Ibus, ibus)], true), with_x(true));
-            assert_eq!(look(&[(DesktopProcessKind::Portal, &portal)], false), with_x(false));
-            assert_eq!(look(&[], true), with_x(false));
+            let kded = "DISPLAY=:0\0XAUTHORITY=/run/user/1000/xauth\0";
+            let both = [(DesktopProcessKind::Portal, portal.as_str()), (DesktopProcessKind::Kded, kded)];
+            assert_eq!(look(&both), with_x(true));
+            assert_eq!(look(&[(DesktopProcessKind::Portal, &portal)]), with_x(false));
+            assert_eq!(look(&[]), with_x(false));
 
             // Another value is a change, and nothing of the former display is taken over to the next.
             let portal = "WAYLAND_DISPLAY=wayland-1\0";
             let expected = (true, ":0".to_owned(), "wayland-1".to_owned(), bus.clone());
-            assert_eq!(look(&[(DesktopProcessKind::Portal, portal)], false), expected);
+            assert_eq!(look(&[(DesktopProcessKind::Portal, portal)]), expected);
             let ibus = "DISPLAY=:7\0XAUTHORITY=/run/user/1000/other\0";
             let expected = (true, ":7".to_owned(), String::new(), String::new());
-            assert_eq!(look(&[(DesktopProcessKind::Ibus, ibus)], true), expected);
+            assert_eq!(look(&[(DesktopProcessKind::Ibus, ibus)]), expected);
         }
 
         #[test]
@@ -3617,7 +3608,7 @@ mod desktop {
                 let environ = xauth.map(|xauth| format!("DISPLAY=:0\0XAUTHORITY={xauth}\0"));
                 let environments =
                     environ.iter().map(|environ| program(DesktopProcessKind::XfcePanel, environ)).collect();
-                desktop.get_xauth_x11(&DesktopProcessSnapshot { environments, ..Default::default() });
+                desktop.get_xauth_x11(&DesktopProcessSnapshot { environments });
                 desktop.xauth.clone()
             };
             assert_eq!(look(Some("/only/in/a/container")), "/only/in/a/container");
@@ -4055,6 +4046,17 @@ pub fn is_x11() -> bool {
     scrap::is_x11()
 }
 
+/// For the viewer: whether its own windows are on Wayland. GTK has chosen, so GTK is asked. `is_x11` only
+/// tells how the server process reads the screen, and is true in every other process.
+pub fn has_wayland_windows() -> bool {
+    use gtk::{gdk::ffi::gdk_display_get_default, glib::gobject_ffi::g_type_name_from_instance};
+    unsafe {
+        let display = gdk_display_get_default();
+        !display.is_null()
+            && std::ffi::CStr::from_ptr(g_type_name_from_instance(display as _)).to_bytes() == b"GdkWaylandDisplay"
+    }
+}
+
 const SELINUX_ENFORCE_PATHS: [&str; 2] = ["/sys/fs/selinux/enforce", "/selinux/enforce"];
 
 #[inline]
@@ -4212,6 +4214,27 @@ pub fn clear_gnome_shortcuts_inhibitor_permission() -> ResultType<()> {
             }
         }
     }
+}
+
+/// Only KWin keeps a changed resolution when it ends. GNOME and the X server forget it.
+pub fn recover_resolutions() {
+    plasma::recover_resolutions();
+}
+
+/// The resolution that a monitor has without viewers, if that can be another one than now: only KWin keeps the one of a session
+/// that was cut off.
+pub fn own_resolution(name: &str) -> Option<Resolution> {
+    if is_x11() || !plasma::is_plasma() {
+        return None;
+    }
+    plasma::own_resolution(name)
+        .map_err(|err| log::error!("The own resolution of {name} is not known, so the present one counts: {err}"))
+        .ok()
+}
+
+/// Plasma closes every window before it ends the desktop. Other desktops leave them alone.
+pub fn is_desktop_ending() -> bool {
+    plasma::is_ending()
 }
 
 /// Check if GNOME shortcuts inhibitor permission exists.

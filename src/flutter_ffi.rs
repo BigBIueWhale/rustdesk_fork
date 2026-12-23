@@ -97,8 +97,6 @@ fn initialize(app_dir: &str, custom_client_config: &str) {
         scrap::android::own_storage_dir();
         #[cfg(not(debug_assertions))]
         hbb_common::init_log(false, "");
-        #[cfg(feature = "mediacodec")]
-        scrap::mediacodec::check_mediacodec();
     }
     #[cfg(target_os = "ios")]
     {
@@ -1929,13 +1927,6 @@ pub fn main_remove_peer(id: String) -> Result<()> {
     PeerConfig::remove(&id)?;
     LocalConfig::set_ticket(&id, None)
 }
-
-// R-R2b / R-G1 (§19): main_supported_hwdecodings (the {"h264","h265"} decode-ability query the
-// Default-Codec radios read) is excised with the last of those radios — the desktop set went at
-// 15778fc, the mobile set here (its sole surviving caller). hwcodec/vram/mediacodec are compiled out
-// and AV1/libaom is absent, so it only ever reported {false,false}; with no UI caller left it is dead.
-// The obsolete hardware-capability queries and ui_interface wrapper go with it; scrap's
-// Decoder::supported_decodings — the live protocol decode-ability path — is untouched.
 
 pub fn get_double_click_time() -> SyncReturn<i32> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

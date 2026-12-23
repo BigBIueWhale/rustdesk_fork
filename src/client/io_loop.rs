@@ -55,7 +55,6 @@ use hbb_common::{
 use scrap::CodecFormat;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    ffi::c_void,
     num::NonZeroI64,
     path::PathBuf,
     sync::{
@@ -5783,15 +5782,9 @@ impl<T: InvokeUiSession> Remote<T> {
             picture.clone(),
             // An older host would send more meanwhile, and all of that would wait.
             self.video_receipts == Some(VideoReceipts::Exact),
-            move |display: usize,
-                  data: &mut scrap::ImageRgb,
-                  _texture: *mut c_void,
-                  pixelbuffer: bool| {
+            move |display: usize, data: &mut scrap::ImageRgb| {
                 *decoder_frame_count.write().unwrap() += 1;
-                if pixelbuffer {
-                    handler.on_rgba(display, data)?;
-                }
-                Ok(())
+                handler.on_rgba(display, data)
             },
         );
         let video_thread = VideoThread {

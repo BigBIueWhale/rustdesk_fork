@@ -2,7 +2,7 @@
 //! pastes how much room there is, so nothing is copied before both have been compared.
 
 use crate::MAX_FILE_CONTENTS_BYTES;
-use std::ffi::c_void;
+use std::{ffi::c_void, time::{Duration, Instant}};
 
 /// Copies an answer to `room`. False: it is longer than what was asked for or than the rest of the file, or it is missing.
 ///
@@ -35,6 +35,12 @@ pub(crate) extern "C" fn cliprdr_answer_is_coming(conn_id: u32) -> i32 {
     COMING.lock().unwrap().remove(&(conn_id as i32)).into()
 }
 
+/// Each answer renews the wait for the next one, so a computer that sends a few bytes each time could hold the program that pastes
+/// for ever. After ten minutes it has to have sent four kilobytes a second, and the slowest line does more.
+fn holds_the_program(done: u32, time: Duration) -> bool {
+    time > Duration::from_secs(600) && u64::from(done) < 4_096 * time.as_secs()
+}
+
 type ReadPiece = unsafe extern "C" fn(paste: *mut c_void, offset: u64, length: u32, room: *mut u8, taken: *mut u32) -> i32;
 
 /// Fills `room` from `offset` on, or with what is left of the file, in pieces that the other computer serves. It
@@ -46,10 +52,7 @@ type ReadPiece = unsafe extern "C" fn(paste: *mut c_void, offset: u64, length: u
 pub(crate) unsafe extern "C" fn cliprdr_read_pieces(
     paste: *mut c_void, read_piece: ReadPiece, offset: u64, rest_of_file: u64, room: *mut u8, space: u32, taken: *mut u32,
 ) -> i32 {
-    // Each answer renews the wait for the next one. A computer that sends a few bytes each time would hold the program for hours.
-    const MOST_SHORT_ANSWERS: usize = 64;
-    const SHORT: u32 = 64 * 1024;
-    let mut short_answers = 0;
+    let begun = Instant::now();
     let wanted = rest_of_file.min(space.into()) as u32;
     let mut done = 0;
     while done < wanted {
@@ -62,8 +65,7 @@ pub(crate) unsafe extern "C" fn cliprdr_read_pieces(
             // The file has become shorter.
             break;
         }
-        short_answers += usize::from(read < length.min(SHORT));
-        if short_answers > MOST_SHORT_ANSWERS {
+        if holds_the_program(done, begun.elapsed()) {
             return 0;
         }
         done += read;
@@ -131,17 +133,18 @@ mod tests {
 
     #[test]
     fn a_computer_that_sends_a_few_bytes_each_time_does_not_hold_the_program() {
-        let file = vec![7; 20_000_000];
-        let mut host = Host { file: file.clone(), answer: 1, answers: usize::MAX, asked: vec![] };
-        let (mut room, mut taken) = (vec![0; 20_000_000], 99);
-        let done = unsafe {
-            cliprdr_read_pieces((&mut host as *mut Host).cast(), read_piece, 0, 20_000_000, room.as_mut_ptr(), 20_000_000, &mut taken)
-        };
-        assert_eq!((done, taken), (0, 99));
-        assert!(host.asked.len() < 70);
-        // One that sends 64 KiB each time, whatever it is asked for, is slow and honest.
-        let mut host = Host { file, answer: 64 * 1024, answers: usize::MAX, asked: vec![] };
-        assert_eq!(read(&mut host, 0, 20_000_000, 20_000_000).unwrap().len(), 20_000_000);
+        let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
+        for (done, time, holds) in [
+            (0, minutes(9), false),
+            // One byte with each of its answers.
+            (500, minutes(11), true),
+            // 8 MiB in twenty minutes are slow and honest, and so are 4 GB in a day.
+            (8 << 20, minutes(20), false),
+            (u32::MAX, minutes(24 * 60), false),
+            (8 << 20, minutes(60), true),
+        ] {
+            assert_eq!(holds_the_program(done, time), holds, "{done} bytes in {time:?}");
+        }
     }
 
     #[test]

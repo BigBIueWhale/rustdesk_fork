@@ -185,7 +185,10 @@ void main() {
       expect(find.text('Click here to answer'), findsOneWidget);
 
       // He has read the line.
-      await tester.tap(find.text('Click here to answer'));
+      final click = await tester.startGesture(
+          tester.getCenter(find.text('Click here to answer')));
+      await tester.pump(const Duration(milliseconds: 60));
+      await click.up();
       await tester.pump();
       expect(find.text('Click here to answer'), findsNothing);
       expect(field.hasFocus, isTrue);

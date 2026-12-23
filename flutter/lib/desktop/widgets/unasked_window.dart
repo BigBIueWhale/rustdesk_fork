@@ -64,13 +64,15 @@ class UnaskedWindow with WindowListener {
       onPointerDown: (_) => _click(),
       child: Focus.withExternalFocusNode(focusNode: _keys, child: child));
 
-  /// Says so while the window takes no keys.
+  /// Says so while the window takes no keys. It goes as soon as the button is down, so it does not wait for the whole click.
   Widget line({void Function()? onTap}) => ValueListenableBuilder(
       valueListenable: isLocked,
       builder: (context, isLocked, _) => isLocked
-          ? InkWell(
-              onTap: onTap,
-              canRequestFocus: false,
+          ? Listener(
+              onPointerDown: (_) {
+                _click();
+                onTap?.call();
+              },
               child: Container(
                 width: double.infinity,
                 color: MyTheme.accent,

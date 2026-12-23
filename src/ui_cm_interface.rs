@@ -1737,7 +1737,8 @@ where
                                     // They come for every block. The first changes nothing that the window shows, and
                                     // nobody reads the other one so often.
                                     let is_report = matches!(fs, ipc::FS::ReadTaken { .. })
-                                        || matches!(fs, ipc::FS::WriteBlock { .. })
+                                        || matches!(fs, ipc::FS::WriteBlock { .. } | ipc::FS::WriteBundle { .. }
+                                            | ipc::FS::WriteAhead { .. })
                                             && logged_at.map_or(false, |at| at.elapsed() < LOG_INTERVAL);
                                     let operation_tx = self.tx.clone();
                                     let operation_token = self.cm_auth_token.clone();

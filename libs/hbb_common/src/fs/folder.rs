@@ -335,7 +335,7 @@ fn create_new_file(folder: &File, name: &std::ffi::CStr) -> io::Result<File> {
 #[cfg(windows)]
 #[derive(Debug)]
 pub(super) struct Folder {
-    directory: std::os::windows::io::OwnedHandle,
+    directory: super::nt_nofollow::Directory,
     drive: u64,
 }
 
@@ -361,7 +361,7 @@ impl Folder {
     }
 
     pub(super) fn rename_new(&self, _from: &OsStr, file: &File, to: &OsStr) -> io::Result<()> {
-        super::nt_nofollow::rename_part(file, to, false)
+        super::nt_nofollow::rename_part(&self.directory, file, to, false)
     }
 
     pub(super) fn create_file(&self, name: &OsStr) -> io::Result<File> {
@@ -395,7 +395,7 @@ impl Folder {
     pub(super) fn holds(&self, _name: &OsStr, _file: &File) -> io::Result<bool> { Ok(true) }
 
     pub(super) fn rename(&self, _from: &OsStr, file: &File, to: &OsStr) -> io::Result<()> {
-        super::nt_nofollow::rename_part(file, to, true)
+        super::nt_nofollow::rename_part(&self.directory, file, to, true)
     }
 
     pub(super) fn remove(&self, _name: &OsStr, file: &File) -> io::Result<()> {

@@ -168,7 +168,7 @@ class _ChatDelivery {
     const windowChannel = MethodChannel('window_manager');
     messenger.setMockMethodCallHandler(windowChannel, (call) async {
       windowCalls.add(call.method);
-      return call.method == 'isMinimized' ? false : null;
+      return call.method == 'isMinimized' || call.method == 'isFocused' ? false : null;
     });
     messenger.setMockMethodCallHandler(miltiWindowChannel, (call) async {
       windowCalls.add('multi.${call.method}');
@@ -978,6 +978,31 @@ void main() {
     }
   });
 
+  test('a message opens the chat panel and takes neither focus nor keyboard', () async {
+    final panel = _ChatPanel();
+    await panel.model.toggleCMSidePage(takeFocus: false);
+    expect(panel.model.isShowCMSidePage, isTrue);
+    expect(panel.model.focusRequests, 0);
+    expect(panel.calls.map((call) => call.method), isNot(contains('show')));
+    expect(panel.calls.map((call) => call.method), isNot(contains('focus')));
+  });
+
+  test('a window that cannot move itself keeps its size and its chat', () async {
+    ChatModel.cmSidePageStays = true;
+    addTearDown(() => ChatModel.cmSidePageStays = false);
+    final panel = _ChatPanel();
+    final client = panel.owner.serverModel.clients.single;
+    for (var click = 0; click < 2; click++) {
+      client.unreadChatMessageCount.value = 9;
+      expect(panel.model.isShowCMSidePage, isTrue);
+      await panel.model.toggleCMSidePage();
+      expect(panel.model.isShowCMSidePage, isTrue);
+      expect(client.unreadChatMessageCount.value, 0);
+    }
+    expect(panel.model.focusRequests, 2);
+    expect(panel.calls.map((call) => call.method), isNot(contains('setBounds')));
+  });
+
   for (final wasOpen in [false, true]) {
     final priorState = wasOpen ? 'open' : 'closed';
     for (final failure in ['show', 'resize', 'position']) {
@@ -1119,9 +1144,16 @@ void main() {
   });
 
   test('chat delivery keeps a live incoming generation', () async {
+    final previousType = desktopType;
+    desktopType = DesktopType.cm;
+    addTearDown(() => desktopType = previousType);
     final delivery = _ChatDelivery();
     delivery.model.page = Completer<void>();
     final task = delivery.model.receive(7, 'Incoming');
+    // The window is asked before the page opens.
+    for (var turn = 0; turn < 100 && delivery.model.shown.isEmpty; turn++) {
+      await Future<void>.delayed(Duration.zero);
+    }
     expect(delivery.model.shown.single.peerId, 'incoming-peer');
     delivery.owner.sessionId = Uuid().v4obj();
     delivery.model.page!.complete();
@@ -1136,7 +1168,8 @@ void main() {
     expect(delivery.model.latestReceivedKey, key);
     expect(delivery.notifications, 1);
     expect(delivery.owner.serverModel.jumps, 1);
-    expect(delivery.windowCalls, ['isMinimized', 'show', 'focus']);
+    // It comes forward without the keyboard, in which the owner may be typing a password for another program.
+    expect(delivery.windowCalls, ['isFocused', 'showUnasked']);
   });
 
   test('chat delivery refuses replaced incoming generation after page wait',

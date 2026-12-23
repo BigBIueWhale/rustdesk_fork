@@ -480,7 +480,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "სამუშაო მაგიდის ფონის დამალვა შემომავალი სესიის დროს"),
         ("Test", "ტესტი"),
         ("display_is_plugged_out_msg", "ეკრანი გამორთულია, გადართეთ პირველ ეკრანზე."),
-        ("No displays", "ეკრანები არ არის"),
         ("Open in new window", "ახალ ფანჯარაში გახსნა"),
         ("Show displays as individual windows", "ეკრანების ცალკეულ ფანჯრებში ჩვენება"),
         ("Use all my displays for the remote session", "ყველა ჩემი ეკრანის გამოყენება დისტანციური სესიისთვის"),

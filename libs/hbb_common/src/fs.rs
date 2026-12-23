@@ -1596,7 +1596,7 @@ mod nt_nofollow {
     use winapi::shared::ntdef::{
         HANDLE, NTSTATUS, NT_SUCCESS, OBJECT_ATTRIBUTES, OBJ_CASE_INSENSITIVE, UNICODE_STRING,
     };
-    use super::windows_links::{all_can_change, is_trusted, target, who_can_change};
+    use super::windows_links::{all_can_change, all_can_remove, is_trusted, target, who_can_change};
     use winapi::um::fileapi::{GetFileInformationByHandle, GetVolumeInformationByHandleW, BY_HANDLE_FILE_INFORMATION};
     use winapi::um::winbase::FILE_FLAG_BACKUP_SEMANTICS;
     use winapi::um::winnt::{
@@ -1899,7 +1899,7 @@ mod nt_nofollow {
         let file = file.as_raw_handle() as HANDLE;
         if !is_elevated()? || !keeps_permissions(file)? { return Ok(None); }
         let owner = crate::config::windows_object_security(file)?.owner;
-        Ok(Some(owner).filter(|owner| !matches!(crate::config::windows_user_sid(), Ok(user) if is_trusted(owner, &user))))
+        Ok(Some(owner).filter(|owner| !matches!(crate::config::windows_trusted_user(), Ok(user) if is_trusted(owner, user.as_deref()))))
     }
 
     fn link_target(link: HANDLE) -> io::Result<std::path::PathBuf> {
@@ -1918,6 +1918,46 @@ mod nt_nofollow {
             .ok_or_else(|| invalid("the path leads through a link of an unknown kind; use its real path"))
     }
 
+    /// An open directory, and the other accounts that can have led this process here through a link. It does
+    /// nothing here that they could not do themselves, or they would make use of its rights.
+    #[derive(Debug)]
+    pub(super) struct Directory {
+        handle: OwnedHandle,
+        led_by: Vec<String>,
+    }
+
+    impl AsRawHandle for Directory {
+        fn as_raw_handle(&self) -> std::os::windows::io::RawHandle { self.handle.as_raw_handle() }
+    }
+
+    impl Directory {
+        fn security(object: HANDLE) -> io::Result<crate::config::WindowsObjectSecurity> {
+            let readable = unsafe { nt_reopen(object, READ_CONTROL)? };
+            crate::config::windows_object_security(readable.as_raw_handle() as HANDLE)
+        }
+
+        fn arrive(self) -> io::Result<Self> {
+            let here = self.handle.as_raw_handle() as HANDLE;
+            if !self.led_by.is_empty() && keeps_permissions(here)? && !all_can_change(&Self::security(here)?, &self.led_by) {
+                return Err(super::foreign_link());
+            }
+            Ok(self)
+        }
+
+        /// Goes on into a directory that is in this one.
+        fn enter(self, next: OwnedHandle) -> io::Result<Self> {
+            Self { handle: next, led_by: self.led_by }.arrive()
+        }
+
+        /// Fails if this object, which is in this directory, must not be renamed, replaced or removed.
+        fn may_remove(&self, object: HANDLE) -> io::Result<()> {
+            if self.led_by.is_empty() || !keeps_permissions(object)? { return Ok(()); }
+            let here = Self::security(self.handle.as_raw_handle() as HANDLE)?;
+            if !all_can_remove(&here, &Self::security(object)?, &self.led_by) { return Err(super::foreign_link()); }
+            Ok(())
+        }
+    }
+
     enum Step {
         Name(std::ffi::OsString),
         /// The end of the path of a link. These other accounts can have led this process here.
@@ -1927,13 +1967,14 @@ mod nt_nofollow {
     /// Opens the directory that the user has selected, for a process with administrator rights.
     /// `windows_links` says which links it follows. Each directory is opened in the one before it, so
     /// that nobody can exchange what has been checked.
-    fn open_selected(selected: &Path, create_missing: bool) -> io::Result<OwnedHandle> {
-        let user = crate::config::windows_user_sid()?;
+    fn open_selected(selected: &Path, create_missing: bool) -> io::Result<Directory> {
+        let user = crate::config::windows_trusted_user()?;
         let mut path = std::env::current_dir()?.join(selected);
         // The next step is the last one.
         let mut pending = Vec::new();
-        let creates = |pending: &[Step]| create_missing && !pending.iter().any(|step| matches!(step, Step::Arrived(_)));
+        let arrives = |pending: &[Step]| !pending.iter().any(|step| matches!(step, Step::Arrived(_)));
         let mut links = 0;
+        let mut led_by = Vec::new();
         loop {
             let mut parts = Vec::new();
             for component in path.components() {
@@ -1951,18 +1992,22 @@ mod nt_nofollow {
             let mut folder = open_directory(&here)?;
             let link = loop {
                 let name = match pending.pop() {
-                    None => return Ok(folder),
+                    None => return Directory { handle: folder, led_by }.arrive(),
                     Some(Step::Name(name)) => name,
-                    Some(Step::Arrived(led_by)) => {
-                        if !led_by.is_empty() && keeps_permissions(folder.as_raw_handle() as HANDLE)? {
-                            let readable = unsafe { nt_reopen(folder.as_raw_handle() as HANDLE, READ_CONTROL)? };
-                            let directory = crate::config::windows_object_security(readable.as_raw_handle() as HANDLE)?;
-                            if !all_can_change(&directory, &led_by) { return Err(super::foreign_link()); }
-                        }
+                    Some(Step::Arrived(others)) => {
+                        led_by.extend(others);
+                        let arrived = Directory { handle: folder, led_by }.arrive()?;
+                        (folder, led_by) = (arrived.handle, arrived.led_by);
                         continue;
                     }
                 };
-                match open_dir_at(folder.as_raw_handle() as HANDLE, &component_wide(&name)?, creates(&pending))? {
+                let has_arrived = arrives(&pending);
+                match open_dir_at(folder.as_raw_handle() as HANDLE, &component_wide(&name)?, create_missing && has_arrived)? {
+                    // They can exchange a folder for a link at any time, so everything below their link counts.
+                    Entry::Directory(next) if has_arrived => {
+                        let entered = Directory { handle: next, led_by }.arrive()?;
+                        (folder, led_by) = (entered.handle, entered.led_by);
+                    }
                     Entry::Directory(next) => folder = next,
                     Entry::Link(link) => break link,
                 }
@@ -1972,7 +2017,7 @@ mod nt_nofollow {
             if links > 40 { return Err(invalid("the path has too many links")); }
             let link = unsafe { nt_reopen(link.as_raw_handle() as HANDLE, READ_CONTROL)? };
             let security = crate::config::windows_object_security(link.as_raw_handle() as HANDLE)?;
-            pending.push(Step::Arrived(who_can_change(&security, &user)));
+            pending.push(Step::Arrived(who_can_change(&security, user.as_deref())));
             path = here.join(link_target(link.as_raw_handle() as HANDLE)?);
         }
     }
@@ -2012,18 +2057,18 @@ mod nt_nofollow {
     ///
     /// A process without administrator rights opens `selected` as the system does. Another account
     /// that leads it through a link gains only what this account may do by itself.
-    pub(super) fn open_folder(selected: &Path, below: &Path, create_missing: bool) -> io::Result<OwnedHandle> {
+    pub(super) fn open_folder(selected: &Path, below: &Path, create_missing: bool) -> io::Result<Directory> {
         let folder = if is_elevated()? {
             open_selected(selected, create_missing)?
         } else {
             if create_missing { std::fs::create_dir_all(selected)?; }
-            open_directory(selected)?
+            Directory { handle: open_directory(selected)?, led_by: Vec::new() }
         };
         open_folder_in(folder, below, create_missing)
     }
 
     /// Opens `below` in an open directory, without following links.
-    pub(super) fn open_folder_in(mut folder: OwnedHandle, below: &Path, create_missing: bool) -> io::Result<OwnedHandle> {
+    pub(super) fn open_folder_in(mut folder: Directory, below: &Path, create_missing: bool) -> io::Result<Directory> {
         for component in below.components() {
             let name = match component {
                 Component::Normal(name) => component_wide(name)?,
@@ -2031,23 +2076,23 @@ mod nt_nofollow {
                 _ => return Err(invalid("the path leads out of the selected directory")),
             };
             folder = match open_dir_at(folder.as_raw_handle() as HANDLE, &name, create_missing)? {
-                Entry::Directory(next) => next,
+                Entry::Directory(next) => folder.enter(next)?,
                 Entry::Link(_) => return Err(invalid("a name from the other computer leads through a link")),
             };
         }
         Ok(folder)
     }
 
-    pub(super) fn drive_of(folder: &OwnedHandle) -> io::Result<u64> {
+    pub(super) fn drive_of(folder: &Directory) -> io::Result<u64> {
         nt_file_identity(folder.as_raw_handle() as HANDLE).map(|(volume, _, _)| volume.into())
     }
 
-    pub(super) fn identity(folder: &OwnedHandle) -> io::Result<(u64, u64)> {
+    pub(super) fn identity(folder: &Directory) -> io::Result<(u64, u64)> {
         nt_file_identity(folder.as_raw_handle() as HANDLE)
             .map(|(volume, high, low)| (volume.into(), u64::from(high) << 32 | u64::from(low)))
     }
 
-    fn walk_to_parent(parent_path: &Path, create_missing: bool) -> io::Result<OwnedHandle> {
+    fn walk_to_parent(parent_path: &Path, create_missing: bool) -> io::Result<Directory> {
         open_folder(parent_path, Path::new(""), create_missing)
     }
 
@@ -2215,11 +2260,13 @@ mod nt_nofollow {
         }
     }
 
-    /// Removes an open directory, with `recursive` also the empty directories and the links in it.
-    fn remove_directory_tree(directory: OwnedHandle, recursive: bool) -> io::Result<()> {
-        let children = |directory: &OwnedHandle| {
+    /// Removes an open directory, with `recursive` also the empty directories and the links in it. Nobody else may
+    /// have led this process here.
+    fn remove_directory_tree(directory: OwnedHandle, recursive: bool, led_by: Vec<String>) -> io::Result<()> {
+        let children = |directory: &Directory| {
             if recursive { query_directory_entries(directory.as_raw_handle() as HANDLE) } else { Ok(Vec::new()) }
         };
+        let directory = Directory { handle: directory, led_by: led_by.clone() };
         let mut levels = vec![(children(&directory)?.into_iter(), directory)];
         while let Some((entries, directory)) = levels.last_mut() {
             let parent = directory.as_raw_handle() as HANDLE;
@@ -2227,9 +2274,12 @@ mod nt_nofollow {
                 let is_directory = entry.attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
                 if entry.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
                     let leaf = open_deletable_reparse_at(parent, &entry.name, is_directory)?;
+                    directory.may_remove(leaf.as_raw_handle() as HANDLE)?;
                     unsafe { nt_set_posix_dispose_delete(leaf.as_raw_handle() as HANDLE)?; }
                 } else if is_directory {
                     let child = open_deletable_directory_at(parent, &entry.name)?;
+                    directory.may_remove(child.as_raw_handle() as HANDLE)?;
+                    let child = Directory { handle: child, led_by: led_by.clone() };
                     levels.push((children(&child)?.into_iter(), child));
                 }
                 continue;
@@ -2243,7 +2293,9 @@ mod nt_nofollow {
     pub(super) fn remove_directory(path: &Path, recursive: bool) -> io::Result<()> {
         let parent = walk_to_parent(parent_dir(path)?, false)?;
         let name = file_name_wide(path)?;
-        remove_directory_tree(open_deletable_directory_at(parent.as_raw_handle() as HANDLE, &name)?, recursive)
+        let directory = open_deletable_directory_at(parent.as_raw_handle() as HANDLE, &name)?;
+        parent.may_remove(directory.as_raw_handle() as HANDLE)?;
+        remove_directory_tree(directory, recursive, parent.led_by)
     }
 
     pub(super) fn remove_file(path: &Path) -> io::Result<()> {
@@ -2265,6 +2317,7 @@ mod nt_nofollow {
         {
             return Err(invalid("file-removal target is a regular directory"));
         }
+        parent.may_remove(file.as_raw_handle() as HANDLE)?;
         unsafe {
             nt_set_posix_dispose_delete(file.as_raw_handle() as HANDLE)?;
         }
@@ -2294,7 +2347,7 @@ mod nt_nofollow {
     }
 
     fn rename_open_entry(
-        parent: &OwnedHandle,
+        parent: &Directory,
         source: &OwnedHandle,
         new_name: &[u16],
     ) -> io::Result<()> {
@@ -2348,6 +2401,7 @@ mod nt_nofollow {
         if source_name == new_name {
             return Ok(());
         }
+        parent.may_remove(source.as_raw_handle() as HANDLE)?;
         rename_open_entry(&parent, &source, &new_name)
     }
 
@@ -2360,13 +2414,13 @@ mod nt_nofollow {
 
     #[cfg(test)]
     pub(super) fn remove_acquired_empty_directory_for_test(directory: OwnedHandle) -> io::Result<()> {
-        remove_directory_tree(directory, true)
+        remove_directory_tree(directory, true, Vec::new())
     }
 
     #[cfg(test)]
     pub(super) fn acquire_rename_source_for_test(
         path: &Path,
-    ) -> io::Result<(OwnedHandle, OwnedHandle)> {
+    ) -> io::Result<(Directory, OwnedHandle)> {
         let parent = walk_to_parent(parent_dir(path)?, false)?;
         let name = file_name_wide(path)?;
         let source = open_rename_source_at(parent.as_raw_handle() as HANDLE, &name)?;
@@ -2375,7 +2429,7 @@ mod nt_nofollow {
 
     #[cfg(test)]
     pub(super) fn rename_acquired_source_for_test(
-        parent: &OwnedHandle,
+        parent: &Directory,
         source: &OwnedHandle,
         new_name: &str,
     ) -> io::Result<()> {
@@ -2421,15 +2475,18 @@ mod nt_nofollow {
     }
 
     /// Opens the part of a received file, or creates it. While it is open, no other process can write it.
-    pub(super) fn open_part(folder: &OwnedHandle, name: &OsStr, create: bool) -> io::Result<std::fs::File> {
+    pub(super) fn open_part(folder: &Directory, name: &OsStr, create: bool) -> io::Result<std::fs::File> {
         let file = unsafe {
             nt_open_at_raw(folder.as_raw_handle() as HANDLE, &component_wide(name)?,
                 FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE, if create { FILE_CREATE } else { FILE_OPEN },
                 FILE_NON_DIRECTORY_FILE, FILE_SHARE_READ | FILE_SHARE_DELETE, false)?
         };
-        // A new file is none.
-        if !create && unsafe { nt_attributes(file.as_raw_handle() as HANDLE)? } & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(invalid("the part of a received file is a link"));
+        // A new file is no link, and it belongs to this process.
+        if !create {
+            if unsafe { nt_attributes(file.as_raw_handle() as HANDLE)? } & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(invalid("the part of a received file is a link"));
+            }
+            folder.may_remove(file.as_raw_handle() as HANDLE)?;
         }
         Ok(std::fs::File::from(file))
     }
@@ -2442,7 +2499,7 @@ mod nt_nofollow {
         Ok(info.nNumberOfLinks)
     }
 
-    pub(super) fn existing(folder: &OwnedHandle, name: &OsStr) -> io::Result<Option<super::receive::Existing>> {
+    pub(super) fn existing(folder: &Directory, name: &OsStr) -> io::Result<Option<super::receive::Existing>> {
         let opened = unsafe {
             nt_open_at_raw(folder.as_raw_handle() as HANDLE, &component_wide(name)?, FILE_READ_ATTRIBUTES,
                 FILE_OPEN, 0, SHARE_ALL, false)
@@ -2461,7 +2518,7 @@ mod nt_nofollow {
     }
 
     /// Fails for a file that cannot be replaced: a program uses it, or it is write-protected.
-    pub(super) fn can_replace(folder: &OwnedHandle, name: &OsStr) -> io::Result<()> {
+    pub(super) fn can_replace(folder: &Directory, name: &OsStr) -> io::Result<()> {
         const FILE_ATTRIBUTE_READONLY: u32 = 1;
         let file = unsafe {
             nt_open_at_raw(folder.as_raw_handle() as HANDLE, &component_wide(name)?, DELETE | FILE_READ_ATTRIBUTES,
@@ -2470,10 +2527,16 @@ mod nt_nofollow {
         if unsafe { nt_attributes(file.as_raw_handle() as HANDLE)? } & FILE_ATTRIBUTE_READONLY != 0 {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the file that is there is write-protected"));
         }
-        Ok(())
+        folder.may_remove(file.as_raw_handle() as HANDLE)
     }
 
-    pub(super) fn rename_part(file: &std::fs::File, name: &OsStr, replace: bool) -> io::Result<()> {
+    pub(super) fn rename_part(folder: &Directory, file: &std::fs::File, name: &OsStr, replace: bool) -> io::Result<()> {
+        if replace && !folder.led_by.is_empty() {
+            match can_replace(folder, name) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                checked => checked?,
+            }
+        }
         unsafe { nt_rename_open(file.as_raw_handle() as HANDLE, &component_wide(name)?, replace) }
     }
 
@@ -2481,7 +2544,7 @@ mod nt_nofollow {
         unsafe { nt_set_dispose_delete(file.as_raw_handle() as HANDLE) }
     }
 
-    pub(super) fn each_name(folder: &OwnedHandle, each: &mut dyn FnMut(std::ffi::OsString) -> bool) -> io::Result<()> {
+    pub(super) fn each_name(folder: &Directory, each: &mut dyn FnMut(std::ffi::OsString) -> bool) -> io::Result<()> {
         use std::os::windows::ffi::OsStringExt;
         each_directory_entry(folder.as_raw_handle() as HANDLE,
             &mut |entry| each(std::ffi::OsString::from_wide(&entry.name)))

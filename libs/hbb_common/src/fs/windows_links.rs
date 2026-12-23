@@ -17,16 +17,18 @@ const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-185329
 const CHANGE_LINK: u32 = 0x5000_0000 | 0x000d_0000 | 0x0000_0102;
 // Add files and directories, and delete.
 const CHANGE_DIRECTORY: u32 = 0x0001_0006;
+const DELETE: u32 = 0x0001_0000;
+const DELETE_CHILD: u32 = 0x40;
 const GENERIC_ALL: u32 = 0x1000_0000;
 
-/// Whether this account can change everything anyway, or is the one of this process.
-pub(super) fn is_trusted(account: &str, user: &str) -> bool {
-    [WindowsObjectSecurity::SYSTEM, WindowsObjectSecurity::ADMINISTRATORS, TRUSTED_INSTALLER, user]
-        .iter().any(|trusted| trusted.eq_ignore_ascii_case(account))
+/// Whether this account can change everything anyway, or is the trusted `user`.
+pub(super) fn is_trusted(account: &str, user: Option<&str>) -> bool {
+    [WindowsObjectSecurity::SYSTEM, WindowsObjectSecurity::ADMINISTRATORS, TRUSTED_INSTALLER]
+        .iter().copied().chain(user).any(|trusted| trusted.eq_ignore_ascii_case(account))
 }
 
 /// The other accounts that can change this link. An entry of a kind that is not known has no name.
-pub(super) fn who_can_change(link: &WindowsObjectSecurity, user: &str) -> Vec<String> {
+pub(super) fn who_can_change(link: &WindowsObjectSecurity, user: Option<&str>) -> Vec<String> {
     let granted = link.aces.iter()
         .filter(|ace| ace.allow && ace.flags & WindowsObjectSecurity::INHERIT_ONLY == 0 && ace.mask & CHANGE_LINK != 0)
         .map(|ace| &ace.sid)
@@ -37,20 +39,29 @@ pub(super) fn who_can_change(link: &WindowsObjectSecurity, user: &str) -> Vec<St
 
 /// Whether each of these accounts can create and remove files in this directory.
 pub(super) fn all_can_change(directory: &WindowsObjectSecurity, accounts: &[String]) -> bool {
-    accounts.iter().all(|account| {
-        // The built-in guest is no authenticated user.
-        let authenticated = account == AUTHENTICATED_USERS
-            || account.starts_with("S-1-5-21-") && !account.ends_with("-501");
-        let concerns = |sid: &str| !sid.is_empty()
-            && (sid == account || sid == EVERYONE || sid == AUTHENTICATED_USERS && authenticated);
-        let (mut granted, mut denied) = (0, 0);
-        for ace in directory.aces.iter().filter(|ace| ace.flags & WindowsObjectSecurity::INHERIT_ONLY == 0) {
-            // The account can be a member of any group that is denied something.
-            if !ace.allow { denied |= ace.mask; }
-            else if concerns(&ace.sid) { granted |= if ace.mask & GENERIC_ALL != 0 { u32::MAX } else { ace.mask }; }
-        }
-        granted & !denied & CHANGE_DIRECTORY == CHANGE_DIRECTORY
-    })
+    accounts.iter().all(|account| has_rights(directory, account, CHANGE_DIRECTORY))
+}
+
+/// Whether each of these accounts can remove this file or directory itself. There are two ways to be allowed that.
+pub(super) fn all_can_remove(directory: &WindowsObjectSecurity, object: &WindowsObjectSecurity, accounts: &[String]) -> bool {
+    accounts.iter().all(|account| has_rights(object, account, DELETE) || has_rights(directory, account, DELETE_CHILD))
+}
+
+fn has_rights(object: &WindowsObjectSecurity, account: &str, rights: u32) -> bool {
+    // The built-in guest is no authenticated user.
+    let authenticated = account == AUTHENTICATED_USERS
+        || account.starts_with("S-1-5-21-") && !account.ends_with("-501");
+    // Windows itself puts everybody who has signed in into the group of the users.
+    let groups = [AUTHENTICATED_USERS, WindowsObjectSecurity::USERS];
+    let concerns = |sid: &str| !sid.is_empty()
+        && (sid == account || sid == EVERYONE || authenticated && groups.contains(&sid));
+    let (mut granted, mut denied) = (0, 0);
+    for ace in object.aces.iter().filter(|ace| ace.flags & WindowsObjectSecurity::INHERIT_ONLY == 0) {
+        // The account can be a member of any group that is denied something.
+        if !ace.allow { denied |= ace.mask; }
+        else if concerns(&ace.sid) { granted |= if ace.mask & GENERIC_ALL != 0 { u32::MAX } else { ace.mask }; }
+    }
+    granted & !denied & rights == rights
 }
 
 /// Where a junction, a mounted volume or a symbolic link leads, from its reparse data. The path is
@@ -97,7 +108,7 @@ mod tests {
     }
 
     fn follows(link: &WindowsObjectSecurity, directory: &WindowsObjectSecurity) -> bool {
-        all_can_change(directory, &who_can_change(link, USER))
+        all_can_change(directory, &who_can_change(link, Some(USER)))
     }
 
     #[test]
@@ -120,6 +131,8 @@ mod tests {
         assert!(follows(&link, &object(ADMIN, &[(OTHER, MODIFY)])));
         assert!(follows(&link, &shared) && follows(&link, &object(ADMIN, &[(EVERYONE, GENERIC_ALL)])));
         assert!(!follows(&link, &system) && !follows(&link, &object(USER, &[(USER, MODIFY)])));
+        let by_group = object(ADMIN, &[(WindowsObjectSecurity::USERS, MODIFY)]);
+        assert!(follows(&link, &by_group) && !follows(&object("S-1-5-21-1-2-3-501", &[]), &by_group));
         // He owns it, and could give himself the rights that it does not show.
         assert!(!follows(&object(OTHER, &[]), &system));
 
@@ -136,6 +149,35 @@ mod tests {
         let mut inherited = object(ADMIN, &[(OTHER, MODIFY), (OWNER_RIGHTS, MODIFY)]);
         inherited.aces[2].flags = WindowsObjectSecurity::INHERIT_ONLY;
         assert!(follows(&inherited, &system) && !follows(&link, &inherited));
+    }
+
+    #[test]
+    fn a_file_is_removed_only_for_those_who_could_do_that_themselves() {
+        const ADMIN: &str = WindowsObjectSecurity::ADMINISTRATORS;
+        const FULL: u32 = WindowsObjectSecurity::FULL;
+        let removes = |directory: &WindowsObjectSecurity, file: &WindowsObjectSecurity| {
+            all_can_remove(directory, file, &[USER.to_owned(), OTHER.to_owned()])
+        };
+        let both = |mask| object(ADMIN, &[(USER, mask), (OTHER, mask)]);
+        // At the top of a drive everybody can create something, but not remove what others have there.
+        let top = object(ADMIN, &[(AUTHENTICATED_USERS, MODIFY)]);
+        assert!(!removes(&top, &both(READ)) && removes(&top, &both(MODIFY)));
+        assert!(!removes(&top, &object(ADMIN, &[(USER, MODIFY)])), "one of them could not");
+        assert!(removes(&both(FULL), &both(READ)), "it is in a directory of theirs");
+        assert!(removes(&object(ADMIN, &[(USER, FULL)]), &object(ADMIN, &[(OTHER, MODIFY)])));
+    }
+
+    /// They have his account, and could lead a process with administrator rights to any place.
+    #[test]
+    fn links_of_the_user_are_foreign_if_he_has_programs_without_these_rights() {
+        let follows = |link: &WindowsObjectSecurity, directory: &WindowsObjectSecurity| {
+            all_can_change(directory, &who_can_change(link, None))
+        };
+        let link = object(USER, &[(USER, MODIFY)]);
+        let system = object(TRUSTED_INSTALLER, &[(WindowsObjectSecurity::USERS, READ)]);
+        assert!(!follows(&link, &system) && follows(&link, &object(USER, &[(USER, MODIFY)])));
+        let link = object(WindowsObjectSecurity::ADMINISTRATORS, &[(WindowsObjectSecurity::USERS, READ)]);
+        assert!(follows(&link, &system));
     }
 
     #[test]

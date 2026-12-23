@@ -241,7 +241,9 @@ pub(crate) fn listed_sizes(format_data: &[u8]) -> Vec<Option<u64>> {
     const DESCRIPTOR_BYTES: usize = 592;
     const FOLDER: u32 = 0x10;
     let number = |descriptor: &[u8], at: usize| u32::from_le_bytes([descriptor[at], descriptor[at + 1], descriptor[at + 2], descriptor[at + 3]]);
-    format_data.get(4..).unwrap_or_default().chunks_exact(DESCRIPTOR_BYTES).map(|descriptor| {
+    // Paths that have no room in a descriptor can stand after the last one.
+    let Some(count) = format_data.get(..4).map(|count| number(count, 0) as usize) else { return Vec::new() };
+    format_data[4..].chunks_exact(DESCRIPTOR_BYTES).take(count).map(|descriptor| {
         let size = u64::from(number(descriptor, 64)) << 32 | u64::from(number(descriptor, 68));
         (number(descriptor, 36) & FOLDER == 0).then_some(size)
     }).collect()

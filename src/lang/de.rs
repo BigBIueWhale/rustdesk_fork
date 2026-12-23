@@ -334,6 +334,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable LAN discovery", "LAN-Erkennung aktivieren"),
         ("Deny LAN discovery", "LAN-Erkennung verbieten"),
         ("Write a message", "Nachricht schreiben"),
+        ("Click here to answer", "Zum Antworten hier klicken"),
         ("Prompt", "Meldung"),
         ("Please wait for confirmation of UAC...", "Bitte auf die Bestätigung des Nutzers warten …"),
         ("elevated_foreground_window_tip", "Das aktuell geöffnete Fenster des ferngesteuerten Computers erfordert höhere Rechte. Deshalb ist es derzeit nicht möglich, die Maus und die Tastatur zu verwenden. Bitten Sie den Nutzer, dessen Computer Sie fernsteuern, das Fenster zu minimieren oder die Rechte zu erhöhen. Um dieses Problem zukünftig zu vermeiden, wird empfohlen, die Software auf dem ferngesteuerten Computer zu installieren."),
@@ -481,7 +482,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "Hintergrundbild bei eingehenden Sitzungen entfernen"),
         ("Test", "Testen"),
         ("display_is_plugged_out_msg", "Der Bildschirm ist nicht angeschlossen, schalten Sie auf den ersten Bildschirm um."),
-        ("No displays", "Keine Bildschirme"),
         ("Open in new window", "In einem neuen Fenster öffnen"),
         ("Show displays as individual windows", "Jeden Bildschirm in einem eigenen Fenster anzeigen"),
         ("Use all my displays for the remote session", "Alle meine Bildschirme für die Fernsitzung verwenden"),
@@ -657,5 +657,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The connections in the tunnel have ended, because the remote computer was away for too long or has restarted. New ones work as soon as it answers.", "Die Verbindungen im Tunnel sind beendet, weil der entfernte Computer zu lange weg war oder neu gestartet hat. Neue funktionieren, sobald er antwortet."),
         ("Each line runs as soon as it is pasted.", "Jede Zeile wird ausgeführt, sobald sie eingefügt ist."),
         ("Lines: {}", "Zeilen: {}"),
+        ("The other computer asked for administrator rights. Only it can end this session.", "Der andere Computer hat Administratorrechte verlangt. Nur er kann diese Sitzung beenden."),
+        ("The other computer has no screen, so there is no picture. Files and the terminal work. A monitor or a dummy plug at its graphics card gives it a screen.", "Der andere Computer hat keinen Bildschirm, deshalb gibt es kein Bild. Dateien und Terminal funktionieren. Ein Monitor oder ein Dummy-Stecker an seiner Grafikkarte gibt ihm einen."),
     ].iter().cloned().collect();
 }

@@ -4,6 +4,7 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/widgets/administrator_rights.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -162,6 +163,7 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
         },
       );
     }
+    await TerminalConnectionManager.closed();
   }
 
   /// Close the terminal session on server side based on persistent mode.
@@ -278,6 +280,22 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
       },
       padding: padding,
     ));
+
+    final ffi = Get.find<FFI>(tag: 'terminal_$peerId');
+    if (ffi.ffiModel.pi.platform == kPeerPlatformWindows) {
+      const rights = AdministratorRights.ofTerminal;
+      menu.add(MenuEntrySwitch<String>(
+        switchType: SwitchType.scheckbox,
+        text: translate(AdministratorRights.label),
+        getter: () => rights.areChosen(ffi),
+        setter: (bool v) async {
+          cancelFunc();
+          BotToast.cleanAll();
+          await rights.choose(ffi, v);
+        },
+        padding: padding,
+      ));
+    }
 
     return mod_menu.PopupMenu<String>(
       items: menu
@@ -562,9 +580,12 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
           );
   }
 
-  void onRemoveId(String id) {
+  Future<void> onRemoveId(String id) async {
     if (tabController.state.value.tabs.isEmpty) {
-      WindowController.fromWindowId(windowId()).close();
+      await TerminalConnectionManager.closed();
+      // Somebody may have opened another one meanwhile.
+      if (tabController.state.value.tabs.isNotEmpty) return;
+      await WindowController.fromWindowId(windowId()).close();
     }
   }
 

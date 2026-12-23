@@ -24,6 +24,9 @@ case "$1" in
 		;;
 esac
 
+# See the config script. The new files are all in their place now.
+rm -f /etc/systemd/system/multi-user.target.wants/rustdesk-update-guard.service /etc/systemd/system/rustdesk-update-guard.service
+
 update-rc.d "$service" defaults >/dev/null
 if [ -d /run/systemd/system ]; then
 	/bin/systemctl --system daemon-reload >/dev/null
@@ -59,6 +62,9 @@ else
 fi
 
 if [ "$1" = configure ]; then
+	# A version up to hardened.6 that has come back (see way-back) brings this folder along, which dpkg does not know. Left
+	# behind, it would make the next update take the installed version for such a one.
+	if [ ! -e /usr/share/rustdesk/failed-update ]; then rm -rf /usr/share/rustdesk/files/systemd; fi
 	settings=/root/.config/rustdesk
 	if [ -e "$settings/former_passwords" ]; then
 		echo 'rustdesk: The passwords of the old version go on, each only for the desktop of its account.'

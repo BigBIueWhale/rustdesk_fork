@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:get/get.dart';
 import '../../models/model.dart';
 import '../../models/terminal_connection_pool.dart';
@@ -56,6 +56,18 @@ class TerminalConnectionManager {
     return ffi;
   }
 
+  static final _closing = <Future<void>>{};
+
+  /// Returns when the other computers know that the sessions are over that no page has any more. As in
+  /// `FileManagerPage`.
+  static Future<void> closed() async {
+    // The pages give their connections back with the next frame.
+    await WidgetsBinding.instance.endOfFrame
+        .timeout(const Duration(seconds: 1), onTimeout: () {});
+    await Future.wait(_closing.toList())
+        .timeout(const Duration(seconds: 4), onTimeout: () => []);
+  }
+
   /// Release only the connection retained by this page.
   static void releaseConnection(String peerId, FFI owner) {
     final retired = _connections.release(peerId, owner);
@@ -68,9 +80,11 @@ class TerminalConnectionManager {
         throw StateError('Terminal connection registration did not retire');
       }
     } finally {
-      unawaited(retired.close().catchError((Object error, StackTrace _) {
+      late final Future<void> closing;
+      closing = retired.close().catchError((Object error, StackTrace _) {
         debugPrint('Terminal connection close failed: ${error.runtimeType}');
-      }));
+      }).whenComplete(() => _closing.remove(closing));
+      _closing.add(closing);
     }
   }
 

@@ -15,6 +15,7 @@ use std::{
     convert::TryFrom,
     fs::{File, OpenOptions},
     path::PathBuf,
+    time::Instant,
 };
 use self::webm_mux::WebmMux;
 
@@ -83,15 +84,31 @@ trait RecorderApi {
     fn new(ctx: &RecorderContext2) -> ResultType<Self>
     where
         Self: Sized;
-    fn write_video(&mut self, frame: &EncodedVideoFrame) -> bool;
+    /// `at` is the time of the frame in milliseconds. It only grows.
+    fn write_video(&mut self, frame: &EncodedVideoFrame, at: i64) -> bool;
     fn finish(&mut self) -> ResultType<()>;
 }
 
+/// The last frame of a recording.
+#[derive(Clone, Copy)]
+struct Written {
+    /// By the clock of its encoder.
+    pts: i64,
+    /// By the clock of the recording.
+    at: i64,
+    when: Instant,
+}
+
+/// One file for one recording. The host starts its encoder anew for many reasons, for example another viewer or
+/// another quality, and the recording goes on. Only another codec or picture size needs a new file, because
+/// there is one of each for a whole track.
 pub struct Recorder {
     inner: Option<Box<dyn RecorderApi>>,
     ctx: RecorderContext,
     ctx2: Option<RecorderContext2>,
-    pts: Option<i64>,
+    last: Option<Written>,
+    /// The frames of another encoder have begun, but none yet that needs no other.
+    awaits_key: bool,
     failed: bool,
 }
 
@@ -101,7 +118,8 @@ impl Recorder {
             inner: None,
             ctx,
             ctx2: None,
-            pts: None,
+            last: None,
+            awaits_key: true,
             failed: false,
         })
     }
@@ -134,7 +152,7 @@ impl Recorder {
     fn close_epoch(&mut self) -> ResultType<()> {
         let inner = self.inner.take();
         self.ctx2 = None;
-        self.pts = None;
+        self.awaits_key = true;
         if let Some(mut inner) = inner {
             inner.finish()?;
         }
@@ -151,7 +169,17 @@ impl Recorder {
     }
 
     pub fn has_frames(&self) -> bool {
-        self.pts.is_some()
+        self.last.is_some()
+    }
+
+    pub fn last_written(&self) -> Option<Instant> {
+        self.last.map(|last| last.when)
+    }
+
+    /// The frames come from another display from now on.
+    pub fn go_on_with(&mut self, display_idx: usize) {
+        self.ctx.display_idx = display_idx;
+        self.awaits_key = true;
     }
 
     pub fn write_frame(
@@ -174,33 +202,43 @@ impl Recorder {
             let changed = self.ctx2.as_ref().map_or(false, |ctx| {
                 ctx.width != w || ctx.height != h || ctx.format != format
             });
-            // An encoder can restart at zero before its previous clock advances.
-            if changed || self.pts.map_or(false, |pts| frame.pts <= pts) {
+            if changed {
                 if let Err(error) = self.close_epoch() {
                     self.failed = true;
                     log::error!("Failed to close recording epoch: {error:?}");
                     return Err(error);
                 }
             }
-            if self.pts.is_none() && !frame.key {
+            // Each encoder counts from zero.
+            self.awaits_key |= self.last.map_or(false, |last| frame.pts <= last.pts);
+            if self.awaits_key && !frame.key {
                 continue;
             }
+            let at = match self.last {
+                None => Some(0),
+                Some(last) if self.awaits_key => {
+                    let passed = i64::try_from(last.when.elapsed().as_millis()).ok();
+                    passed.and_then(|passed| last.at.checked_add(passed.max(1)))
+                }
+                Some(last) => frame.pts.checked_sub(last.pts).and_then(|passed| last.at.checked_add(passed)),
+            };
             if let Err(error) = self.start(w, h, format) {
                 self.failed = true;
                 log::error!("Failed to start recording: {error:?}");
                 return Err(error);
             }
-            let written = match self.inner.as_mut() {
-                Some(recorder) => recorder.write_video(frame),
-                None => false,
+            let written = match (self.inner.as_mut(), at) {
+                (Some(recorder), Some(at)) => recorder.write_video(frame, at),
+                _ => false,
             };
-            if !written {
+            let Some(at) = at.filter(|_| written) else {
                 self.failed = true;
                 self.inner = None;
                 log::error!("Failed to write recording frame");
                 bail!("Failed to write recording frame");
-            }
-            self.pts = Some(frame.pts);
+            };
+            self.last = Some(Written { pts: frame.pts, at, when: Instant::now() });
+            self.awaits_key = false;
         }
         Ok(())
     }
@@ -225,14 +263,13 @@ impl RecorderApi for WebmRecorder {
         })
     }
 
-    fn write_video(&mut self, frame: &EncodedVideoFrame) -> bool {
+    fn write_video(&mut self, frame: &EncodedVideoFrame, at: i64) -> bool {
         let origin = match self.origin {
             Some(origin) => origin,
-            None if frame.key => frame.pts,
+            None if frame.key => at,
             None => return false,
         };
-        let timestamp = frame
-            .pts
+        let timestamp = at
             .checked_sub(origin)
             .and_then(|delta| u64::try_from(delta).ok())
             .and_then(|delta| delta.checked_mul(1_000_000));
@@ -289,7 +326,7 @@ impl RecorderApi for HwRecorder {
         })
     }
 
-    fn write_video(&mut self, frame: &EncodedVideoFrame) -> bool {
+    fn write_video(&mut self, frame: &EncodedVideoFrame, _at: i64) -> bool {
         if frame.key {
             self.key = true;
         }

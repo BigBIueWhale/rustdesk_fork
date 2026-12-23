@@ -480,7 +480,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "Uklonite pozadinu tijekom dolaznih sesija"),
         ("Test", "Test"),
         ("display_is_plugged_out_msg", "Zaslon je isključen, prijeđite na prvi zaslon."),
-        ("No displays", "Nema zaslona"),
         ("Open in new window", "Otvori u novom prozoru"),
         ("Show displays as individual windows", "Prikaži zaslone kao pojedinačne prozore"),
         ("Use all my displays for the remote session", "Koristi sve moje zaslone za udaljenu sesiju"),

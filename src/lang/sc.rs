@@ -480,7 +480,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "Boga s'isfundu durante sas sessiones in intrada"),
         ("Test", "Proa"),
         ("display_is_plugged_out_msg", "S'ischermu est iscollegadu, colo a su primu ischermu."),
-        ("No displays", "Perunu ischermu"),
         ("Open in new window", "Aberi in una ventana noa"),
         ("Show displays as individual windows", "Mustra sos ischermos comente ventanas individuales"),
         ("Use all my displays for the remote session", "In sa sessione remota imprea totu sos ischermos"),

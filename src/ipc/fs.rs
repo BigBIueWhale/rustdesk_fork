@@ -699,6 +699,14 @@ fn set_ipc_socket_permissions_at(
     require_identity(parent_fd, &name, libc::AT_SYMLINK_NOFOLLOW)
 }
 
+/// The folder in which the service has its sockets and each server its folder, for a server that starts
+/// before these sockets.
+#[cfg(target_os = "linux")]
+pub(crate) fn make_folder_of_service() -> ResultType<()> {
+    let path = config::Config::ipc_path(crate::POSTFIX_SERVICE);
+    ensure_secure_ipc_parent_dir(&path, crate::POSTFIX_SERVICE).map(drop)
+}
+
 /// Root makes this folder before it starts a server for an account. See `ipc_folder_from_service`.
 #[cfg(target_os = "linux")]
 pub(crate) fn make_folder_for_server(uid: u32, gid: u32) -> std::io::Result<()> {

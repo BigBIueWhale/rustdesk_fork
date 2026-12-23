@@ -176,13 +176,18 @@ pub const LIMIT_OF_UPDATE: Duration = Duration::from_secs(600);
 
 /// Whether apt or dpkg is changing the programs of this computer. Everybody may look.
 pub fn is_updating() -> bool {
-    ["/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock"].iter().any(|path| is_locked(path))
+    ["/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock"].iter().any(|path| is_locked_by(0, path))
 }
 
-fn is_locked(path: &str) -> bool {
+fn is_locked_by(account: u32, path: &str) -> bool {
     let (Ok(file), Ok(locks)) = (fs::metadata(path), fs::read_to_string("/proc/locks")) else { return false };
     let place = format!(":{} 0 EOF", file.ino());
-    locks.lines().any(|lock| lock.ends_with(&place))
+    // Another account can lock a file with the same number on a disk of its own.
+    let is_by_account = |lock: &str| {
+        let holder = lock.split_whitespace().rev().nth(3);
+        holder.and_then(|pid| fs::metadata(format!("/proc/{pid}")).ok()).map_or(false, |process| process.uid() == account)
+    };
+    locks.lines().any(|lock| lock.ends_with(&place) && is_by_account(lock))
 }
 
 /// In the service, in a thread of its own. The first way that works. Programs with unsaved documents do
@@ -223,13 +228,15 @@ mod tests {
     fn a_lock_of_dpkg_is_seen_while_it_is_held() {
         let path = std::env::temp_dir().join(format!("rustdesk-lock-{}", std::process::id()));
         let file = File::create(&path).unwrap();
-        let is_seen = || is_locked(path.to_str().unwrap());
+        let own = unsafe { libc::geteuid() };
+        let is_seen = || is_locked_by(own, path.to_str().unwrap());
         assert!(!is_seen());
         // As dpkg does it.
         let mut lock: libc::flock = unsafe { std::mem::zeroed() };
         lock.l_type = libc::F_WRLCK as _;
         assert_eq!(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &lock) }, 0);
         assert!(is_seen());
+        assert!(!is_locked_by(own + 1, path.to_str().unwrap()), "somebody else has locked it");
         drop(file);
         assert!(!is_seen());
         fs::remove_file(&path).unwrap();

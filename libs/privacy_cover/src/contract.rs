@@ -8,6 +8,9 @@ pub const COVER_EXE: &str = "rustdesk-privacy-cover.exe";
 /// Class of the hidden window that the cover's first thread creates once every screen is covered.
 pub const READY_CLASS: &str = "RustDeskPrivacyCoverReady";
 
+/// The server marks with it whatever it types and clicks for the viewer.
+pub const INPUT_OF_VIEWER: u32 = 100;
+
 /// First Windows build that can leave a window out of screen captures (version 2004).
 pub const CAPTURE_EXCLUSION_BUILD: u32 = 19_041;
 
@@ -90,7 +93,7 @@ impl CoverExit {
         match self {
             Self::Stopped => "it was turned off",
             Self::EscapePressed => "Ctrl+P was pressed on the controlled computer",
-            Self::EscapeUnavailable => "another program has reserved Ctrl+P",
+            Self::EscapeUnavailable => "Windows does not report the keyboard of the controlled computer",
             Self::NotAuthorized => "it was not started by the installed service",
             Self::StartFailed => "the screens could not be covered in time",
             Self::DesktopUnavailable => "a Windows desktop could not be covered",

@@ -480,7 +480,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "Elimină imaginea de fundal în timpul sesiunilor primite"),
         ("Test", "Test"),
         ("display_is_plugged_out_msg", "Monitorul selectat a fost deconectat. Sesiunea continuă pe monitorul disponibil."),
-        ("No displays", "Niciun monitor"),
         ("Open in new window", "Deschide în fereastră nouă"),
         ("Show displays as individual windows", "Afișează monitoarele ca ferestre individuale"),
         ("Use all my displays for the remote session", "Folosește toate monitoarele mele pentru sesiunea la distanță"),

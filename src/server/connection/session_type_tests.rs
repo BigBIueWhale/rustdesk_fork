@@ -559,12 +559,21 @@ async fn a_manager_that_saves_does_not_hold_up_its_session() {
         message
     };
     // An older viewer does not wait for confirmations. At last such a one is not read any more, but nothing is lost.
-    for (moves, most, cancels, id) in [(true, 400, true, 5_000_080), (false, 120, true, 5_000_081), (false, 160, false, 5_000_082)] {
+    // Files with administrator rights go to a process of their own, whatever the manager does that only shows them.
+    for (moves, most, cancels, id, is_administrator) in [(true, 400, true, 5_000_080, false), (false, 120, true, 5_000_081, false),
+        (false, 160, false, 5_000_082, false), (true, 400, true, 5_000_083, true)] {
         let (mut conn, mailboxes, mut peer) =
             if moves { moving_file_session(id).await } else { file_session(id).await };
         conn.cm_file_login_published = true;
         conn.cm_write_jobs.insert(17, CmWriteAuthority { generation: 4, phase: CmWritePhase::Active });
         let mut commands = conn.start_cm_ipc_para.take().unwrap().rx_to_cm;
+        let mut hanging_manager = None;
+        if is_administrator {
+            let (files, taken) = mpsc::channel(CM_COMMAND_QUEUE_CAPACITY);
+            conn.administrator_files = Some(AdministratorFiles::with_commands(files));
+            for _ in 0..CM_COMMAND_QUEUE_CAPACITY { conn.tx_to_cm.try_send(ipc::Data::CmLost).unwrap(); }
+            hanging_manager = Some(std::mem::replace(&mut commands, taken));
+        }
         let session = serve_files(conn, mailboxes);
         let signals = peer.signals();
         // Longer than a message to the manager may take in other sessions.
@@ -632,5 +641,8 @@ async fn a_manager_that_saves_does_not_hold_up_its_session() {
         }
         assert!(!session.is_finished(), "moves: {moves}");
         session.abort();
+        while let Some(Ok(told)) = hanging_manager.as_mut().map(|manager| manager.try_recv()) {
+            assert!(matches!(told, ipc::Data::CmLost), "the manager gets {told:?}");
+        }
     }
 }

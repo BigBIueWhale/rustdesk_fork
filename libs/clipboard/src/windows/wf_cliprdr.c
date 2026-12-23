@@ -860,7 +860,11 @@ static CliprdrStream *CliprdrStream_New(UINT32 connID, UINT32 list, ULONG index,
 					isDir = TRUE;
 			}
 
-			if (((instance->m_Dsc.dwFlags & FD_FILESIZE) == 0) && !isDir)
+			/* Windows computers have always written the size into the list without its flag, for the sake of older ones. To ask for
+			 * each file would take as many ways there and back before a paste begins. */
+			if (((instance->m_Dsc.dwFlags & FD_FILESIZE) == 0) && !isDir &&
+				((instance->m_Dsc.nFileSizeLow | instance->m_Dsc.nFileSizeHigh) == 0 ||
+				 instance->m_Dsc.nFileSizeLow == INVALID_FILE_SIZE))
 			{
 				/* get content size of this stream */
 				if (cliprdr_send_request_filecontents(clipboard, instance->m_connID, (void *)instance,

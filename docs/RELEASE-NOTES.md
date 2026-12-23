@@ -57,6 +57,8 @@ SSH or somebody who is there. How to compare a checksum, and with what, is in [R
 - **If the new release does not answer** within five minutes, setup brings the old one back by itself, and you come in as before. This tells you what
   happened: `Get-WinEvent -ProviderName "RustDesk Update" -MaxEvents 1 | Format-List Message`. Run setup again when the reason is gone.
 - **If the power fails** during the update, it goes on by itself as soon as Windows starts again.
+- **If another program holds a file of RustDesk,** for example a backup, setup waits up to an hour for it, and the old release goes on meanwhile.
+  It names the file in the terminal and in the event log. After an hour it gives up and has changed nothing.
 - *With hardened.5,* the service of the Windows firewall has to run, as it usually does. Otherwise Windows cannot remove that release. Setup says so
   and changes nothing.
 - Shortcuts and `rustdesk://` links of the old release can be missing after it was brought back, until setup has run again. An update from
@@ -95,7 +97,7 @@ These limits come from the former releases, and end when that computer is update
 
 | You sit at | and control | Works | Does not |
 | --- | --- | --- | --- |
-| `hardened.1` or `.5` | the new version | picture, typing, copy and paste, files, terminal, camera | pasting a text of 2 MB or more |
+| `hardened.1` or `.5` | the new version | picture, typing, copy and paste, files, terminal, camera | pasting a text of 2 MB or more; sending a file above 64 MB when the line is slower than your drive |
 | the new version | `hardened.5` | picture, mouse, typing, copy and paste of text, terminal, camera | the file manager stays empty |
 | the new version | `hardened.1` | terminal, camera | remote control breaks off after the first picture |
 
@@ -140,7 +142,7 @@ These limits come from the former releases, and end when that computer is update
   [a dummy plug](DEPLOYMENT.md#without-a-monitor).
 - *Android:* the window of a banking app and others that are protected stay black, and so does the field for the PIN. While
   you type it, the phone shows how many digits there were.
-- *Copy and paste:* what was copied on the other computer before you connected does not come. A file whose path, from the copied folder on, has
+- *Copy and paste:* what was copied on a phone before you connected does not come by itself. A file whose path, from the copied folder on, has
   more than 259 characters is left out and named when you paste it on Windows. The file transfer has no such limit.
 - *Slow or far connections:* above a round trip of about half a second, the picture needs up to three seconds after an outage.
 - macOS and iOS are no part of this release.

@@ -3,7 +3,9 @@
 //! TCP waits twice as long after each failed attempt, and does not notice that the network is back.
 //! So the viewer looks for the computer itself while nothing arrives: it opens a new connection every
 //! half second and proves the password on it. The session then goes on there
-//! (`hbb_common::moving_session`). If the old connection speaks first, nothing has happened.
+//! (`hbb_common::moving_session`). If the old connection speaks first, it has to deliver what has waited in
+//! it, and TCP begins that slowly and can fall silent again. So the viewer asks something on it, and the
+//! answer comes behind all that. Until then the search goes on, and the faster one wins.
 
 use super::{needs_user, silence::Silence, ViewerKeyingError, WRONG};
 use crate::common::moving_kind;
@@ -12,7 +14,9 @@ use hbb_common::{
     cpace::{HandshakeError, Ticket},
     futures::{future::BoxFuture, stream::FuturesUnordered, StreamExt},
     log,
+    message_proto::{message, Message, TestDelay},
     moving_session::is_answer,
+    protobuf::Message as _,
     rendezvous_proto::ConnType,
     config::is_behind_proxy,
     socket_client::{addresses_of, connect_in_search},
@@ -53,6 +57,8 @@ const HANDSHAKE_LIMIT: Duration = Duration::from_secs(60);
 const FIRST_PROOF: Duration = Duration::from_secs(1);
 /// The answer of the host to the question whether the session goes on. It needs one round trip.
 const ANSWER_LIMIT: Duration = Duration::from_secs(4);
+/// The old connection is asked again after this time, because a question or an answer can be dropped.
+const ASK_AGAIN: Duration = Duration::from_secs(5);
 /// Between two attempts to look up a name. The system asks for several seconds itself, and one thread at a
 /// time waits for it.
 const BETWEEN_LOOKUPS: Duration = Duration::from_secs(2);
@@ -461,8 +467,17 @@ pub(crate) struct Keeper {
     silence: Silence,
     /// Since when the network is away.
     away_since: Option<Instant>,
+    /// The old connection speaks again, and has been asked whether it is current.
+    asked: Option<Asked>,
+    last_number: i64,
     search: Option<Search>,
     question: Option<Question>,
+}
+
+struct Asked {
+    /// The number of the first question. The answer to a later one says the same.
+    first: i64,
+    next: Instant,
 }
 
 pub(crate) fn kind_of(conn_type: ConnType) -> Kind {
@@ -491,9 +506,49 @@ impl Keeper {
             timer,
             silence,
             away_since: None,
+            asked: None,
+            last_number: 0,
             search: None,
             question: None,
         }
+    }
+
+    /// Whether the network was away, and what arrives may have waited in the old connection since then.
+    pub(crate) fn catches_up(&self) -> bool {
+        self.away_since.is_some()
+    }
+
+    /// The session goes on: with another connection, or everything that waited in the old one has arrived.
+    fn is_current(&mut self) {
+        self.away_since = None;
+        self.asked = None;
+        self.search = None;
+    }
+
+    /// Asks the old connection, when it speaks again after the network was away. The host sends this back.
+    async fn ask(&mut self, peer: &mut Stream) {
+        let Some(asked) = self.asked.as_ref().filter(|asked| Instant::now() >= asked.next) else {
+            return;
+        };
+        let first = asked.first;
+        self.last_number += 1;
+        let mut message = Message::new();
+        message.set_test_delay(TestDelay { time: self.last_number, from_client: true, ..Default::default() });
+        // If this is cancelled, the next round asks.
+        let next = match peer.send(&message).await {
+            Ok(()) => ASK_AGAIN,
+            Err(_) => super::silence::PERIOD,
+        };
+        self.asked = Some(Asked { first, next: Instant::now() + next });
+    }
+
+    fn is_answered_by(&self, bytes: &[u8]) -> bool {
+        const LONGEST: usize = 64;
+        let Some(asked) = self.asked.as_ref().filter(|_| bytes.len() <= LONGEST) else {
+            return false;
+        };
+        let message = Message::parse_from_bytes(bytes).ok().and_then(|message| message.union);
+        matches!(message, Some(message::Union::TestDelay(delay)) if delay.from_client && delay.time >= asked.first)
     }
 
     /// The next message of the computer. `find` looks for it (`Client::find_again`). If the program cannot
@@ -506,6 +561,7 @@ impl Keeper {
         find: impl Fn() -> Search,
     ) -> Next {
         loop {
+            self.ask(peer).await;
             tokio::select! {
                 biased;
                 answer = async {
@@ -526,7 +582,7 @@ impl Keeper {
                     };
                     match answer {
                         Some(Ok(Answer::Moved)) => {
-                            self.away_since = None;
+                            self.is_current();
                             self.silence.is_back();
                         }
                         Some(Ok(Answer::Refused(true))) => return Next::Ended,
@@ -545,6 +601,8 @@ impl Keeper {
                     self.search = None;
                     let mut connection = match found {
                         Ok(connection) => connection,
+                        // The session lives.
+                        Err(_) if self.asked.is_some() => continue,
                         Err(error) => return Next::Failed(error),
                     };
                     let Some(question) = peer.tcp().ask(connection.tcp()) else {
@@ -571,7 +629,14 @@ impl Keeper {
                     } else {
                         Some(Err(peer.tcp().keep_up().await))
                     }
-                } => return Next::Read(result),
+                } => {
+                    if let Some(Ok(bytes)) = &result {
+                        if self.is_answered_by(bytes) {
+                            self.is_current();
+                        }
+                    }
+                    return Next::Read(result);
+                }
                 _ = self.timer.tick(), if peer.can_move() => {
                     if let Some(next) = self.look(peer, &find) {
                         return next;
@@ -581,16 +646,30 @@ impl Keeper {
         }
     }
 
-    /// Once in each period. Begins to look for the computer when nothing arrives, and stops when the old
-    /// connection speaks again.
+    /// Once in each period. Begins to look for the computer when nothing arrives, and asks the old connection
+    /// when that speaks again.
     fn look(&mut self, peer: &mut Stream, find: &impl Fn() -> Search) -> Option<Next> {
         self.silence.tick(Some(peer.reads()));
         if !peer.is_lost() && !self.silence.hears_nothing() {
-            if self.question.is_none() {
-                self.away_since = None;
+            // Everything in a tunnel, a transfer and a terminal is kept until the peer has it, so another connection would have to
+            // carry again what waits in this one.
+            let is_shown_live = [moving_kind::CONTROL.number, moving_kind::CAMERA.number].contains(&self.kind.number);
+            let shows_silence = is_shown_live || self.kind.number == moving_kind::TERMINAL.number;
+            if !is_shown_live && self.question.is_none() {
                 self.search = None;
             }
+            if !shows_silence {
+                if self.question.is_none() {
+                    self.is_current();
+                }
+            } else if self.away_since.is_some() && self.asked.is_none() {
+                self.asked = Some(Asked { first: self.last_number + 1, next: Instant::now() });
+            }
             return None;
+        }
+        if self.asked.take().is_some() {
+            // It is silent once more. The answer would come behind what is from before the first time only.
+            self.away_since = None;
         }
         let away_since = *self.away_since.get_or_insert_with(Instant::now);
         if away_since.elapsed() >= self.kind.keep {

@@ -1296,6 +1296,7 @@ pub async fn start_server() {
         log::error!("Controlled-server startup invariants failed closed: {err}");
         std::process::exit(1);
     }
+    crate::clipboard::clipboard_listener::watch();
     // Signal registration is part of controlled-server admission. Install it before the main
     // IPC, Windows service-control IPC, or public direct listener can accept work.
     let shutdown_signals =

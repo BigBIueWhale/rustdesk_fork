@@ -51,6 +51,7 @@ fn assert_file_absent(path: &str) {
 
 #[derive(Clone, Debug, Default)]
 struct ViewerPipelineState {
+    toasts: Vec<String>,
     voice_events: Vec<String>,
     connects_again: bool,
     connected: bool,
@@ -160,6 +161,10 @@ impl ViewerPipelineUi {
 
     /// Whether the window tries again after the last message.
     pub(crate) fn connects_again(&self) -> bool { self.state.0.lock().unwrap().connects_again }
+
+    pub(crate) fn take_toasts(&self) -> Vec<String> {
+        std::mem::take(&mut self.state.0.lock().unwrap().toasts)
+    }
 
     pub(crate) fn take_file_lists(&self) -> Vec<(i32, usize)> {
         std::mem::take(&mut self.state.0.lock().unwrap().file_lists)
@@ -500,6 +505,10 @@ impl InvokeUiSession for ViewerPipelineUi {
         if msgtype == "error" || msgtype == "custom-error" || msgtype == "connect-password-prompt" {
             self.update(|state| state.record_error(format!("{msgtype}: {title}: {text}")));
         }
+    }
+
+    fn toast(&self, text: &str) {
+        self.update(|state| state.toasts.push(text.to_owned()));
     }
 
     fn cancel_msgbox(&self, tag: &str) {

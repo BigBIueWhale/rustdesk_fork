@@ -971,7 +971,9 @@ app over a dangerous button, and twenty crashes of the entry in a row.
   unlocking and after a wrong PIN) Input Control presses the keys of the pad with its arrow keys, for which the pad of Android
   has the same layout from 13 to 17. (read) That also works when the phone was locked in the middle of a text. (used on 16) Pads that a
   maker has built differently, and patterns, need taps without seeing. A password with letters goes into the field of the lock screen,
-  which a swipe or a first digit opens. (used on 16) An app above the lock screen gets what is typed into its field. (tested)
+  which a swipe or a first digit opens, also before the first unlocking after a restart. (used on 16)
+- An app above the lock screen gets the text that is typed, and digits only as a part of it: Android does not tell Input Control when such an
+  app has left, and its field still answers then. So a number alone goes to the keys for the PIN. (used on 16)
 - Android's Advanced Protection on Android 17 switches Input Control off. (read)
 - Without the exemption from battery saving, the service comes back only after a restart or an update. Without Input Control,
   Android turns the app off when nobody has opened it for some months, unless a person allows otherwise. The page asks for both.

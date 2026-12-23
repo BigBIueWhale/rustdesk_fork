@@ -3818,7 +3818,8 @@ class PredefinedCursor {
       () async {
         final defaultImg = _image2!;
         // This function is called only one time, no need to care about the performance.
-        final data = defaultImg.getBytes(order: img2.ChannelOrder.rgba);
+        final data = img.multipliedWithOpacity(
+            defaultImg.getBytes(order: img2.ChannelOrder.rgba));
         _image?.dispose();
         _image = await img.decodeImageFromPixels(
             data, defaultImg.width, defaultImg.height, ui.PixelFormat.rgba8888);
@@ -4469,7 +4470,10 @@ class CursorModel with ChangeNotifier {
     ui.Image? decodedImage;
     try {
       decodedImage = await img.decodeImageFromPixels(
-          ownedRgba, width, height, ui.PixelFormat.rgba8888);
+          img.multipliedWithOpacity(ownedRgba),
+          width,
+          height,
+          ui.PixelFormat.rgba8888);
       if (decodedImage == null) {
         return null;
       }

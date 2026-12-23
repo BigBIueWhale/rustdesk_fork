@@ -2,6 +2,7 @@ use super::local_file::LocalFile;
 use crate::{platform::unix::local_file::construct_file_list, ClipboardFile, CliprdrError, LeftOut};
 use hbb_common::{
     bytes::{BufMut, BytesMut},
+    give_back::GiveBack,
     log,
 };
 use parking_lot::Mutex;
@@ -34,6 +35,7 @@ pub struct ClipFiles {
     file_list: Vec<LocalFile>,
     files_pdu: Vec<u8>,
     left_out: LeftOut,
+    _give_back: GiveBack,
 }
 
 impl ClipFiles {
@@ -43,7 +45,8 @@ impl ClipFiles {
             .map(|s| PathBuf::from(s))
             .collect::<Vec<_>>();
         let (file_list, left_out) = construct_file_list(&clipboard_paths)?;
-        let mut files = Self { file_list, files_pdu: Vec::new(), left_out };
+        let _give_back = GiveBack::after(file_list.len());
+        let mut files = Self { file_list, files_pdu: Vec::new(), left_out, _give_back };
         files.build_file_list_pdu()?;
         Ok(files)
     }
@@ -267,6 +270,7 @@ mod tests {
             file_list: vec![good, bad],
             files_pdu: b"previous complete PDU".to_vec(),
             left_out: Default::default(),
+            _give_back: Default::default(),
         };
         assert!(files.build_file_list_pdu().is_err());
         assert_eq!(files.files_pdu, b"previous complete PDU");

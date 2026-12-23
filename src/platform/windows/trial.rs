@@ -80,15 +80,13 @@ pub(crate) fn run() -> i32 {
         return 1;
     }
     let alarm = Alarm::begin(Duration::from_secs(2 * 60), || say_failed("it hangs"));
+    // The new files may not be on the disk yet. That can wait until the service runs: after a power cut, the version before
+    // comes back in any case.
     leave_note("");
-    // Nobody can connect meanwhile, so this happens at the same time.
-    let storing = std::thread::spawn(store_everything);
     let result = require_new_files().and_then(|()| prepare()).and_then(|password| {
         alarm.begin_anew(LIMIT + Duration::from_secs(60));
         try_this_version(password)
     });
-    alarm.begin_anew(SLOW_DISK);
-    storing.join().ok();
     match result {
         Ok(()) => {
             log::info!("This version has let its owner in");
@@ -628,8 +626,8 @@ fn write_to_disk(file: &Path, content: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
-/// Windows Installer does not wait until the new files are on the disk, which can take half a minute. After a power cut in
-/// that time, they would be full of zeros, and nothing would start.
+/// Windows Installer does not wait until the files are on the disk, which can take half a minute. After a power cut in that
+/// time, they would be full of zeros.
 fn store_everything() {
     let program = std::env::current_exe().unwrap_or_default();
     let Some(Component::Prefix(drive)) = program.components().next() else {

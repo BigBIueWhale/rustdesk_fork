@@ -44,6 +44,8 @@ pub(crate) fn serves<C: Child>(
     lets_in: impl Fn(&C, &SensitivePassword) -> ResultType<()>,
 ) -> ResultType<()> {
     const PAUSE: Duration = Duration::from_secs(1);
+    /// Nobody can connect meanwhile. On Windows, a second step looks after the service itself.
+    const AFTER_LOGIN: Duration = if cfg!(windows) { Duration::from_millis(200) } else { PAUSE };
     struct Tried<C> {
         child: C,
         password: SensitivePassword,
@@ -71,7 +73,8 @@ pub(crate) fn serves<C: Child>(
         }
         let is_let_in = tried.as_ref().map(|current| lets_in(&current.child, &current.password));
         // One that has ended has answered everything.
-        std::thread::sleep(PAUSE);
+        let has_logged_in = is_ready.is_ok() && matches!(is_let_in, Some(Ok(())));
+        std::thread::sleep(if has_logged_in { AFTER_LOGIN } else { PAUSE });
         if let (Some(current), Some(is_let_in)) = (&tried, is_let_in) {
             serves = match current.child.has_ended() {
                 Ok(None) => is_ready.and(is_let_in),

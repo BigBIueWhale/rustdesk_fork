@@ -18,6 +18,8 @@ const MOST_BLOCKS: usize = 1_000;
 /// So long a block has not changed before it counts as resting, in the time of the pictures. Between two steps of a wheel, or two letters,
 /// nothing rests.
 const STILL_MS: i64 = 300;
+/// Something so small that moves goes with a part, such as a letter or a spinner. A film would have the finest quality then.
+const SMALL: usize = 9;
 
 pub(super) struct Blocks {
     columns: usize,
@@ -74,7 +76,7 @@ impl Blocks {
     /// goes with them if there is room. `None` if there are none.
     pub(super) fn part(&self, finest: u8, bytes: usize, changed: &[usize], now: i64) -> Option<Part> {
         let room = ((bytes as f32 / self.bytes) as usize).clamp(1, MOST_BLOCKS);
-        let with_changes = changed.len() < room;
+        let with_changes = changed.len() < room && changed.len() <= SMALL;
         let room = if with_changes { room - changed.len() } else { room };
         let all = self.content.len();
         let mut blocks: Vec<_> = (0..all)

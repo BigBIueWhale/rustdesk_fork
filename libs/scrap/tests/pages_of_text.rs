@@ -437,6 +437,51 @@ fn a_part_is_no_key_frame() {
 }
 
 /// A spinner beside a text, and a small film. The text becomes sharp, and they go on.
+/// A film plays beside a page that rests. In its first row are fields that change now and then, and rest between that. Before, the encoder
+/// began with a full budget again after each part, and the film took more than twice as many bytes.
+#[test]
+fn a_film_does_not_go_with_the_parts() {
+    let (left, top, width, height) = (160, 160, 960, 540);
+    let mut lines = Vec::new();
+    for codec in [VP8, VP9] {
+        let [without, with] = [false, true].map(|has_parts| {
+            let mut page = Page::new(100);
+            let mut session = Session::new(codec);
+            session.show(&page, 0);
+            let (mut bytes, mut parts, mut pictures) = (0, 0, 0);
+            for picture in 1..=300 {
+                for y in 0..height {
+                    let line = &mut page.pixels[(top + y) * W + left..][..width];
+                    for (x, pixel) in line.iter_mut().enumerate() {
+                        *pixel = match y {
+                            y if y < 60 => if picture >> (x / 60).min(15) & 1 == 1 { 235 } else { 16 },
+                            // Edges, and between them the soft noise of a real film.
+                            y => {
+                                let (column, row) = ((x + picture * 8) / 24, (y + picture * 8) / 24);
+                                [40, 80, 128, 170, 210][(column * 7 + row * 13) % 97 * 31 % 5] + ((x * 7 + y * 13 + picture * 29) * 2_654_435 >> 9) as u8 % 24
+                            }
+                        };
+                    }
+                }
+                let part = Part { quality: BR_BALANCED, bytes: 50_000, is_still: false };
+                let is_due = has_parts && picture % 6 == 0 && session.encoder.is_unfinished(&part, (session.pictures + 1) * 33);
+                if let Some((size, _)) = session.send(&page, 0, if is_due { Some(part) } else { None }) {
+                    // The page itself has to become sharp once.
+                    if picture > 60 {
+                        (bytes, pictures) = (bytes + size, pictures + 1);
+                        parts += usize::from(is_due);
+                    }
+                }
+            }
+            (bytes, parts, pictures)
+        });
+        lines.push((with.0 < without.0 * 5 / 4, format!("{codec:?}: {} KB in {} pictures without parts, {} KB in {} pictures with {} parts", without.0 / 1000, without.2, with.0 / 1000, with.2, with.1)));
+    }
+    let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
+    println!("{}", text);
+    assert!(lines.iter().all(|(good, _)| *good), "\n{}", text);
+}
+
 #[test]
 fn what_moves_all_the_time_does_not_keep_the_text_coarse() {
     for codec in [VP8, VP9] {

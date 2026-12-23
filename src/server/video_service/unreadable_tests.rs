@@ -41,6 +41,22 @@ fn a_session_hears_why_its_displays_have_no_picture() {
     assert!(watched_displays(&server, VideoSource::Camera(0), mine).is_empty());
 }
 
+/// The service itself, with a display that does not exist. Every try fails, and at once.
+#[test]
+fn a_display_that_cannot_be_captured_is_told_by_its_service() {
+    let _turn = SHARED_VIDEO_TEST.lock().unwrap();
+    let service = new(VideoSource::Monitor, 3_002, None);
+    let _receiver = viewer(&service, 3_000_003);
+    let begun = Instant::now();
+    while capture_health::missing(&service.name()).is_none() {
+        assert!(begun.elapsed() < Duration::from_secs(30), "nobody is told");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(begun.elapsed() >= Duration::from_millis(2_900), "{:?}", begun.elapsed());
+    service.stop();
+    service.join();
+}
+
 /// The question of a viewer who comes is answered with the first try. Before, it ended each wait after it as well.
 #[test]
 fn a_display_without_memory_is_tried_again_when_somebody_asks_and_not_all_the_time() {

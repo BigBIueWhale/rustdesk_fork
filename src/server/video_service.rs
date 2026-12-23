@@ -880,7 +880,11 @@ pub fn new(
         android_generation,
     };
     let mut recordings = RecordingWorkers::default();
-    GenericService::run(&vs, move |vs| run(vs, &mut recordings));
+    GenericService::run(&vs, move |vs| {
+        // All of it, also the wait for the permission of a phone.
+        let name = vs.sp.name();
+        capture_health::watch(&name, || run(vs, &mut recordings))
+    });
     vs.sp
 }
 
@@ -1241,22 +1245,6 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
     } else {
         None
     };
-    let name = vs.sp.name();
-    capture_health::watch(&name, || {
-        capture(
-            vs,
-            recordings,
-            #[cfg(target_os = "android")]
-            screen_capture,
-        )
-    })
-}
-
-fn capture(
-    vs: VideoService,
-    recordings: &mut RecordingWorkers,
-    #[cfg(target_os = "android")] screen_capture: Option<u64>,
-) -> ResultType<()> {
     // Reconfiguration completes this capture generation normally. Only failures
     // enter ServiceTmpl's error backoff; all exits retire the generation's owners.
     let mut _raii = Raii::new(vs.sp.name());
@@ -1621,6 +1609,8 @@ fn capture(
             Err(err) => Err(err),
         };
 
+        // Nothing has changed on a screen, but a camera that works has a picture each time.
+        let has_answered = res.is_ok() || vs.source.is_monitor();
         match res {
             Err(ref e) if e.kind() == WouldBlock => {
                 #[cfg(windows)]
@@ -1704,7 +1694,7 @@ fn capture(
         }
 
         // Also if nothing has changed. A picture that cannot be encoded is none.
-        let works = encode_fail_counter == 0;
+        let works = has_answered && encode_fail_counter == 0;
         if works {
             capture_health::works(&_raii.name);
         }
@@ -2132,7 +2122,6 @@ fn handle_one_frame(
             let repeat = !encoder.latency_free();
             // repeat encoders can reach max_fail_times on the first frame
             if (first && !repeat) || *encode_fail_counter >= max_fail_times {
-                *encode_fail_counter = 0;
                 if encoder.is_hardware() {
                     encoder.disable();
                     log::error!("switch due to encoding fails, first frame: {first}, error: {e:?}");

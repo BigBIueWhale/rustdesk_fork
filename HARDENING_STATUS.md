@@ -689,12 +689,14 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   - Its settings lie in memory in place of all files, and it asks no service, opens no port and takes no password for this computer. No setting or
     argument of the installed program leads there, and a service refuses it. (tested on Linux, with each kind of setting, in a process that the
     kernel ends at the first system call that could change a file)
-  - The program lies in a folder that only this account can open, as administrator only administrators. Each file is held against changes and compared
-    then. DLLs come from there and from Windows only. The folder goes at the end, or at the next start after a power cut.
-  - At the end, what came from the remote computer goes from the clipboard, and a message says so. Before that, it is marked for no history and no
-    cloud.
-  - A folder beside the file keeps addresses and settings if the user wants that, and never a password or a ticket. A second copy changes nothing
-    there, and a stick that was away gets what it has missed. (tested on Linux)
+  - The program lies in a folder that only this account can open. As administrator, it lies below the program files, where other programs of the user
+    cannot lead it elsewhere, and settings beside the file are only read. Each file is held against changes and compared then. DLLs come from there
+    and from Windows only. The folder goes at the end, also at a log-off, or at the next start after a power cut.
+  - At the end, what was copied in the viewer or on the remote computer goes from the clipboard, and a message says so. Before that, it is marked for
+    no history and no cloud. The program of Windows for RDP is told to keep no pictures.
+  - A folder beside the file keeps addresses and settings if the user wants that, and never a password or a ticket. The start page says so, and he can
+    leave a folder that was there already as it was. It cannot switch recording on. A second copy changes nothing there, a stick that was away gets
+    what it has missed, and another stick gets nothing. (tested on Linux)
 - Whether a local program is ours is decided by the names that the kernel gives, without opening its file.
 - An update that the owner starts in the RustDesk terminal goes on when the terminal ends with the service. (used) This needs a
   version that already has it, so it works from the second update on.

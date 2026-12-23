@@ -49,18 +49,24 @@ To reach your computers from there, nothing has to be installed, and you need no
 
 **On Windows,** open `rustdesk-1.4.7-hardened.7-viewer.exe`, for example from a stick. It can only control others; nobody can reach the computer
 through it. It does not touch a RustDesk that is installed there. When you close it, it has forgotten all addresses, passwords and settings, and removes its
-own files and what you had copied on the other computer. It says so if there was something in the clipboard. What you want to take along, paste before.
+own files and what you had copied in it or on the other computer. It says so if there was something in the clipboard. What you want to take along, paste
+before.
 
-- *Take your computers along:* "Keep settings beside this file" in the settings puts addresses, names and settings into a folder on the stick. Passwords
-  never get there. Whoever finds the stick can read the rest.
+- *Take your computers along:* "Keep settings beside this file" in the settings puts them into a folder on the stick: addresses, names of computers and of
+  users, the addresses of network cards for waking, the paths of unfinished transfers, and how you like the windows. Passwords never get there. Whoever finds
+  the stick can read the rest. If there is such a folder already, for example because somebody else has opened the same file in *Downloads*, the start page
+  says so, and "Keep nothing this time" leaves it as it was.
 - *Windows warns of the file* because nobody known to Microsoft has signed it: *More info*, then *Run anyway*. [Check it](RELEASE-VERIFICATION.md)
   before, on a computer of yours. If the rules of a company allow only installed programs, or *Smart App Control* is on, it does not start.
 - *If it could not clean up,* because the power failed or somebody ended it in the task manager, the files of the program stay in
   `%LOCALAPPDATA%\RustDesk Viewer`, with nothing of yours in them. The next start there removes them, or you do.
+- *As administrator* it is not needed. It then puts its files below `%ProgramFiles%\RustDesk Viewer` meanwhile, and only reads the settings beside the file.
 
 **What no program can prevent:** the computer belongs to somebody else. It can record what you type and see, the password too. So set a different password
-on the host afterwards, from a computer that you trust. Windows also notes that a program with this name has run, and the network sees which address
-you connect to.
+on the host afterwards, from a computer that you trust. The network sees which address you connect to.
+
+**What stays there:** recordings and files that you have saved, the names of files and folders that you have chosen in a window for that, a note of Windows
+that a program with this name has run, and what the driver of the graphics card keeps to draw faster, which contains no picture.
 
 **On Debian and Ubuntu,** unpack the package instead of installing it, and give the program an empty home folder:
 

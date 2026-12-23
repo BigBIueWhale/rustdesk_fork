@@ -31,6 +31,7 @@ use crate::flutter::connection_manager::run_channel;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use hbb_common::anyhow::anyhow;
 use hbb_common::tokio::sync::oneshot;
+use super::frame_pacer::Opening;
 mod latency_probe;
 use latency_probe::LatencyProbe;
 mod old_viewer;
@@ -91,6 +92,8 @@ mod last_remote;
 mod resolution_work;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use resolution_work::ResolutionWork;
+mod video_delivery;
+use video_delivery::VideoDelivery;
 mod video_peer;
 use video_peer::VideoPeer;
 use hbb_common::{
@@ -2016,102 +2019,6 @@ impl VideoEgressFrame {
     }
 }
 
-struct PendingVideoDelivery {
-    writer_receipt: Option<hbb_common::tcp::WriterReceipt>,
-    identity: VideoFrameIdentity,
-    queued_at: Instant,
-    writer_complete: bool,
-    peer_received: bool,
-}
-
-impl PendingVideoDelivery {
-    fn new(writer_receipt: hbb_common::tcp::WriterReceipt, frame: &VideoEgressFrame) -> Self {
-        Self {
-            writer_receipt: Some(writer_receipt),
-            identity: frame.identity,
-            queued_at: frame.queued_at,
-            writer_complete: false,
-            peer_received: false,
-        }
-    }
-
-    fn writer_pending(&self) -> bool {
-        self.writer_receipt.is_some()
-    }
-
-    fn mark_writer_complete(&mut self) {
-        self.writer_receipt = None;
-        self.writer_complete = true;
-    }
-
-    fn observe_peer_receipt(
-        &mut self,
-        authenticated_source: Option<VideoSource>,
-        receipt: &VideoFrameReceipt,
-    ) -> bool {
-        if self.peer_received
-            || authenticated_source != Some(self.identity.source)
-            || usize::try_from(receipt.display).ok() != Some(self.identity.display)
-            || receipt.generation == 0
-            || receipt.generation != self.identity.generation
-        {
-            return false;
-        }
-        self.peer_received = true;
-        true
-    }
-
-    fn is_complete(&self) -> bool {
-        self.writer_complete && self.peer_received
-    }
-
-    fn trace(&self, connection_id: i32, event: &str) {
-        if video_service::presentation_trace_enabled() {
-            log::info!(
-                "RUSTDESK_PRESENTATION_TRACE stage=server-video-delivery connection={connection_id} event={event} source={:?} display={} wire_generation={} writer_complete={} peer_received={}",
-                self.identity.source,
-                self.identity.display,
-                self.identity.generation,
-                self.writer_complete,
-                self.peer_received,
-            );
-        }
-    }
-}
-
-async fn wait_for_video_write(
-    pending: &mut Option<PendingVideoDelivery>,
-) -> Result<std::io::Result<()>, oneshot::error::RecvError> {
-    if let Some(receipt) = pending
-        .as_mut()
-        .and_then(|pending| pending.writer_receipt.as_mut())
-    {
-        receipt.await
-    } else {
-        std::future::pending().await
-    }
-}
-
-fn complete_video_delivery(pending: &mut Option<PendingVideoDelivery>, connection_id: i32) {
-    if !pending
-        .as_ref()
-        .map_or(false, PendingVideoDelivery::is_complete)
-    {
-        return;
-    }
-    let Some(pending) = pending.take() else {
-        return;
-    };
-    pending.trace(connection_id, "complete");
-    video_service::notify_video_frame_fetched(
-        pending.identity.source,
-        pending.identity.display,
-        pending.identity.generation,
-        connection_id,
-        Some(pending.queued_at.into()),
-    );
-}
-
 pub(crate) enum VideoEgressItem {
     SwitchDisplay((Instant, Arc<Message>)),
     Frame(VideoEgressFrame),
@@ -2160,12 +2067,23 @@ struct VideoEgressState {
 }
 
 impl VideoEgressState {
-    /// Leaves out every frame whose capture has ended and adds it to `ended`.
-    fn take_next(&mut self, ended: &mut Vec<VideoFrameIdentity>) -> Option<VideoEgressItem> {
+    /// Takes nothing of a display that may not send now. Leaves out every frame whose capture has ended and adds it to
+    /// `ended`.
+    fn take_of(
+        &mut self,
+        may_send: impl Fn(usize) -> bool,
+        ended: &mut Vec<VideoFrameIdentity>,
+    ) -> Option<VideoEgressItem> {
         if let Some(switch) = self.switch_display.take() {
             return Some(VideoEgressItem::SwitchDisplay(switch));
         }
-        while let Some(display) = self.ready_displays.pop_front() {
+        let mut turn = 0;
+        while let Some(&display) = self.ready_displays.get(turn) {
+            if !may_send(display) {
+                turn += 1;
+                continue;
+            }
+            self.ready_displays.remove(turn);
             let Some(slot) = self.displays.get_mut(&display) else {
                 continue;
             };
@@ -2395,11 +2313,16 @@ impl VideoEgressReceiver {
         self
     }
 
-    fn take_next(&mut self) -> Option<VideoEgressItem> {
+    fn take_of(&mut self, may_send: impl Fn(usize) -> bool) -> Option<VideoEgressItem> {
         let mut ended = Vec::new();
-        let item = lock_video_egress_state(&self.state).take_next(&mut ended);
+        let item = lock_video_egress_state(&self.state).take_of(may_send, &mut ended);
+        self.retire(ended);
+        item
+    }
+
+    fn retire(&self, frames: Vec<VideoFrameIdentity>) {
         if let Some(connection_id) = self.connection_id {
-            for frame in ended {
+            for frame in frames {
                 video_service::retire_video_frame_round(
                     frame.source,
                     frame.display,
@@ -2408,16 +2331,49 @@ impl VideoEgressReceiver {
                 );
             }
         }
-        item
     }
 
-    pub(crate) async fn recv(&mut self) -> Option<VideoEgressItem> {
-        loop {
-            if let Some(item) = self.take_next() {
-                return Some(item);
-            }
-            self.wake.recv().await?;
+    /// When the first thing in here may go, if `opening` tells it for each display.
+    fn opens(&self, now: Instant, opening: impl Fn(usize) -> Opening) -> Option<Instant> {
+        let state = lock_video_egress_state(&self.state);
+        if state.switch_display.is_some() {
+            return Some(now);
         }
+        let displays = state.ready_displays.iter();
+        displays
+            .filter_map(|display| match opening(*display) {
+                Opening::Now => Some(now),
+                Opening::At(time) => Some(time),
+                Opening::Later => None,
+            })
+            .min()
+    }
+
+    /// The viewer has lost pictures, so what waits here may depend on them.
+    fn forget(&mut self) {
+        let mut waiting = Vec::new();
+        {
+            let mut state = lock_video_egress_state(&self.state);
+            for slot in state.displays.values_mut() {
+                if let Some(PendingVideoEgress::Frame(frame)) = slot.pending.take() {
+                    waiting.push(frame.identity());
+                }
+                slot.awaiting_independent = true;
+                slot.ready = false;
+            }
+            state.ready_displays.clear();
+        }
+        self.retire(waiting);
+    }
+
+    /// Returns when something has come in, or `false` if nothing can come any more.
+    async fn has_changed(&mut self) -> bool {
+        self.wake.recv().await.is_some()
+    }
+
+    #[cfg(test)]
+    fn take_next(&mut self) -> Option<VideoEgressItem> {
+        self.take_of(|_| true)
     }
 
     #[cfg(test)]
@@ -4883,6 +4839,13 @@ struct ControlledAudioThread {
     decoder: OwnedMediaThread,
 }
 
+/// What a viewer was told about a display without a picture.
+struct ToldMissing {
+    text: String,
+    /// When a picture may be asked for once more, after the capture has begun to work again.
+    next_picture: Option<Instant>,
+}
+
 pub struct Connection {
     inner: ConnInner,
     display_idx: usize,
@@ -4921,6 +4884,8 @@ pub struct Connection {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     clipboard_writes: ClipboardWriteOwner,
     clips_out: wire::Outbox,
+    /// What the viewer was told about displays without a picture, until one goes out.
+    told_missing: HashMap<usize, ToldMissing>,
     clips_in: wire::Inbox,
     /// What a paste of the viewer waits for.
     clip_gate: Gate,
@@ -6006,69 +5971,8 @@ mod audio_egress_tests {
 }
 
 #[cfg(test)]
-mod video_delivery_tests {
+mod video_login_tests {
     use super::*;
-
-    fn pending(source: VideoSource, display: usize, generation: u64) -> PendingVideoDelivery {
-        let (_completion, receipt) = oneshot::channel();
-        PendingVideoDelivery {
-            writer_receipt: Some(receipt),
-            identity: VideoFrameIdentity {
-                source,
-                display,
-                generation,
-            },
-            queued_at: Instant::now(),
-            writer_complete: false,
-            peer_received: false,
-        }
-    }
-
-    fn receipt(display: i32, generation: u64) -> VideoFrameReceipt {
-        VideoFrameReceipt {
-            display,
-            generation,
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn r_s11fk_local_write_then_exact_peer_receipt_completes_once() {
-        let mut delivery = pending(VideoSource::Monitor, 2, 41);
-        delivery.mark_writer_complete();
-        assert!(!delivery.is_complete());
-        assert!(delivery.observe_peer_receipt(Some(VideoSource::Monitor), &receipt(2, 41)));
-        assert!(delivery.is_complete());
-        assert!(!delivery.observe_peer_receipt(Some(VideoSource::Monitor), &receipt(2, 41)));
-    }
-
-    #[test]
-    fn r_s11fk_exact_peer_receipt_then_local_write_completes() {
-        let mut delivery = pending(VideoSource::Camera(0), 3, 52);
-        assert!(delivery.observe_peer_receipt(Some(VideoSource::Camera(0)), &receipt(3, 52)));
-        assert!(!delivery.is_complete());
-        delivery.mark_writer_complete();
-        assert!(delivery.is_complete());
-    }
-
-    #[test]
-    fn r_s11fk_wrong_scope_zero_stale_and_mismatched_receipts_are_inert() {
-        let mut delivery = pending(VideoSource::Monitor, 4, 63);
-        for (source, receipt) in [
-            (None, receipt(4, 63)),
-            (Some(VideoSource::Camera(0)), receipt(4, 63)),
-            (Some(VideoSource::Monitor), receipt(-1, 63)),
-            (Some(VideoSource::Monitor), receipt(4, 0)),
-            (Some(VideoSource::Monitor), receipt(4, 62)),
-            (Some(VideoSource::Monitor), receipt(4, 64)),
-            (Some(VideoSource::Monitor), receipt(5, 63)),
-        ] {
-            assert!(!delivery.observe_peer_receipt(source, &receipt));
-            assert!(!delivery.peer_received);
-        }
-        delivery.mark_writer_complete();
-        assert!(!delivery.is_complete());
-    }
 
     #[test]
     fn r_s11fk_video_login_requires_exact_version_without_affecting_nonvideo_sessions() {
@@ -6411,29 +6315,49 @@ mod video_egress_tests {
     }
 
     #[tokio::test]
-    async fn r_s11fb_async_video_egress_waits_without_polling_and_closes() {
+    async fn the_mailbox_wakes_its_session_and_offers_only_what_may_go() {
         let (sender, mut receiver) = video_egress_channel();
-        assert!(time::timeout(Duration::from_millis(20), receiver.recv())
-            .await
-            .is_err());
-
-        sender.send_video_frame(
-            encoded_video(0, true, b"async", 40),
-            VideoSource::Monitor,
-            0,
-            40,
-        );
-        assert!(matches!(
-            time::timeout(Duration::from_secs(1), receiver.recv())
-                .await
-                .expect("video wake must be bounded"),
-            Some(VideoEgressItem::Frame(_))
-        ));
+        let now = Instant::now();
+        let later = now + Duration::from_millis(9);
+        let opening = |display| match display {
+            0 => Opening::Later,
+            1 => Opening::At(later),
+            _ => Opening::Now,
+        };
+        assert!(time::timeout(Duration::from_millis(20), receiver.has_changed()).await.is_err());
+        for (display, due) in [(0, None), (1, Some(later)), (2, Some(now))] {
+            sender.send_video_frame(encoded_video(display, true, b"key", 40), VideoSource::Monitor, display, 40);
+            let changed = time::timeout(Duration::from_secs(1), receiver.has_changed()).await;
+            assert!(changed.expect("video wake must be bounded"));
+            assert_eq!(receiver.opens(now, opening), due);
+        }
+        let mut take = |may_send: fn(usize) -> bool| match receiver.take_of(may_send) {
+            Some(VideoEgressItem::Frame(frame)) => Some(frame.identity.display),
+            _ => None,
+        };
+        // The two before it do not hold it up, and keep their turn.
+        assert_eq!([take(|display| display == 2), take(|display| display == 2)], [Some(2), None]);
+        assert_eq!([take(|_| true), take(|_| true), take(|_| true)], [Some(0), Some(1), None]);
         drop(sender);
-        assert!(time::timeout(Duration::from_secs(1), receiver.recv())
-            .await
-            .expect("sender retirement must wake the receiver")
-            .is_none());
+        let changed = time::timeout(Duration::from_secs(1), receiver.has_changed()).await;
+        assert!(!changed.expect("sender retirement must wake the receiver"));
+    }
+
+    #[test]
+    fn after_a_move_nothing_goes_that_may_depend_on_a_lost_picture() {
+        let (sender, mut receiver) = video_egress_channel();
+        let send = |key, generation| {
+            sender.send_video_frame(encoded_video(0, key, b"picture", generation), VideoSource::Monitor, 0, generation)
+        };
+        send(true, 1);
+        assert!(matches!(receiver.take_next(), Some(VideoEgressItem::Frame(_))));
+        send(false, 2);
+        receiver.forget();
+        assert!(receiver.take_next().is_none());
+        send(false, 3);
+        assert!(matches!(receiver.take_next(), Some(VideoEgressItem::RefreshRequired { display: 0 })));
+        send(true, 4);
+        assert!(matches!(receiver.take_next(), Some(VideoEgressItem::Frame(_))));
     }
 
     #[test]
@@ -6596,6 +6520,7 @@ impl Connection {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             clipboard_writes: ClipboardWriteOwner::controlled(),
             clips_out: Default::default(),
+            told_missing: Default::default(),
             clips_in: wire::Inbox::new(clip_gate.clone()),
             clip_gate,
             audio: Self::permission(keys::OPTION_ENABLE_AUDIO, &control_permissions),
@@ -6831,7 +6756,7 @@ impl Connection {
 
         let mut second_timer = crate::rustdesk_interval(time::interval(Duration::from_secs(1)));
         let mut signals = conn.stream.signals();
-        let mut pending_video_delivery: Option<PendingVideoDelivery> = None;
+        let mut pictures = VideoDelivery::new(id);
         let mut reported_independent_video_displays = HashSet::new();
 
         #[cfg(all(
@@ -6894,8 +6819,16 @@ impl Connection {
             let file_clipboard_egress = std::future::pending::<Option<()>>();
             let file_goes_on = conn.read_jobs.iter().any(|job| job.is_read_step_ready());
             let restart_due = conn.video_peer().and_then(VideoPeer::restart_due);
+            let picture_due = pictures.look(&rx_video, conn.stream.sent_bytes());
+            // It also changes without a receipt: nobody watches a slow display any more, and on the other one nothing moves.
+            if let (Some(rate), Some(video)) = (pictures.new_decoder_rate(), conn.video_peer()) {
+                video.update_qos(|qos, id| qos.user_decoder_rate(id, rate));
+            }
             // Whatever was switched off was handled in an earlier round.
             if let Err(err) = conn.recheck_clips().await {
+                if conn.clips_out.is_flooded() {
+                    conn.send_close_reason_no_retry(wire::FLOODED).await;
+                }
                 conn.on_close(&err.to_string(), false).await;
                 break;
             }
@@ -6904,10 +6837,7 @@ impl Connection {
             let file_commands = conn.file_commands();
             tokio::select! {
                 _ = conn.host_end.wait() => {}
-                message = async {
-                    signals.room().await;
-                    conn.clips_out.next().await
-                }, if !conn.clips_out.is_empty() => {
+                message = conn.clips_out.next(&signals), if !conn.clips_out.is_empty() => {
                     if let Some(message) = message {
                         if let Err(err) = conn.clips_out.send(&message, &mut conn.stream).await {
                             conn.on_close(&err.to_string(), false).await;
@@ -7109,18 +7039,19 @@ impl Connection {
                                     _ => None,
                                 };
                                 if let Some(receipt) = receipt {
-                                    if let Some(pending) = pending_video_delivery.as_mut() {
-                                        if pending.observe_peer_receipt(
-                                            conn.authenticated_video_source(),
-                                            &receipt,
-                                        ) {
-                                            pending.trace(id, "peer-received");
-                                            #[cfg(windows)]
-                                            conn.session_stays.picture_shown(Instant::now());
-                                        }
+                                    if pictures.receipt(conn.authenticated_video_source(), &receipt) {
+                                        #[cfg(windows)]
+                                        conn.session_stays.picture_shown(Instant::now());
                                     }
-                                    complete_video_delivery(&mut pending_video_delivery, id);
                                     continue;
+                                }
+                                if let Some(message::Union::TestDelay(answer)) = msg_in.union.as_ref() {
+                                    if pictures.answer(answer) {
+                                        continue;
+                                    }
+                                    if let Some(video) = conn.video_peer() {
+                                        video.update_qos(|qos, id| qos.user_line_load(id, pictures.load(qos.spf())));
+                                    }
                                 }
                                 let msg_in = if conn.is_authed_remote_conn() {
                                     #[cfg(target_os = "android")]
@@ -7129,7 +7060,14 @@ impl Connection {
                                     }
                                     // Parts of a clip or a list of files. Together they are a message
                                     // like every other.
-                                    match conn.clips_in.receive(msg_in) {
+                                    let whole = conn.clips_in.receive(msg_in);
+                                    if conn.clips_in.take_news_of_files() {
+                                        #[cfg(target_os = "windows")]
+                                        conn.send_to_cm(ipc::Data::ClipboardAnswerComes).await;
+                                        #[cfg(feature = "unix-file-copy-paste")]
+                                        clipboard::answer_is_coming(conn.inner.id());
+                                    }
+                                    match whole {
                                         Some(msg_in) => msg_in,
                                         None => continue,
                                     }
@@ -7169,7 +7107,8 @@ impl Connection {
                 // worth nothing later was dropped, so the pictures begin again.
                 _ = async { signals.moved().await } => {
                     last_recv_time = Instant::now();
-                    pending_video_delivery = None;
+                    pictures.begin_anew();
+                    rx_video.forget();
                     conn.latency_probe.begin_anew(Instant::now());
                     if let Some(video) = conn.video_peer() {
                         video.update_qos(|qos, id| qos.user_moved(id));
@@ -7232,32 +7171,22 @@ impl Connection {
                         conn.file_timer = crate::rustdesk_interval(time::interval_at(Instant::now() + SEC30, SEC30));
                     }
                 }
-                completion = wait_for_video_write(&mut pending_video_delivery), if pending_video_delivery.as_ref().map_or(false, PendingVideoDelivery::writer_pending) => {
-                    let Some(pending) = pending_video_delivery.as_mut() else {
-                        log::error!("video writer completion fired without exact pending ownership");
-                        conn.on_close("video writer completion ownership failed", false).await;
+                written = pictures.written() => {
+                    if let Err(err) = written {
+                        conn.on_close(&err.to_string(), false).await;
                         break;
-                    };
-                    match completion {
-                        Ok(Ok(())) => {
-                            pending.mark_writer_complete();
-                            pending.trace(id, "writer-complete");
-                            complete_video_delivery(&mut pending_video_delivery, id);
-                        }
-                        Ok(Err(err)) => {
-                            conn.on_close(&err.to_string(), false).await;
-                            break;
-                        }
-                        Err(_) => {
-                            conn.on_close("video writer retired before exact completion", false).await;
-                            break;
-                        }
                     }
                 },
-                item = rx_video.recv(), if pending_video_delivery.is_none() => {
-                    let Some(item) = item else {
+                changed = rx_video.has_changed() => {
+                    // The next round looks at it.
+                    if !changed {
                         conn.on_close("video egress mailbox retired", false).await;
                         break;
+                    }
+                },
+                _ = video_delivery::until(picture_due) => {
+                    let Some(item) = pictures.take(&mut rx_video) else {
+                        continue;
                     };
                     if conn.host_end.due().is_some() {
                         continue;
@@ -7270,8 +7199,10 @@ impl Connection {
                             }
                         }
                         VideoEgressItem::Frame(frame) => {
-                            match conn.stream.send_with_receipt(frame.message.as_ref()).await {
-                                Ok(receipt) => {
+                            match pictures.send(&frame, &mut conn.stream, conn.network_delay).await {
+                                Ok(()) => {
+                                    // It takes the cover off the display, so whatever is wrong later has to be told once more.
+                                    conn.told_missing.remove(&frame.identity.display);
                                     if frame.is_independent()
                                         && reported_independent_video_displays
                                             .insert(frame.identity.display)
@@ -7287,9 +7218,6 @@ impl Connection {
                                             frame.identity.generation,
                                         );
                                     }
-                                    let pending = PendingVideoDelivery::new(receipt, &frame);
-                                    pending.trace(id, "enqueued");
-                                    pending_video_delivery = Some(pending);
                                     if let Err(err) = conn.ask_old_viewer(frame.identity).await {
                                         conn.on_close(&err.to_string(), false).await;
                                         break;
@@ -7302,7 +7230,7 @@ impl Connection {
                             }
                         }
                         VideoEgressItem::RefreshRequired { display } => {
-                            if !conn.refresh_video_display(Some(display)) {
+                            if !conn.ask_for_key_frame(display) {
                                 conn.on_close("video service retired before refresh", false).await;
                                 break;
                             }
@@ -7440,6 +7368,10 @@ impl Connection {
                     }
                     raii::AuthedConnID::check_wake_lock_on_setting_changed();
                     conn.explain_missing_picture().await;
+                    if !conn.tell_missing_displays().await {
+                        conn.on_close("video service retired before refresh", false).await;
+                        break;
+                    }
                     if let Some((instant, minute)) = conn.auto_disconnect_timer.as_ref() {
                         if instant.elapsed().as_secs() > u64::from(*minute) * 60 {
                             conn.send_close_reason_no_retry(crate::client::CLOSED_FOR_INACTIVITY).await;
@@ -8725,6 +8657,9 @@ impl Connection {
 
     /// Gives up the rest of what is on its way if it may not be sent any more.
     async fn recheck_clips(&mut self) -> ResultType<()> {
+        if self.clips_out.is_flooded() {
+            bail!(wire::FLOODED);
+        }
         if self.clips_out.is_empty() {
             return Ok(());
         }
@@ -9717,6 +9652,7 @@ impl Connection {
                             | Some(misc::Union::CaptureDisplays(_))
                             | Some(misc::Union::RefreshVideo(_))
                             | Some(misc::Union::RefreshVideoDisplay(_))
+                            | Some(misc::Union::NeedsKeyFrame(_))
                             | Some(misc::Union::AutoAdjustFps(_))
                             | Some(misc::Union::ClientRecordStatus(_))
                             // MessageQuery answers with make_display_changed_msg — display
@@ -10925,6 +10861,15 @@ impl Connection {
                         }
                         self.update_auto_disconnect_timer();
                     }
+                    // The viewer asks by itself, so this is no sign of its user (`update_auto_disconnect_timer`).
+                    Some(misc::Union::NeedsKeyFrame(display)) => {
+                        let Some(display) = self.validate_peer_display_index(display, "key frame display") else {
+                            return false;
+                        };
+                        if !self.give_key_frame(display) {
+                            return false;
+                        }
+                    }
                     Some(misc::Union::RestartRemoteDevice(_)) => {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         if self.restart {
@@ -11409,6 +11354,62 @@ impl Connection {
         self.send(msg_out).await;
     }
 
+    /// Tells the viewer which of its displays have no picture and why, because it cannot tell a capture that has failed from a
+    /// screen that rests. Returns false if no picture can be asked for any more.
+    async fn tell_missing_displays(&mut self) -> bool {
+        let Some(server) = self.server.upgrade().filter(|_| self.video_peer().is_some()) else {
+            return true;
+        };
+        let watched = video_service::watched_displays(&server.read().unwrap(), self.video_source(), self.inner.id());
+        self.told_missing.retain(|display, _| watched.contains_key(display));
+        for (display, text) in &watched {
+            let Some(text) = text else { continue };
+            if self.told_missing.get(display).map_or(false, |told| told.text == *text) {
+                continue;
+            }
+            self.told_missing.insert(*display, ToldMissing { text: text.clone(), next_picture: None });
+            let mut message = Message::new();
+            message.set_message_box(MessageBox {
+                msgtype: "custom-nook-nocancel-hasclose".to_owned(),
+                title: crate::client::NO_PICTURE.to_owned(),
+                text: text.clone(),
+                display: u32::try_from(display + 1).unwrap_or(0),
+                ..Default::default()
+            });
+            self.send(message).await;
+        }
+        // It works again, and nothing has changed on the screen meanwhile. Only a picture takes the cover off. None gets through
+        // while the line of this viewer stands still, and each one that is made goes to the others as well.
+        const PAUSE: Duration = Duration::from_secs(10);
+        let now = Instant::now();
+        let mut works = Vec::new();
+        for (display, told) in &mut self.told_missing {
+            if matches!(watched.get(display), Some(None)) && told.next_picture.map_or(true, |next| next <= now) {
+                told.next_picture = Some(now + PAUSE);
+                works.push(*display);
+            }
+        }
+        works.into_iter().all(|display| self.ask_for_key_frame(display))
+    }
+
+    /// The viewer cannot go on without a key frame of `display`.
+    fn give_key_frame(&mut self, display: usize) -> bool {
+        // Whoever asks does not know why there is none.
+        self.told_missing.remove(&display);
+        if !self.video_peer().map_or(false, VideoPeer::is_served) {
+            // It could not decode that one either, and knows why (`explain_missing_picture`).
+            return true;
+        }
+        let Some(server) = self.video_server() else {
+            return false;
+        };
+        let watched = video_service::watched_displays(&server.read().unwrap(), self.video_source(), self.inner.id());
+        match watched.get(&display) {
+            Some(None) => self.ask_for_key_frame(display),
+            _ => self.request_video_refresh(Some(display)),
+        }
+    }
+
     fn video_server(&self) -> Option<Arc<RwLock<Server>>> {
         let server = self.server.upgrade();
         if server.is_none() {
@@ -11421,7 +11422,7 @@ impl Connection {
     }
 
     /// Restarts the capture of `display`, or of every display, that this session is watching. This and
-    /// the two functions below return false once the server is gone.
+    /// the three functions below return false once the server is gone.
     fn refresh_video_display(&self, display: Option<usize>) -> bool {
         let Some(server) = self.video_server() else {
             return false;
@@ -11430,7 +11431,23 @@ impl Connection {
             &server.read().unwrap(),
             self.video_source(),
             self.inner.id(),
+            video_service::OPTION_REFRESH,
             |watched| display.map_or(true, |display| display == watched),
+        );
+        true
+    }
+
+    /// This viewer was too slow for a frame that the next ones depend on. The others go on as if nothing had happened.
+    fn ask_for_key_frame(&self, display: usize) -> bool {
+        let Some(server) = self.video_server() else {
+            return false;
+        };
+        video_service::refresh_watched(
+            &server.read().unwrap(),
+            self.video_source(),
+            self.inner.id(),
+            video_service::OPTION_KEY_FRAME,
+            |watched| display == watched,
         );
         true
     }
@@ -11441,9 +11458,11 @@ impl Connection {
         let Some(server) = self.video_server() else {
             return false;
         };
+        // Whoever asks does not know why there is none.
+        self.told_missing.retain(|told, _| display.map_or(false, |display| display != *told));
         let (source, id, now) = (self.video_source(), self.inner.id(), Instant::now());
         if let Some(video) = self.video_peer_mut() {
-            video_service::refresh_watched(&server.read().unwrap(), source, id, |watched| {
+            video_service::refresh_watched(&server.read().unwrap(), source, id, video_service::OPTION_REFRESH, |watched| {
                 display.map_or(true, |display| display == watched)
                     && video.request_refresh(watched, now)
             });
@@ -11458,7 +11477,7 @@ impl Connection {
         let (source, id, now) = (self.video_source(), self.inner.id(), Instant::now());
         if let Some(video) = self.video_peer_mut() {
             let due = video.take_due(now);
-            video_service::refresh_watched(&server.read().unwrap(), source, id, |watched| {
+            video_service::refresh_watched(&server.read().unwrap(), source, id, video_service::OPTION_REFRESH, |watched| {
                 due.contains(&watched)
             });
         }

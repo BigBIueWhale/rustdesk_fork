@@ -23,6 +23,15 @@ async fn session_owner(id: i32, conn_type: AuthConnType) -> raii::AuthedConnID {
 pub(super) async fn keyed_pair(longest: usize) -> (FramedStream, FramedStream) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    keyed_pair_by(listener, addr, longest).await
+}
+
+/// The same with a viewer that connects to `addr`, from where the way leads to the listener.
+pub(super) async fn keyed_pair_by(
+    listener: TcpListener,
+    addr: SocketAddr,
+    longest: usize,
+) -> (FramedStream, FramedStream) {
     let (peer, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
     let (peer, stream) = (peer.unwrap(), accepted.unwrap().0);
     // As in the program. Otherwise every small message waits 40 ms for the one before it.

@@ -459,9 +459,11 @@ pub trait GoogleImage {
             return Err(Error::FrameTooLarge.into());
         }
         rgb.held.resize(decoded_len)?;
-        if rgb.raw.capacity() > decoded_len {
-            // It is from a larger picture and would keep that memory.
+        if rgb.raw.capacity() != decoded_len {
+            // Both pictures at once would take the most memory when there is the least. If there is none for the new one, the
+            // display starts anew anyway.
             rgb.raw = Vec::new();
+            (rgb.w, rgb.h) = (0, 0);
         }
         rgb.raw
             .try_reserve_exact(decoded_len.saturating_sub(rgb.raw.len()))

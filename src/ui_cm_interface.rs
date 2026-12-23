@@ -1815,6 +1815,8 @@ where
                                     }
                                 }
                                 #[cfg(target_os = "windows")]
+                                Data::ClipboardAnswerComes => clipboard::answer_is_coming(self.conn_id),
+                                #[cfg(target_os = "windows")]
                                 Data::ClipboardFile(_clip) => {
                                     let is_stopping_allowed = _clip.is_beginning_message();
                                     let is_clipboard_enabled = ContextSend::is_enabled();

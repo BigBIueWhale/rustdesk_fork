@@ -1,5 +1,6 @@
 use super::*;
 use crate::server::connection::video_egress_channel;
+use hbb_common::message_proto::supported_decoding::PreferCodec;
 
 struct UnusedCapturer;
 
@@ -22,6 +23,8 @@ fn recording_continues_while_no_viewer_can_decode() {
         privacy_mode_id: INVALID_PRIVACY_MODE_CONN_ID,
         _capturer_privacy_mode_id: INVALID_PRIVACY_MODE_CONN_ID,
         capturer: Box::new(UnusedCapturer),
+        saves: None,
+        _memory: CaptureMemory::hold("recording only".to_owned(), &[Need::of(1, 1, None)]).unwrap().0,
     };
     let setup = |record_incoming| {
         let name = String::new();
@@ -84,7 +87,7 @@ fn recording_continues_while_no_viewer_can_decode() {
         );
         assert_eq!(outcome.unwrap(), ControlFlow::Continue(true));
         assert!(
-            controller.wait_for_progress(Duration::ZERO),
+            controller.wait_for_progress(Duration::ZERO, Duration::ZERO),
             "capture must not wait for a viewer"
         );
     }
@@ -101,4 +104,42 @@ fn recording_continues_while_no_viewer_can_decode() {
         .sum();
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(recorded > 0);
+}
+
+/// The other displays keep what was agreed on, and this one does not start anew again and again because it has something else.
+#[test]
+fn a_display_without_enough_memory_begins_with_less() {
+    let _turn = SHARED_VIDEO_TEST.lock().unwrap();
+    let decoding = SupportedDecoding {
+        ability_vp8: 1,
+        ability_vp9: 1,
+        i444: Some(CodecAbility { vp9: true, ..Default::default() }).into(),
+        prefer: PreferCodec::VP9.into(),
+        prefer_chroma: Chroma::I444.into(),
+        ..Default::default()
+    };
+    let _viewer = scrap::codec::PeerDecoding::new(Some(decoding));
+    assert!(Encoder::vp9_uses_i444() && Encoder::all_decode(CodecFormat::VP8));
+    for (saves, vp9, all_colours) in [(None, true, true), (Some(Saves::Colours), true, false), (Some(Saves::Vp9), false, false)] {
+        let capture = CapturerInfo {
+            origin: (0, 0),
+            width: 64,
+            height: 48,
+            ndisplay: 1,
+            current: 0,
+            privacy_mode_id: INVALID_PRIVACY_MODE_CONN_ID,
+            _capturer_privacy_mode_id: INVALID_PRIVACY_MODE_CONN_ID,
+            capturer: Box::new(UnusedCapturer),
+            saves,
+            _memory: CaptureMemory::hold("with less".to_owned(), &[Need::of(1, 1, None)]).unwrap().0,
+        };
+        let (encoder, config, codec, use_i444) =
+            setup_encoder(&capture, String::new(), 1.0, false, false, VideoSource::Monitor).unwrap();
+        // This is what the capture looks at in each round.
+        assert_eq!((codec, use_i444), (Encoder::negotiated_codec(), Encoder::use_i444(&config)), "{saves:?}");
+        let EncoderCfg::VPX(config) = config;
+        assert_eq!(config.codec == VpxVideoCodecId::VP9, vp9, "{saves:?}");
+        assert_eq!(encoder.yuvfmt().pixfmt == Pixfmt::I444, all_colours, "{saves:?}");
+        assert_eq!(Encoder::negotiated_codec(), CodecFormat::VP9);
+    }
 }

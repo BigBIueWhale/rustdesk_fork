@@ -807,6 +807,16 @@ pub fn admit_peer_message(conn_id: i32, message: &ClipboardFile) -> Result<(), C
         .admit(message)
 }
 
+/// The peer of this connection sends an answer in pieces, and another one has come.
+#[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+pub fn answer_is_coming(conn_id: i32) {
+    if let Some(exchange) = route_exchange(conn_id) {
+        exchange.lock().unwrap().answer_is_coming();
+        #[cfg(target_os = "windows")]
+        pasted_range::answer_is_coming(conn_id);
+    }
+}
+
 /// Records a request that is sent to `conn_id`'s peer without passing through its route.
 #[cfg(target_os = "linux")]
 #[cfg(feature = "unix-file-copy-paste")]

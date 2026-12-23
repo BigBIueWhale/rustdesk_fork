@@ -416,7 +416,7 @@ pub(crate) fn read_for_viewer(ctx: &mut Option<ClipboardContext>) -> Option<Mess
 }
 
 /// What only programs with the same clipboard have in common. Each user who is logged in has one. Windows counts its
-/// changes, and on Wayland it is the socket of the desktop.
+/// changes, and on Linux it is the socket of the desktop.
 #[cfg(target_os = "windows")]
 fn same_clipboard() -> Option<String> {
     Some(unsafe { winapi::um::winuser::GetClipboardSequenceNumber() }.to_string())
@@ -425,14 +425,26 @@ fn same_clipboard() -> Option<String> {
 #[cfg(target_os = "linux")]
 fn same_clipboard() -> Option<String> {
     use std::os::unix::fs::MetadataExt;
-    // A full path stands for itself.
-    let socket = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join(std::env::var_os("WAYLAND_DISPLAY")?);
+    let variable = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    let socket = match variable("WAYLAND_DISPLAY") {
+        // A full path stands for itself.
+        Some(name) => std::path::PathBuf::from(variable("XDG_RUNTIME_DIR")?).join(name),
+        None => socket_of_x11(variable("DISPLAY")?.to_str()?)?,
+    };
     let socket = std::fs::metadata(socket).ok()?;
     Some(format!("{}:{}:{}", socket.dev(), socket.ino(), socket.ctime()))
 }
 
+/// Of a display on this computer, like `:0` or `:0.0`.
+#[cfg(target_os = "linux")]
+fn socket_of_x11(display: &str) -> Option<std::path::PathBuf> {
+    let number: u16 = display.strip_prefix(':')?.split('.').next()?.parse().ok()?;
+    Some(format!("/tmp/.X11-unix/X{number}").into())
+}
+
 /// What this host tells a viewer on the same computer: since when the clip is there. It runs from the login on, and a
-/// viewer mostly from the moment in which its user wants to connect. Neither Windows nor Wayland says it.
+/// viewer mostly from the moment in which its user wants to connect. Neither Windows nor Wayland says it, and on X11
+/// not every program does.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn told_mark() -> Option<String> {
     #[cfg(not(target_os = "macos"))]
@@ -595,6 +607,15 @@ mod native_clipboard_limit_tests {
             let received = sanitize_multi_clipboards_for_native_proto(sent.clipboards).unwrap();
             let pasted = super::native_clipboard_data_from_multi_clipboards(received.clipboards);
             assert_eq!(format!("{pasted:?}"), format!("{expected:?}"));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_display_of_another_computer_has_no_socket_here() {
+        for (display, socket) in [(":0", Some("/tmp/.X11-unix/X0")), (":15.0", Some("/tmp/.X11-unix/X15")),
+            ("localhost:10.0", None), ("", None), (":", None), (":../../run/x", None)] {
+            assert_eq!(super::socket_of_x11(display), socket.map(Into::into), "{display}");
         }
     }
 
@@ -2255,20 +2276,24 @@ pub mod clipboard_listener {
                 self.connection.stream().startup_deadline.set(Some(Instant::now() + Duration::from_millis(500)));
                 let since = self.ask_since();
                 self.connection.stream().startup_deadline.set(None);
-                match since {
+                let is_known = match since {
                     Ok(Since::Ago(millis)) => {
                         let at_least = u64::from(millis);
                         // It may have taken the clip from a program that has ended.
                         let at_most = if self.keeps_clips(owner)? { None } else { slept().map(|slept| at_least + slept) };
                         age::begins_with(at_least, at_most);
+                        at_most.is_some()
                     }
-                    Ok(Since::Marked(mark)) => {
+                    Ok(Since::Marked(mark)) => age::begins_with_mark(&mark),
+                    Ok(Since::Changed(event)) => return Ok(Some(event)),
+                    Ok(Since::Silence) => false,
+                    Err(ConnectionError::IoError(error)) if error.kind() == io::ErrorKind::TimedOut => false,
+                    Err(error) => return Err(native_error(error)),
+                };
+                if !is_known {
+                    if let Some(mark) = crate::clipboard::ask_host_for_mark() {
                         age::begins_with_mark(&mark);
                     }
-                    Ok(Since::Changed(event)) => return Ok(Some(event)),
-                    Ok(Since::Silence) => {}
-                    Err(ConnectionError::IoError(error)) if error.kind() == io::ErrorKind::TimedOut => {}
-                    Err(error) => return Err(native_error(error)),
                 }
                 Ok(None)
             }

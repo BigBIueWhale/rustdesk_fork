@@ -3666,7 +3666,7 @@ impl PictureState {
         log::warn!("{text} {error} {}", if missing.is_some() { scrap::picture_memory::describe() } else { String::new() });
         handler.reset(None);
         // The next display that begins looks at what the system says is free.
-        scrap::picture_memory::give_back_to_the_system();
+        hbb_common::give_back::give_back_to_the_system();
         self.is_fresh.store(false, Ordering::Relaxed);
         *self.reason.lock().unwrap() = Some(text);
         self.needs.store(missing.map_or(0, scrap::picture_memory::need_of), Ordering::Relaxed);
@@ -3920,7 +3920,7 @@ where
                         }
                         if matches!(control, VideoControl::Release) {
                             picture.is_released();
-                            scrap::picture_memory::give_back_to_the_system();
+                            hbb_common::give_back::give_back_to_the_system();
                         }
                     }
                     VideoMailboxItem::Control(VideoControl::RecordScreen(next)) => {
@@ -3933,7 +3933,7 @@ where
             }
         }
         drop(video_handler.take());
-        scrap::picture_memory::give_back_to_the_system();
+        hbb_common::give_back::give_back_to_the_system();
         log::info!("Video decoder loop exits");
     })
 }

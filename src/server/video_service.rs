@@ -1818,7 +1818,7 @@ impl Drop for Raii {
         Encoder::update(scrap::codec::EncodingUpdate::Check);
         VIDEO_QOS.lock().unwrap().remove_display(&self.name, &self.generation);
         // This is dropped last, after the encoder and the capture.
-        scrap::picture_memory::give_back_to_the_system();
+        hbb_common::give_back::give_back_to_the_system();
     }
 }
 

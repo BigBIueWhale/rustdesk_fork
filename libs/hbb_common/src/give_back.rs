@@ -5,7 +5,8 @@ const MANY: usize = 10_000;
 /// From 128 KiB on, a block may lie outside of the heaps.
 const BLOCK: usize = 100 << 10;
 
-/// Takes a few milliseconds. The free end of a heap stays, unless it is the main one; see `GiveBack`.
+/// Call this after an encoder, a decoder or something else with much memory in small blocks has ended: a VP9 encoder for a 4K display
+/// leaves some 200 MB. Takes a few milliseconds. The free end of a heap stays, unless it is the main one; see `GiveBack`.
 pub fn give_back_to_the_system() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {

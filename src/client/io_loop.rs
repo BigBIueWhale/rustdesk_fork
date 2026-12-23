@@ -5599,7 +5599,7 @@ impl<T: InvokeUiSession> Remote<T> {
             // What was freed since then may still be kept for this program, and would not count as free. Most of it is freed in the
             // first seconds.
             if self.lacks_memory_for < 10 || self.lacks_memory_for % 10 == 0 {
-                scrap::picture_memory::give_back_to_the_system();
+                hbb_common::give_back::give_back_to_the_system();
             }
             self.lacks_memory_for += 1;
         } else {

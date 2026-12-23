@@ -4857,6 +4857,8 @@ pub struct Connection {
     /// If the session can go on with another connection.
     moving: Option<(hbb_common::tcp::moving::Kind, hbb_common::tcp::moving::Signals)>,
     network_delay: u32,
+    /// `VideoDelivery::last_other_data`
+    last_other_data: Option<Instant>,
     lock_after_session_end: bool,
     show_remote_cursor: bool,
     // by peer
@@ -6456,6 +6458,7 @@ impl Connection {
             latency_probe: LatencyProbe::new(Instant::now()),
             moving: None,
             network_delay: 0,
+            last_other_data: None,
             lock_after_session_end: false,
             show_remote_cursor: false,
             follow_remote_cursor: false,
@@ -6954,6 +6957,7 @@ impl Connection {
                                     if pictures.answer(answer) {
                                         continue;
                                     }
+                                    conn.last_other_data = pictures.last_other_data();
                                     if let Some(video) = conn.video_peer() {
                                         video.update_qos(|qos, id| qos.user_line_load(id, pictures.load(qos.spf())));
                                     }
@@ -9401,7 +9405,11 @@ impl Connection {
                     }
                     let new_delay = elapsed.as_millis().min(u128::from(u32::MAX)) as u32;
                     if let Some(video) = self.video_peer() {
-                        video.update_qos(|qos, id| qos.user_network_delay(id, new_delay));
+                        let was_alone = self.last_other_data.map_or(true, |last| last + elapsed < Instant::now());
+                        video.update_qos(|qos, id| match was_alone {
+                            true => qos.user_network_delay(id, new_delay),
+                            false => qos.user_delay_beside_other_data(id),
+                        });
                     }
                     self.network_delay = new_delay;
                 }

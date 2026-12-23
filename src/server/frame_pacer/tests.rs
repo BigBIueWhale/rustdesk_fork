@@ -600,6 +600,7 @@ fn a_clip_beside_the_pictures_is_not_measured_as_the_way() {
     };
     assert!(exchange(&mut pacer, now, ms(20)));
     assert_eq!(pacer.round_trip, ms(20));
+    assert_eq!(pacer.last_other_data(now), None);
     for second in 2..8 {
         // Another piece goes each time, and the line is busy with it for a second and a half.
         pacer.sends_other_data();
@@ -607,6 +608,7 @@ fn a_clip_beside_the_pictures_is_not_measured_as_the_way() {
         assert!(pacer.round_trip == ms(20) && pacer.way == Way::Known, "the pictures wait, but no doubt arises");
     }
     // The last answer has told that everything has arrived. So the next question measures again.
+    assert_eq!(pacer.last_other_data(now + ms(20_000)), Some(now + ms(14_000) + ms(1500)));
     assert!(exchange(&mut pacer, now + ms(20_000), ms(70)));
     assert_eq!(pacer.round_trip, ms(70));
 

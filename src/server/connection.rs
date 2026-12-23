@@ -34,6 +34,7 @@ use hbb_common::tokio::sync::oneshot;
 mod latency_probe;
 use latency_probe::LatencyProbe;
 mod old_viewer;
+mod wake;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod administrator_files;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -78,6 +79,8 @@ mod peer_display_tests;
 mod session_place_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod tunnel_tests;
+#[cfg(test)]
+mod wake_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod voice_call_tests;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -8432,6 +8435,10 @@ impl Connection {
             );
             return None;
         }
+        // The viewer of a tunnel takes every byte from here on for one of its target.
+        if auth_conn_type != AuthConnType::PortForward {
+            self.name_network_cards();
+        }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if self.terminal {
             let Some(lease) = self.terminal_service_lease.as_mut() else {
@@ -9360,11 +9367,13 @@ impl Connection {
                 self.on_close("repeated login request", true).await;
                 return false;
             }
+            if let Some(login_request::Union::WakeComputer(request)) = &lr.union {
+                self.wake_computer(request).await;
+                return false;
+            }
             if !login_video_frame_receipt_version_is_compatible(&lr) {
-                self.send_login_error(
-                    "Incompatible remote video protocol. Upgrade both RustDesk peers.",
-                )
-                .await;
+                self.send_login_error(crate::client::LOGIN_MSG_OTHER_VIDEO_PROTOCOL)
+                    .await;
                 sleep(1.).await;
                 return false;
             }

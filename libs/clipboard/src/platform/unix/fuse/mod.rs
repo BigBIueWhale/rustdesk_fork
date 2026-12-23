@@ -703,6 +703,15 @@ impl Drop for FuseContext {
             self.mount_point.display()
         );
         self.mount.take();
+        // A program that keeps a file open keeps the session, but not the list of all files. A read can hold the lock for
+        // FUSE_TIMEOUT, so nobody here waits for it.
+        let server = self.server.clone();
+        let emptied = thread::Builder::new()
+            .name("rustdesk-cliprdr-end".to_string())
+            .spawn(move || server.lock().load_file_list(vec![]).ok());
+        if let Err(err) = emptied {
+            log::warn!("the list of pasted files stays until their programs end: {err}");
+        }
     }
 }
 

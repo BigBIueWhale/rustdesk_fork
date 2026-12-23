@@ -95,6 +95,7 @@ pub(super) fn take_data(serial: u64) -> io::Result<CursorSnapshot> {
             rgba.copy_from_slice(&[(pixel >> 16) as u8, (pixel >> 8) as u8, *pixel as u8, alpha]);
         }
     }
+    rustdesk_screen::read::plain_colors(&mut colors);
     Ok(CursorSnapshot {
         id: serial,
         // X11 lets the hotspot lie on the far edge, as in the empty 1x1 cursor with which

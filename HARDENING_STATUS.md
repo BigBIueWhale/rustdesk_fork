@@ -86,13 +86,17 @@ A Windows 11 and a Debian 12 computer, each controlling the other:
 - the update from the published `hardened.1`, installed by its setup program or its MSI, and from the MSI of `hardened.5`, with the new setup
   program: by hand, without questions, and in the RustDesk terminal of the former release while its server process hung. The password, the
   options, the choice about Remote Desktop and the port stayed. Nobody could connect for 5 to 10 seconds.
+- the same update from afar with the viewers of `hardened.1` and `.5`: setup opened by a double click in the remote window, the question for
+  administrator rights and that of setup answered there. The old viewer came back by itself and showed that RustDesk was updated.
 - the same update with the power cut while no release was installed, in the middle of the installation, and right after it: after the boot the
-  new release ran
+  new release ran, also on a computer with one processor
 - the same update with a damaged package, a password that could not be read, a server process that ended again and again, and a port that was
   still reserved: the former release came back by itself, after 5 seconds to 6 minutes, and setup worked when it was started again
 - the same update while another program was being installed, with the firewall service off, with the service stopped, and without a password
 - an ordinary user who starts a repair of the package to bring in a password of his own: Windows refuses, and nothing changes
 - an older setup program over a newer release: it refuses and changes nothing
+- a local user who opens the pipes of the service from eight threads, 43 million times in 20 minutes: the service and its server process went on,
+  and a viewer could connect. The log says how many visitors it left out, and keeps what was written before.
 - a package that Windows Installer takes for older than the installed files: it reports success and removes the program. Setup notices that and
   installs once more.
 
@@ -265,6 +269,13 @@ control only. (tested on Linux; read elsewhere)
 - When the main monitor is unplugged or switched off, the next session begins with the one that is left. With a host up to `hardened.6`,
   which goes on naming the former one, the viewer asks for the first. (tested on Linux with displays that do not exist; not with real
   monitors)
+- While nobody is connected, the server process waits for events and does not look for them: a session, a new password or another port
+  counts at once, and it looks once a minute all the same, also while no password is set. With a password but without an open port it goes on
+  looking. On Windows and macOS it still looks once a second: the service of Windows counts that as a sign of life, and macOS does not tell of
+  every change. The Linux service looks at the desktop twice a second. It starts one process each time while the desktop is on the screen, and
+  some more without one or with xrdp. With Debian 12 and Xfce all processes together wake up ten times a second instead of 340. (used there:
+  after 25 minutes of rest, a restart of logind, another address, a clock that jumped by days, and sleep, the next session began within 0.7
+  seconds; elsewhere tested or compiled)
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
 - The window that shows the incoming sessions opens in the taskbar. It covers nothing and does not take the keyboard; a message
@@ -684,7 +695,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - The fork refuses to install over the original RustDesk and the other way round.
 - Only the setup program replaces `hardened.1` to `.6`, not the MSI. A service of its own does the work: the new release has to answer a viewer
   within five minutes, or the former one comes back. It goes on after a power cut and never goes to and fro. (used) After such a way back the
-  former release has no shortcuts and does not open `rustdesk://` links until setup has run again.
+  former release has no shortcuts and does not open `rustdesk://` links until setup has run again. An update from `hardened.2`, `.3` or `.4`,
+  which were never published, was not tried.
 - After each installation, setup looks whether the program is there, the service runs and, if a password is set, somebody answers. (used)
 
 **Open.** In this order:
@@ -824,7 +836,7 @@ app over a dangerous button, and twenty crashes of the entry in a row.
 - When the screen got dim and bright again twice within five minutes, Android itself keeps it on for up to ten minutes, also
   after the session. (seen on 14, and read)
 - Not tried yet: a consent that is used only hours later, and crashes on another version than Android 14.
-- The service holds the processor awake all the time, also without a connection.
+- The service holds the processor awake all the time, also without a connection, although it has nothing to do then.
 - An app with hostile controls can hold the main thread for about 12 seconds for one key on Android 11 and 12.
 - The app counts a touch that another program makes, such as Android's service for remote control, as two fingers
   (`AccessibilityListener` in `flutter/lib/common.dart`). Whoever controls a phone and uses RustDesk on it to control a third

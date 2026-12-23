@@ -27,7 +27,7 @@ use hbb_common::{
 };
 use magnum_opus::{Channels::Stereo, Decoder as AudioDecoder};
 use scrap::{
-    codec::Decoder, CodecFormat, ImageFormat, ImageRgb, ImageTexture,
+    codec::Decoder, CodecFormat, ImageFormat, ImageRgb,
     MAX_NATIVE_VIDEO_DECODED_BYTES,
 };
 use sha2::{Digest, Sha256};
@@ -275,7 +275,7 @@ fn decoded_image_bytes(rgb: &ImageRgb) -> ResultType<usize> {
 }
 
 fn make_login(endpoint: SocketAddr, client_name: &str) -> ResultType<Message> {
-    let mut supported = Decoder::supported_decodings(None, false, None, &Vec::new());
+    let mut supported = Decoder::supported_decodings(None, &Vec::new());
     if supported.ability_vp8 != 1
         || supported.ability_vp9 != 1
         || supported.ability_av1 != 0
@@ -410,8 +410,6 @@ async fn run_pipeline(
     let mut decoder: Option<Decoder> = None;
     let mut decoder_format = CodecFormat::Unknown;
     let mut rgb = ImageRgb::new(ImageFormat::ABGR, 1);
-    let mut texture = ImageTexture::default();
-    let mut pixelbuffer = true;
     let mut chroma: Option<Chroma> = None;
     let mut receipts = ReceiptTracker::default();
     let mut receipt_count = 0usize;
@@ -498,7 +496,7 @@ async fn run_pipeline(
                     first_batch_had_keyframe = contains_keyframe;
                 }
                 if decoder.is_none() {
-                    let candidate = Decoder::new(format, None);
+                    let candidate = Decoder::new(format);
                     if !candidate.valid() {
                         bail!("real software decoder failed to initialize for {format:?}");
                     }
@@ -518,8 +516,6 @@ async fn run_pipeline(
                             .as_ref()
                             .ok_or_else(|| anyhow!("video payload disappeared before decode"))?,
                         &mut rgb,
-                        &mut texture,
-                        &mut pixelbuffer,
                         &mut chroma,
                     )
                     .context("real software decoder rejected the encoded frame")?;

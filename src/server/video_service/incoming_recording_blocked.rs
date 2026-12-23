@@ -272,9 +272,8 @@ fn blocked_recording_write_preserves_capture_progress() {
     let service = GenericService::new("incoming-blocked-write".into(), false);
     let (sender, mut receiver) = video_egress_channel();
     service.on_subscribe(ConnInner::new(72, None, Some(sender)));
-    let mut decoder = Decoder::new(CodecFormat::VP8, None);
+    let mut decoder = Decoder::new(CodecFormat::VP8);
     let mut rgb = ImageRgb::new(ImageFormat::ABGR, crate::get_dst_align_rgba());
-    let mut texture = ImageTexture::default();
     thread::scope(|scope| {
         let (observer_tx, observer_rx) = mpsc::channel();
         let (advance_tx, advance_rx) = mpsc::channel();
@@ -322,7 +321,7 @@ fn blocked_recording_write_preserves_capture_progress() {
                     panic!("native encoded video");
                 };
                 assert!(decoder.handle_video_frame(video.union.as_ref().unwrap(), &mut rgb,
-                    &mut texture, &mut true, &mut None).unwrap());
+                    &mut None).unwrap());
                 samples.push(rgb.raw.clone());
                 if samples.len() < 12 { advance_tx.send(true).unwrap(); }
             } else {

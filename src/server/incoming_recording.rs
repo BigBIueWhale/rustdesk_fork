@@ -264,8 +264,6 @@ impl IncomingRecording {
     fn enqueue(&self, frame: &video_frame::Union, width: usize, height: usize) -> ResultType<()> {
         let frames = match frame {
             video_frame::Union::Vp8s(frames) | video_frame::Union::Vp9s(frames) => frames,
-            #[cfg(feature = "hwcodec")]
-            video_frame::Union::H264s(frames) | video_frame::Union::H265s(frames) => frames,
             _ => bail!("Unsupported incoming recording frame type"),
         };
         validate_native_video_frames("recording", frames)?;

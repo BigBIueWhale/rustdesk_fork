@@ -97,9 +97,8 @@ fn failed_incoming_recording_retires_while_video_continues() {
     service.on_subscribe(ConnInner::new(71, None, Some(sender)));
     let controller = VideoFrameController::new(VideoSource::Monitor, 0).unwrap();
     let mut encoder = encoder();
-    let mut decoder = Decoder::new(CodecFormat::VP8, None);
+    let mut decoder = Decoder::new(CodecFormat::VP8);
     let mut rgb = ImageRgb::new(ImageFormat::ABGR, crate::get_dst_align_rgba());
-    let mut texture = ImageTexture::default();
     let mut first_frame = true;
     let mut failures = 0;
     let mut retired_after_failure = false;
@@ -142,7 +141,7 @@ fn failed_incoming_recording_retires_while_video_continues() {
             panic!("native video message");
         };
         assert!(decoder.handle_video_frame(
-            video.union.as_ref().unwrap(), &mut rgb, &mut texture, &mut true, &mut None,
+            video.union.as_ref().unwrap(), &mut rgb, &mut None,
         ).unwrap(), "subscriber receives decodable current pixels");
         assert_eq!((rgb.w, rgb.h), (64, 48));
         samples.push(rgb.raw.clone());

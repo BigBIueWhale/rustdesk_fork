@@ -63,6 +63,8 @@ message PortForward {
 message FileTransfer {
   string dir = 1;
   bool show_hidden = 2;
+  // On Windows, with the rights that the user has when he starts a program as administrator.
+  bool as_administrator = 3;
 }
 
 message ViewCamera {}
@@ -121,6 +123,7 @@ message ComputerWoken {
 
 message Terminal {
   string service_id = 1;  // Service ID for reconnecting to existing session
+  bool as_administrator = 2; // as in FileTransfer
 }
 
 message ChatMessage { string text = 1; }
@@ -130,6 +133,10 @@ message Features {
   bool terminal = 2;
   // Takes and sends the list of the files of a transfer in pieces, with `FileListPiece`.
   bool file_list_pieces = 3;
+  // The files or the terminal of this session have the administrator rights of the logged-on user.
+  bool is_administrator = 4;
+  // Why they do not, if the viewer has asked for that.
+  string no_administrator = 5;
 }
 
 message CodecAbility {

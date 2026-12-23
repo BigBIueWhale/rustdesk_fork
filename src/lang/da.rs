@@ -480,7 +480,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "Skjul baggrundsskærm ved indgående forbindelser"),
         ("Test", "Test"),
         ("display_is_plugged_out_msg", "Skærmen er slukket, skift til den første skærm."),
-        ("No displays", "Ingen skærme"),
         ("Open in new window", "Åbn i et nyt vindue"),
         ("Show displays as individual windows", "Vis skærme som selvstændige vinduer"),
         ("Use all my displays for the remote session", "Brug alle mine skærme til fjernforbindelsen"),

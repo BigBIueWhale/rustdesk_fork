@@ -480,7 +480,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "นำวอลล์เปเปอร์ออกระหว่างเซสชันขาเข้า"),
         ("Test", "ทดสอบ"),
         ("display_is_plugged_out_msg", "จอแสดงผลถูกถอดออก กำลังสลับไปยังจอแสดงผลแรก"),
-        ("No displays", "ไม่มีจอแสดงผล"),
         ("Open in new window", "เปิดในหน้าต่างใหม่"),
         ("Show displays as individual windows", "แสดงจอแสดงผลเป็นหน้าต่างแยกแต่ละจอ"),
         ("Use all my displays for the remote session", "ใช้จอแสดงผลทั้งหมดของฉันสำหรับเซสชันปลายทาง"),

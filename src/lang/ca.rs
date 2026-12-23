@@ -480,7 +480,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "Inhabilita el fons d'escriptori durant la sessió entrant"),
         ("Test", "Prova"),
         ("display_is_plugged_out_msg", "El monitor està desconnectat; canvieu primer al monitor principal."),
-        ("No displays", "Cap monitor"),
         ("Open in new window", "Obre en una finestra nova"),
         ("Show displays as individual windows", "Mostra cada monitor com una finestra individual"),
         ("Use all my displays for the remote session", "Utilitza tots els meus monitors per a la connexió remota"),

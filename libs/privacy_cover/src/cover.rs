@@ -1,10 +1,12 @@
-use crate::contract::{cover_title, CoverExit, CAPTURE_EXCLUSION_BUILD, READY_CLASS};
+use crate::contract::{
+    cover_title, CoverExit, CAPTURE_EXCLUSION_BUILD, INPUT_OF_VIEWER, READY_CLASS,
+};
 use crate::plan::{
-    judge_above, needs_visiting_cover, reconcile, same_desktop, Above, Listener, Rect, Tally,
-    HIGHEST_BAND, STANDING_DESKTOPS,
+    judge_above, needs_visiting_cover, reconcile, same_desktop, Above, Key, Listener, Rect, Tally,
+    WayOut, HIGHEST_BAND, STANDING_DESKTOPS,
 };
 use std::{
-    cell::Cell,
+    cell::RefCell,
     io, mem,
     ptr::{null, null_mut},
     sync::{
@@ -51,7 +53,7 @@ use winapi::{
 };
 
 const COVER_CLASS: &str = "RustDeskPrivacyCover";
-const ESCAPE_ID: c_int = 0x5250;
+const KEYS_CLASS: &str = "RustDeskPrivacyCoverKeys";
 const WDA_EXCLUDEFROMCAPTURE: DWORD = 0x11;
 
 const TICK_MS: UINT = 100;
@@ -79,12 +81,11 @@ extern "system" {
 }
 
 /// Counts the checks of the first thread. The covering threads end the process when it stops,
-/// because then nobody would answer Ctrl+P.
+/// because then nobody would follow the desktop that is on the screens.
 static FIRST_THREAD_CHECKS: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
-    /// Whether Ctrl+P works on the desktop that this thread covers.
-    static ESCAPE_WORKS_HERE: Cell<bool> = const { Cell::new(false) };
+    static WAY_OUT: RefCell<WayOut> = RefCell::default();
 }
 
 struct Cover {
@@ -109,7 +110,7 @@ enum Work {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum DesktopKind {
-    /// The logged-on user's own, the only one where Ctrl+P works.
+    /// The logged-on user's own.
     User,
     /// UAC prompts, the lock screen and the Ctrl+Alt+Del screen.
     Secure,
@@ -154,21 +155,9 @@ pub fn run() -> ! {
     // A hidden start is a trial: everything happens as for a real cover, but nobody can see it.
     let is_trial = started_hidden();
     let opacity = if is_trial { INVISIBLE } else { OPAQUE };
-    // The person at the machine must have the way out before the screens go dark.
-    if !is_trial
-        && unsafe {
-            RegisterHotKey(
-                null_mut(),
-                ESCAPE_ID,
-                (MOD_CONTROL | MOD_NOREPEAT) as UINT,
-                b'P' as UINT,
-            )
-        } == FALSE
-    {
-        end(CoverExit::EscapeUnavailable);
-    }
     register_class(COVER_CLASS, cover_proc);
     register_class(READY_CLASS, DefWindowProcW);
+    register_class(KEYS_CLASS, DefWindowProcW);
 
     let (covered, all_covered) = mpsc::channel();
     let desktops: Vec<CoveredDesktop> = STANDING_DESKTOPS
@@ -189,7 +178,7 @@ pub fn run() -> ! {
     watch(desktops, opacity)
 }
 
-/// The first thread owns the way out, follows the desktop that is on the screens, and ends the
+/// The first thread follows the desktop that is on the screens, and ends the
 /// process when a covering thread hangs, because that thread no longer defends its screens.
 fn watch(mut desktops: Vec<CoveredDesktop>, opacity: u8) -> ! {
     if unsafe { SetTimer(null_mut(), 0, TICK_MS, None) } == 0 {
@@ -264,17 +253,21 @@ fn cover_desktop(
         }
         end(kind.reason(CoverExit::DesktopUnavailable));
     }
-    ESCAPE_WORKS_HERE.with(|works| works.set(kind == DesktopKind::User));
     if unsafe { SetTimer(null_mut(), 0, TICK_MS, None) } == 0 {
         end(CoverExit::StartFailed);
     }
 
+    // The person at the machine must have the way out before the screens go dark. A trial leaves them visible.
+    let mut keys = (opacity == OPAQUE).then(|| Keys::of_this_desktop(kind));
     let mut covers = Vec::new();
     let mut tally = Tally::new(FAILED_CHECKS);
     let mut first_thread = Listener::new();
     let mut fault_since_last_check = None;
     loop {
         let is_visible = may_be_on_screens(desktop);
+        if let Some(keys) = &mut keys {
+            keys.follow(is_visible);
+        }
         // Until the first success everything counts, because it must be proved before it is needed.
         // Later, what happens on a desktop that is not on the screens cannot be seen.
         let counts = is_visible || covered.is_some();
@@ -306,6 +299,86 @@ fn cover_desktop(
             fault_since_last_check = hold().err().or(fault_since_last_check);
         }
     }
+}
+
+/// Reports the keys that are pressed on one desktop to its thread, and leaves them to the programs. A process
+/// gets them at one window only, so the desktop that is on the screens takes them over.
+struct Keys {
+    window: HWND,
+    kind: DesktopKind,
+    listens: bool,
+}
+
+impl Keys {
+    fn of_this_desktop(kind: DesktopKind) -> Self {
+        let class = wide(KEYS_CLASS);
+        let window = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                null_mut(),
+                instance(),
+                null_mut(),
+            )
+        };
+        let mut keys = Self {
+            window,
+            kind,
+            listens: false,
+        };
+        keys.follow(kind == DesktopKind::User);
+        keys
+    }
+
+    fn follow(&mut self, is_visible: bool) {
+        if is_visible && !self.listens {
+            WAY_OUT.with(|way_out| way_out.take());
+            let keyboards = RAWINPUTDEVICE {
+                usUsagePage: 1,
+                usUsage: 6,
+                dwFlags: RIDEV_INPUTSINK,
+                hwndTarget: self.window,
+            };
+            let size = mem::size_of::<RAWINPUTDEVICE>() as UINT;
+            let works = !self.window.is_null()
+                && unsafe { RegisterRawInputDevices(&keyboards, 1, size) } != FALSE;
+            if !works && self.kind == DesktopKind::User {
+                end(CoverExit::EscapeUnavailable);
+            }
+        }
+        self.listens = is_visible;
+    }
+}
+
+fn read_key(input: LPARAM) -> Option<Key> {
+    let mut read: RAWINPUT = unsafe { mem::zeroed() };
+    let mut size = mem::size_of::<RAWINPUT>() as UINT;
+    let copied = unsafe {
+        GetRawInputData(
+            input as HRAWINPUT,
+            RID_INPUT,
+            &mut read as *mut RAWINPUT as _,
+            &mut size,
+            mem::size_of::<RAWINPUTHEADER>() as UINT,
+        )
+    };
+    if copied == 0 || copied == UINT::MAX || read.header.dwType != RIM_TYPEKEYBOARD {
+        return None;
+    }
+    let key = unsafe { read.data.keyboard() };
+    Some(Key {
+        code: key.VKey,
+        is_down: UINT::from(key.Flags) & RI_KEY_BREAK == 0,
+        // What a program has typed comes from no device.
+        is_of_viewer: read.header.hDevice.is_null() && key.ExtraInformation == INPUT_OF_VIEWER,
+    })
 }
 
 fn enter_desktop(desktop: &str) -> bool {
@@ -667,17 +740,12 @@ unsafe extern "system" fn cover_proc(
 }
 
 unsafe fn paint(window: HWND) {
-    let way_out = if ESCAPE_WORKS_HERE.with(Cell::get) {
-        "Press Ctrl+P to show this screen"
-    } else {
-        "Press Esc or sign in, then press Ctrl+P to show this screen"
-    };
     // The remote user can block the keyboard. Windows lifts that block only for Ctrl+Alt+Del, so the
     // cover always names the keys that work then.
     let lines = [
         "Privacy mode",
         "This computer is being controlled remotely",
-        way_out,
+        "Press Ctrl+P to show this screen",
         "No response? Press Ctrl+Alt+Del, then Esc, then Ctrl+P",
     ];
 
@@ -791,7 +859,15 @@ fn next_work() -> Work {
         match message.message {
             WM_TIMER if message.hwnd.is_null() => return Work::Check,
             SCREENS_CHANGED if message.hwnd.is_null() => return Work::ScreensChanged,
-            WM_HOTKEY if message.wParam == ESCAPE_ID as WPARAM => end(CoverExit::EscapePressed),
+            WM_INPUT => {
+                let is_taken = read_key(message.lParam)
+                    .map_or(false, |key| WAY_OUT.with(|way_out| way_out.borrow_mut().is_taken(key)));
+                if is_taken {
+                    end(CoverExit::EscapePressed);
+                }
+                // Windows frees it there.
+                unsafe { DispatchMessageW(&message) };
+            }
             _ => {
                 unsafe { DispatchMessageW(&message) };
             }

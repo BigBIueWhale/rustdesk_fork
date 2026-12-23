@@ -480,7 +480,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "Odstrániť tapetu počas prichádzajúcich relácií"),
         ("Test", "Test"),
         ("display_is_plugged_out_msg", "Obrazovka je odpojená, prepnite na prvú obrazovku."),
-        ("No displays", "Žiadne obrazovky"),
         ("Open in new window", "Otvoriť v novom okne"),
         ("Show displays as individual windows", "Zobraziť obrazovky ako jednotlivé okná"),
         ("Use all my displays for the remote session", "Použiť všetky moje obrazovky pre vzdialenú reláciu"),

@@ -1298,7 +1298,13 @@ void msgBox(SessionID sessionId, String type, String title, String text,
             dialogButton('Close',
                 onPressed: close, translateText: dialogManager._translate));
       }
-      if (reconnect != null &&
+      if (reconnect != null && reconnectTimeout == null) {
+        buttons.insert(
+            0,
+            dialogButton('Reconnect', onPressed: () {
+              if (close()) reconnect(dialogManager, sessionId);
+            }, isOutline: true, translateText: dialogManager._translate));
+      } else if (reconnect != null &&
           title == "Connection Error" &&
           reconnectTimeout != null) {
         final enabled = true.obs;

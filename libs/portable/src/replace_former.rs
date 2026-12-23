@@ -256,13 +256,27 @@ fn copy_file(from: &Path, to: &Path) -> Result<(), String> {
     write_file(to, &content)
 }
 
+fn former_settings_folder() -> Result<PathBuf, String> {
+    const FOLDER: &str = r"ServiceProfiles\LocalService\AppData\Roaming\RustDesk\config";
+    let system = system_program("")?;
+    Ok(system.parent().ok_or("Windows has no folder")?.join(FOLDER))
+}
+
+/// What former releases have left there of settings that were damaged or not finished.
+fn copies_of_former_settings() -> Result<Vec<String>, String> {
+    let entries = match fs::read_dir(former_settings_folder()?) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries.map_err(|err| format!("the folder of the former settings cannot be read: {err}"))?,
+    };
+    let names = entries.flatten().filter_map(|entry| entry.file_name().into_string().ok());
+    Ok(names.filter(|name| crate::is_copy_of_former_settings(name)).collect())
+}
+
 /// The settings of a release up to hardened.5, `RustDesk.toml` or `RustDesk2.toml`. Every service with the account LocalService can write there, and a link
 /// on the way could lead to any other file.
 fn open_former_settings(name: &str) -> Result<Option<File>, String> {
-    const FOLDER: &str = r"ServiceProfiles\LocalService\AppData\Roaming\RustDesk\config";
     const MAX_SIZE: u64 = 64 * 1024;
-    let system = system_program("")?;
-    let path = system.parent().ok_or("Windows has no folder")?.join(FOLDER).join(name);
+    let path = former_settings_folder()?.join(name);
     let failed = |err: std::io::Error| format!("{} cannot be read: {err}", path.display());
     let opened = fs::OpenOptions::new()
         .access_mode((FILE_GENERIC_READ | DELETE).0)
@@ -600,7 +614,8 @@ impl Update {
     fn remove_what_is_left(&self, former: &Former) {
         // If the password has not arrived, nobody answers, and only the former settings still have it.
         if former.number < 6 && write_everything(&former.folder).is_ok() && answers_within(USUAL_PORT, Duration::from_secs(15)) {
-            for name in SETTINGS_FILES {
+            let copies = self.attempt(copies_of_former_settings()).unwrap_or_default();
+            for name in SETTINGS_FILES.into_iter().chain(copies.iter().map(String::as_str)) {
                 self.attempt(remove_former_settings(name));
             }
         }

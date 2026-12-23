@@ -1,7 +1,9 @@
 # Vendored `file_selector_linux`
 
 This directory vendors the complete `file_selector_linux` 0.9.4+1 package with
-one Linux lifetime correction in `linux/file_selector_plugin.cc`.
+one Linux lifetime correction in `linux/file_selector_plugin.cc` and one in
+`linux/messages.g.cc`: the dialog waits for its turn in the main loop, because Flutter
+can ask for it in the middle of drawing (`../window_manager/UPSTREAM.md`).
 The original hosted archive has SHA-256
 `da76400e7872ce7637ffdce12749ec24169c25f6195c28372208e65a24bcd2ab`.
 Publisher metadata/content and independent CFUG content matched during the
@@ -20,6 +22,6 @@ clearing that handler: the generated clear function constructs another channel,
 which attempts registration after the engine has retired.
 The ownership model matches the pinned Flutter engine's
 [handler destruction](https://github.com/flutter/flutter/blob/6a19cca56475dbfba1478ee68d7bd0c2ef891da1/engine/src/flutter/shell/platform/linux/fl_basic_message_channel.cc#L99).
-Dart methods, generated messages and native file chooser behavior are unchanged.
+Dart methods, the messages and native file chooser behavior are unchanged.
 The native application replay `--screenshot-save` exercises cancel, an exact
 Unicode PNG save, fresh subsequent frames and clean engine shutdown.

@@ -8,7 +8,9 @@ import 'package:get/get.dart';
 import 'package:toggle_switch/toggle_switch.dart';
 
 import '../../common.dart';
+import '../../common/widgets/administrator_rights.dart';
 import '../../common/widgets/dialog.dart';
+import '../../consts.dart';
 import '../../models/platform_model.dart';
 import '../widgets/file_job_status.dart';
 
@@ -205,7 +207,22 @@ class _FileManagerPageState extends State<FileManagerPage> {
                         ],
                       ),
                       value: "hidden",
-                    )
+                    ),
+                    if (gFFI.ffiModel.pi.platform == kPeerPlatformWindows)
+                      PopupMenuItem(
+                        child: Row(
+                          children: [
+                            Icon(
+                                gFFI.ffiModel.pi.features.isAdministrator
+                                    ? Icons.check_box_outlined
+                                    : Icons.check_box_outline_blank,
+                                color: Theme.of(context).iconTheme.color),
+                            SizedBox(width: 5),
+                            Text(translate(AdministratorRights.label))
+                          ],
+                        ),
+                        value: "administrator",
+                      )
                   ];
                 },
                 onSelected: (v) {
@@ -281,7 +298,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
                                       !gFFI.isCurrentSession(
                                           expectedSessionId)) return;
                                   setState(() {
-                                    errorText = e.toString();
+                                    errorText = fileErrorText(e);
                                   });
                                   return;
                                 }
@@ -295,6 +312,9 @@ class _FileManagerPageState extends State<FileManagerPage> {
                           ]);
                     });
                     unawaited(dialog.whenComplete(name.dispose));
+                  } else if (v == "administrator") {
+                    unawaited(AdministratorRights.ofFiles.choose(gFFI,
+                        !gFFI.ffiModel.pi.features.isAdministrator));
                   } else if (v == "hidden") {
                     currentFileController.toggleShowHidden(
                         expectedSessionId: sessionId);

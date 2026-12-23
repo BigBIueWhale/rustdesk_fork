@@ -15,6 +15,7 @@ fn client(id: i32, peer: &str, conn_type: ipc::CmAuthConnType) -> (Client, CmEgr
         is_file_transfer: conn_type == ipc::CmAuthConnType::FileTransfer,
         is_view_camera: conn_type == ipc::CmAuthConnType::ViewCamera,
         is_terminal: conn_type == ipc::CmAuthConnType::Terminal,
+        only_shown: false,
         port_forward: String::new(),
         conn_type,
         name: peer.to_owned(),

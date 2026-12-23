@@ -105,7 +105,7 @@ fn native_frames(codec: VpxVideoCodecId) -> Vec<EncodedVideoFrame> {
 
 fn write_native_video(recorder: &mut WebmRecorder, codec: VpxVideoCodecId) {
     for frame in native_frames(codec) {
-        assert!(recorder.write_video(&frame));
+        assert!(recorder.write_video(&frame, frame.pts));
     }
 }
 
@@ -584,12 +584,13 @@ fn native_interframes(codec: VpxVideoCodecId) -> Vec<EncodedVideoFrame> {
     frames
 }
 
+/// The host starts its encoder anew, whose clock begins at zero and whose first frame needs no other.
 #[test]
-fn native_webm_nonadvancing_clock_starts_new_epoch() {
+fn a_recording_goes_on_when_the_encoder_starts_anew() {
     for vp9 in [false, true] {
         for (origin, restart, nonkey) in [
             (10_000, 9000, true), (0, 0, false), (0, 0, true),
-            (10_000, 10_000, false), (10_000, 10_000, true),
+            (10_000, 10_000, false), (10_000, 0, true),
         ] {
             let dir = TestDir::new();
             let mut recorder = timeline_recorder(&dir);
@@ -600,46 +601,76 @@ fn native_webm_nonadvancing_clock_starts_new_epoch() {
             };
             frames[0].pts = origin;
             recorder.write_frame(&batch(vec![frames[0].clone()]), 64, 48).unwrap();
-            let first = PathBuf::from(&recorder.ctx2.as_ref().unwrap().filename);
+            let output = PathBuf::from(&recorder.ctx2.as_ref().unwrap().filename);
             let mut key = frames[0].clone();
             key.pts = restart;
             if nonkey {
                 frames[1].pts = restart;
                 frames[2].pts = origin + 1;
+                let size = fs::metadata(&output).unwrap().len();
                 recorder.write_frame(&batch(vec![frames[1].clone(), frames[2].clone()]), 64, 48).unwrap();
-                assert!(recorder.ctx2.is_none(), "restart interframes must wait for a keyframe");
-                assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+                assert_eq!(fs::metadata(&output).unwrap().len(), size, "they need a frame that is not there");
                 key.pts = origin + 2;
             }
+            std::thread::sleep(std::time::Duration::from_millis(30));
             let mut later = key.clone();
             later.pts += 2000;
             recorder.write_frame(&batch(vec![key, later]), 64, 48).unwrap();
-            let second = PathBuf::from(&recorder.ctx2.as_ref().unwrap().filename);
             recorder.finish().unwrap();
-            assert_ne!(first, second, "nonadvancing clock must not collapse time into the prior epoch");
-            assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
-            assert_eq!(webm_timestamps(&first), vec![0]);
-            assert_eq!(webm_timestamps(&second), vec![0, 2_000_000_000]);
+            assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1, "the recording is in pieces");
+            let times = webm_timestamps(&output);
+            assert_eq!((times.len(), times[0]), (3, 0));
+            assert!((30_000_000..1_000_000_000).contains(&times[1]), "the time that has passed: {times:?}");
+            assert_eq!(times[2], times[1] + 2_000_000_000);
         }
     }
 }
 
 #[test]
-fn native_webm_fast_rotation_keeps_distinct_outputs() {
+fn only_another_size_or_codec_needs_another_file() {
     let dir = TestDir::new();
     let mut recorder = timeline_recorder(&dir);
     let mut key = native_frames(VpxVideoCodecId::VP8).remove(0);
-    let mut paths = std::collections::HashSet::new();
+    let mut write = |key: &EncodedVideoFrame, width| {
+        recorder.write_frame(&vp8_batch(key.clone()), width, 48).unwrap();
+        fs::read_dir(&dir.0).unwrap().count()
+    };
     for _ in 0..16 {
-        key.pts = 0;
-        recorder.write_frame(&vp8_batch(key.clone()), 64, 48).unwrap();
-        assert!(paths.insert(recorder.ctx2.as_ref().unwrap().filename.clone()));
-        key.pts = 1000;
-        recorder.write_frame(&vp8_batch(key.clone()), 64, 48).unwrap();
+        for pts in [0, 1000] {
+            key.pts = pts;
+            assert_eq!(write(&key, 64), 1);
+        }
     }
-    drop(recorder);
-    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 16);
-    for path in paths { assert_eq!(webm_timestamps(Path::new(&path)), vec![0, 1_000_000_000]); }
+    key.pts = 2000;
+    assert_eq!(write(&key, 32), 2);
+    key.pts = 0;
+    assert_eq!(write(&key, 32), 2);
+    let vp9 = hbb_common::message_proto::EncodedVideoFrames {
+        frames: native_frames(VpxVideoCodecId::VP9), ..Default::default()
+    };
+    recorder.write_frame(&video_frame::Union::Vp9s(vp9), 32, 48).unwrap();
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 3);
+}
+
+/// The viewer goes over to another monitor.
+#[test]
+fn another_display_begins_with_a_frame_that_needs_no_other() {
+    let dir = TestDir::new();
+    let mut recorder = timeline_recorder(&dir);
+    let mut frames = native_interframes(VpxVideoCodecId::VP8);
+    recorder.write_frame(&vp8_batch(frames[0].clone()), 64, 48).unwrap();
+    let output = PathBuf::from(&recorder.ctx2.as_ref().unwrap().filename);
+    recorder.go_on_with(1);
+    // The clock of the other display may be ahead.
+    for (index, frame) in frames.iter_mut().enumerate() { frame.pts = 5000 + index as i64; }
+    recorder.write_frame(&vp8_batch(frames[1].clone()), 64, 48).unwrap();
+    frames[0].pts = 5002;
+    recorder.write_frame(&vp8_batch(frames[0].clone()), 64, 48).unwrap();
+    recorder.finish().unwrap();
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    let times = webm_timestamps(&output);
+    assert_eq!(times.len(), 2);
+    assert!(times[1] < 5_000_000_000, "the time is not that of the other clock: {times:?}");
 }
 
 #[test]
@@ -793,7 +824,7 @@ fn native_disabled_av1_preserves_active_vp8_epoch() {
     let mut frames = native_frames(VpxVideoCodecId::VP8);
     recorder.write_frame(&vp8_batch(frames.remove(0)), 64, 48).unwrap();
     let output = recorder.ctx2.as_ref().unwrap().filename.clone();
-    let pts = recorder.pts;
+    let pts = recorder.last.map(|last| last.pts);
     let disabled = video_frame::Union::Av1s(hbb_common::message_proto::EncodedVideoFrames {
         frames: vec![EncodedVideoFrame {
             data: Bytes::from_static(b"unsupported codec payload"), key: true, pts: 100,
@@ -802,7 +833,7 @@ fn native_disabled_av1_preserves_active_vp8_epoch() {
     });
     let refused = recorder.write_frame(&disabled, 128, 96).is_err();
     let preserved = recorder.ctx2.as_ref().map(|ctx| ctx.filename.as_str()) == Some(output.as_str())
-        && recorder.pts == pts && recorder.inner.is_some();
+        && recorder.last.map(|last| last.pts) == pts && recorder.inner.is_some();
     recorder.write_frame(&vp8_batch(frames.remove(0)), 64, 48).unwrap();
     drop(recorder);
     assert!(refused, "disabled AV1 batch was admitted");

@@ -635,6 +635,53 @@ fn a_clip_beside_the_pictures_is_not_measured_as_the_way() {
     assert!(pacer.way == Way::Known && pacer.round_trip == ms(20));
 }
 
+/// The session has moved in the middle of a paste, and a video plays, so there is never a moment with nothing under way. The
+/// paste ends after ten seconds, or the way was still unknown when it began.
+#[test]
+fn after_a_paste_the_pictures_have_their_whole_rate_without_a_rest() {
+    let mut lines = Vec::new();
+    for round_trip in [20, 80, 150, 250] {
+        const PASTE_ENDS: u64 = 10_000;
+        let start = Instant::now();
+        let at = |millis: u64| start + Duration::from_millis(millis);
+        let mut pacer = FramePacer::default();
+        let (mut generation, mut next_capture, mut last) = (0, 0, 0);
+        let (mut receipts, mut answers) = (VecDeque::new(), VecDeque::new());
+        let mut arrived = Vec::new();
+        for now in 0..20_000 {
+            // Its pieces, of which as many are on the line as wait there for some 40 ms.
+            if now < PASTE_ENDS && now % 50 == 0 {
+                pacer.sends_other_data();
+            }
+            while answers.front().map_or(false, |(time, _)| *time <= now) {
+                pacer.answer(answers.pop_front().unwrap().1, at(now));
+            }
+            while receipts.front().map_or(false, |(time, _)| *time <= now) {
+                assert!(pacer.receipt(0, receipts.pop_front().unwrap().1, at(now)));
+                arrived.push(now);
+            }
+            if now >= next_capture && pacer.opening(0, A_FRAME, at(now)) == Opening::Now {
+                generation += 1;
+                next_capture = now + 33;
+                let waits = if now < PASTE_ENDS { now * 7 % 40 } else { 0 };
+                last = last.max(now + round_trip + waits);
+                if let Some(question) = pacer.send(0, generation, 10_000, at(now)) {
+                    answers.push_back((last, question));
+                }
+                pacer.written();
+                receipts.push_back((last, generation));
+            }
+        }
+        let rate = |from: u64, to: u64| arrived.iter().filter(|time| (from..to).contains(*time)).count() as f64 * 1000.0 / (to - from) as f64;
+        let (during, after) = (rate(2_000, PASTE_ENDS), rate(PASTE_ENDS + 1_500, 20_000));
+        let least = (2_500.0 / round_trip as f64).min(25.0);
+        lines.push((during >= least && after >= 27.0, format!("{round_trip} ms: {during:.1} a second during the paste, {after:.1} after it")));
+    }
+    let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
+    assert!(lines.iter().all(|(good, _)| *good), "\n{text}");
+    println!("{text}");
+}
+
 /// A viewer 20 ms away. Each frame goes when the one before has arrived, and the line needs `busy` for it.
 struct Exchange {
     pacer: FramePacer,

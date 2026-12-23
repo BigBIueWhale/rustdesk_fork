@@ -71,38 +71,24 @@ GdkWindow *get_gdk_window(FlutterCustomCursorPlugin *self)
 //     'y' : cursor.y,
 //     'length':  cursor.buffer.length
 //   },
-// Returns an empty string if the image cannot become a cursor.
+// Returns an empty string if the pixels cannot become a cursor.
 static string create_custom_cursor(FlutterCustomCursorPlugin *self, FlValue *args)
 {
   auto name = string(fl_value_get_string(fl_value_lookup_string(args, "name")));
   double hot_x = fl_value_get_float(fl_value_lookup_string(args, "hotX"));
   double hot_y = fl_value_get_float(fl_value_lookup_string(args, "hotY"));
-  // Ignore [width] and [height].
-  // int width = fl_value_get_int(fl_value_lookup_string(args, "width"));
-  // int height = fl_value_get_int(fl_value_lookup_string(args, "height"));
-  g_autoptr(GdkPixbuf) pixbuf = nullptr;
+  int64_t width = fl_value_get_int(fl_value_lookup_string(args, "width"));
+  int64_t height = fl_value_get_int(fl_value_lookup_string(args, "height"));
   auto buffer = fl_value_lookup_string(args, "buffer");
-  const uint8_t *cursor_buff = fl_value_get_uint8_list(buffer);
-  auto length = fl_value_get_length(buffer);
-  if (cursor_buff == nullptr) {
+  // Red, green, blue and opacity of each pixel. A file would have to be decoded, which newer systems do in a process
+  // of its own for every shape.
+  const int64_t length = fl_value_get_length(buffer);
+  if (width < 1 || height < 1 || width > 4096 || height > 4096 || length != width * height * 4) {
     return string();
   }
-  //  int device = fl_value_get_int(fl_value_lookup_string(args, "device"));
-  g_autoptr(GdkPixbufLoader) loader = gdk_pixbuf_loader_new();
-  gdk_pixbuf_loader_write(loader, cursor_buff, length, nullptr);
-  // if (width >= 0 && height >= 0)
-  // {
-  //   gdk_pixbuf_loader_set_size(loader, width, height);
-  // }
-  gdk_pixbuf_loader_close(loader, nullptr);
-  GdkPixbuf *image = gdk_pixbuf_loader_get_pixbuf(loader);
-  if (image == nullptr) {
-    return string();
-  }
-  pixbuf = gdk_pixbuf_copy(image);
-  GdkDisplay *display = gdk_display_get_default();
-  GdkCursor* cursor = nullptr;
-  cursor = gdk_cursor_new_from_pixbuf(display, pixbuf, hot_x, hot_y);
+  g_autoptr(GBytes) pixels = g_bytes_new(fl_value_get_uint8_list(buffer), length);
+  g_autoptr(GdkPixbuf) pixbuf = gdk_pixbuf_new_from_bytes(pixels, GDK_COLORSPACE_RGB, TRUE, 8, width, height, width * 4);
+  GdkCursor *cursor = gdk_cursor_new_from_pixbuf(gdk_display_get_default(), pixbuf, hot_x, hot_y);
   if (cursor == nullptr) {
     return string();
   }

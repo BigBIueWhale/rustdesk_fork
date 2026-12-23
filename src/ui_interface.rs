@@ -403,6 +403,25 @@ pub fn is_permanent_password_set() -> Option<bool> {
     }
 }
 
+/// hardened.1 also put the password of the computer into the settings of the user who had set it, where each of
+/// his programs can read it. It goes there as soon as the service of this release has it.
+#[cfg(windows)]
+pub fn forget_password_of_service() {
+    if !Config::keeps_password() || !crate::platform::is_installed() {
+        return;
+    }
+    std::thread::spawn(|| loop {
+        // On an installed computer, only the service answers this.
+        if ipc::is_permanent_password_set() == Some(true) {
+            match Config::forget_password_of_service() {
+                Ok(()) => return log::info!("The password of the service is no longer in the settings of the user"),
+                Err(err) => log::error!("The password of the service stays in the settings of the user: {err}"),
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    });
+}
+
 pub fn can_set_user_owned_permanent_password() -> bool {
     if config::Config::is_disable_change_permanent_password() {
         return false;

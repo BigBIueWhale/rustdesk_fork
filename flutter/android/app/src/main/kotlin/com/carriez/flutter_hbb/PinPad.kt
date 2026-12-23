@@ -48,7 +48,7 @@ private const val FIELD = -1
  */
 internal class PinPad(
     private val service: AccessibilityService,
-    private val hasTextField: () -> Boolean,
+    private val asksForPassword: () -> Boolean,
 ) {
     companion object {
         @Volatile
@@ -147,8 +147,8 @@ internal class PinPad(
     }
 
     private fun opened() {
-        if (hasTextField()) {
-            // The lock screen asks for a password. Its field gets what is typed from now on, and has no keys to go to.
+        if (asksForPassword()) {
+            // It is no pad. The field gets what is typed from now on.
             forget()
             return
         }

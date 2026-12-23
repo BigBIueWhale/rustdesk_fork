@@ -124,7 +124,7 @@ class InputService : AccessibilityService() {
 
     /** For the PIN on the lock screen. */
     private val pinPad by lazy {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) PinPad(this) { isTextFieldInFront() } else null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) PinPad(this) { fieldOnLockScreen?.asksForPassword == true } else null
     }
     private var fieldOnLockScreen: FieldOnLockScreen? = null
 
@@ -256,7 +256,7 @@ class InputService : AccessibilityService() {
         }
 
         if (mask == BACK_UP) {
-            performGlobalAction(GLOBAL_ACTION_BACK)
+            pressSystemButton(GLOBAL_ACTION_BACK)
             return true
         }
 
@@ -276,7 +276,7 @@ class InputService : AccessibilityService() {
                     return true
                 }
                 cancelRecentAction(owner)
-                performGlobalAction(GLOBAL_ACTION_HOME)
+                pressSystemButton(GLOBAL_ACTION_HOME)
             }
             return true
         }
@@ -359,7 +359,7 @@ class InputService : AccessibilityService() {
         val swipe = wheelSwipes.next(
             SCREEN_INFO.width * SCREEN_INFO.scale, SCREEN_INFO.height * SCREEN_INFO.scale,
         ) ?: return
-        pinPad?.touched()
+        touchesScreen()
         val path = Path().apply {
             moveTo(swipe.fromX.toFloat(), swipe.fromY.toFloat())
             lineTo(swipe.toX.toFloat(), swipe.toY.toFloat())
@@ -463,7 +463,7 @@ class InputService : AccessibilityService() {
             return
         }
         pendingRecentAction = null
-        performGlobalAction(GLOBAL_ACTION_RECENTS)
+        pressSystemButton(GLOBAL_ACTION_RECENTS)
     }
 
     @Synchronized
@@ -490,7 +490,7 @@ class InputService : AccessibilityService() {
     }
 
     private fun performClick(x: Int, y: Int, duration: Long) {
-        pinPad?.touched()
+        touchesScreen()
         val path = Path()
         path.moveTo(x.toFloat(), y.toFloat())
         try {
@@ -508,7 +508,7 @@ class InputService : AccessibilityService() {
     }
 
     private fun startGesture(x: Int, y: Int) {
-        pinPad?.touched()
+        touchesScreen()
         touchPath.reset()
         touchPath.moveTo(x.toFloat(), y.toFloat())
         lastTouchGestureStartTime = System.currentTimeMillis()
@@ -665,7 +665,7 @@ class InputService : AccessibilityService() {
         }
         if (Build.VERSION.SDK_INT >= 33) {
             val pad = pinPad
-            if (pad != null && pad.isLocked() && !isTextFieldInFront()) {
+            if (pad != null && pad.isLocked() && !lockScreenTakes(textToCommit)) {
                 if (textToCommit != null) {
                     pad.type(textToCommit)
                 } else if (keyEvent.getDown() || keyEvent.getPress()) {
@@ -816,17 +816,26 @@ class InputService : AccessibilityService() {
         }
     }
 
-    /** On the main thread. */
-    internal fun unlocked() {
-        fieldOnLockScreen?.unlocked()
+    /** The screen goes off, or the phone was unlocked. */
+    internal fun lockScreenIsOver() {
+        fieldOnLockScreen?.isOver()
     }
 
-    /** On the lock screen, and not behind it. */
-    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    private fun isTextFieldInFront(): Boolean {
-        val connection = inputMethod?.currentInputConnection ?: return false
-        return fieldOnLockScreen?.isInFront { connection.getSurroundingText(0, 0, 0) != null } == true
+    private fun touchesScreen() {
+        pinPad?.touched()
+        fieldOnLockScreen?.touched()
     }
+
+    private fun pressSystemButton(action: Int) {
+        fieldOnLockScreen?.touched()
+        performGlobalAction(action)
+    }
+
+    /** [text] is null for a key without any. */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun lockScreenTakes(text: String?): Boolean =
+        inputMethod?.currentInputConnection != null &&
+            fieldOnLockScreen?.takes(text, SystemClock.uptimeMillis()) == true
 
     private fun isPasswordType(type: Int): Boolean = when (type and InputType.TYPE_MASK_CLASS) {
         InputType.TYPE_CLASS_TEXT -> type and InputType.TYPE_MASK_VARIATION in listOf(

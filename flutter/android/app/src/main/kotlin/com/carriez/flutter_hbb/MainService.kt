@@ -529,8 +529,12 @@ class MainService : Service() {
     private var startedAt = 0L // or 0 while the service cannot accept connections
 
     private val screenReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) =
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != Intent.ACTION_SCREEN_ON) {
+                InputService.ctx?.lockScreenIsOver()
+            }
             if (intent.action == Intent.ACTION_USER_PRESENT) onUnlocked() else screenChanged()
+        }
     }
 
     // notification
@@ -1164,7 +1168,6 @@ class MainService : Service() {
 
     @Synchronized
     private fun onUnlocked() {
-        InputService.ctx?.unlocked()
         if (captureRequested && mediaProjection == null) {
             askForCapture()
         }

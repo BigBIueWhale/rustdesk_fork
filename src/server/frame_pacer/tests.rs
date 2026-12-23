@@ -697,11 +697,14 @@ enum Content {
     InTurns,
     /// Every six seconds a page that is new as a whole, and letters behind it. Between them the picture rests.
     Pages { becomes_sharp: bool, beside_a_paste: bool },
+    /// A film with pictures of so many bytes for 40 seconds, and then nothing.
+    Film(usize),
 }
 
 impl Content {
     const TURN: f64 = 25.0;
     const PAGE: f64 = 6.0;
+    const FILM_ENDS: f64 = 40.0;
 
     /// The bytes of a picture that is made now, if anything has changed since the one of `last`. So many as the encoder makes with
     /// the quality from before.
@@ -723,6 +726,7 @@ impl Content {
                     _ => typed(),
                 }
             }
+            Self::Film(bytes) => Self::Video(bytes).change(last, now).filter(|_| now < Self::FILM_ENDS),
             Self::Pages { .. } => {
                 let (turn, every) = (now % Self::PAGE, self.a_letter_every());
                 match last < now - turn {
@@ -741,7 +745,7 @@ impl Content {
 
     fn is_typing(self, now: f64) -> bool {
         match self {
-            Self::Video(_) => false,
+            Self::Video(_) | Self::Film(_) => false,
             Self::Typing => true,
             Self::InTurns => now % Self::TURN < 5.0 || now % Self::TURN >= 20.5,
             Self::Pages { .. } => now % Self::PAGE >= 0.6,
@@ -765,6 +769,8 @@ struct Shared {
     letter: f64,
     /// Of the line.
     share_of_paste: f64,
+    /// The same, five seconds after the end of a film.
+    share_after_film: f64,
     /// The mean rate that was allowed.
     allowed: f64,
     /// While somebody types, compared with before the paste.
@@ -795,13 +801,14 @@ fn share_a_line(mbits: f64, round_trip_ms: f64, content: Content, is_upload: boo
     let (mut generation, mut last_part, mut arrived, mut unconfirmed, mut has_moved) = (0, 0, 0, 0, false);
     let mut confirmations: VecDeque<(f64, usize)> = VecDeque::new();
     let mut receipts: VecDeque<(f64, Arrives)> = VecDeque::new();
-    let (mut ages, mut letters, mut pasted, mut rates) = (Vec::new(), Vec::new(), 0, Vec::new());
+    let (mut ages, mut letters, mut pasted, mut pasted_later, mut rates) = (Vec::new(), Vec::new(), 0, 0, Vec::new());
     let mut qos = crate::server::video_qos::VideoQoS::settled(std::iter::once(7), round_trip_ms as u32).with_a_display();
     let before = f64::from(qos.ratio());
     let (mut quality, mut made, mut next_adjusted, mut while_typing) = (before, 0, 3.0, before);
     // When the probe on its way was sent, and when its answer is here.
     let (mut probe, mut next_probe): (Option<(f64, f64)>, f64) = (None, 0.5);
     // What the viewer sees coarser than it could be, and since when. The capture waits for a rest before it sends a part of that.
+    let (mut sent_down, mut sent_up) = (0u64, 0u64);
     let (mut coarse, mut coarse_since, mut changed, mut next_part, mut sharp_after) = (0, 0.0, 0.0f64, 0.0f64, 0.0f64);
     while now < ends {
         if !has_moved && now >= MOVES {
@@ -866,10 +873,13 @@ fn share_a_line(mbits: f64, round_trip_ms: f64, content: Content, is_upload: boo
                 pacer.sends_other_data(piece, at(now));
                 sends(piece)
             };
-            paste.sends(piece, paste_at(now));
+            sent_down += if is_upload { 0 } else { piece as u64 };
+            sent_up += if is_upload { piece as u64 } else { 0 };
+            paste.sends(piece, sent_down.max(sent_up), paste_at(now));
             unconfirmed += piece;
             confirmations.push_back((leaves + round_trip_ms / 1000.0, piece));
             pasted += if now >= COUNTS_FROM { piece } else { 0 };
+            pasted_later += if now >= Content::FILM_ENDS + 5.0 { piece } else { 0 };
         }
         if now >= next_probe {
             next_probe += 1.0;
@@ -932,6 +942,7 @@ fn share_a_line(mbits: f64, round_trip_ms: f64, content: Content, is_upload: boo
             if let Some(number) = question {
                 at_the_viewer.push_back((sends(MESSAGE) + round_trip_ms / 2000.0, Arrives::Question(number)));
             }
+            sent_down += if is_upload { 0 } else { bytes as u64 };
             let leaves = sends(bytes);
             at_the_viewer.push_back((leaves + round_trip_ms / 2000.0, Arrives::Frame(generation)));
             if now >= COUNTS_FROM {
@@ -954,6 +965,7 @@ fn share_a_line(mbits: f64, round_trip_ms: f64, content: Content, is_upload: boo
         age: most(&mut ages),
         letter: most(&mut letters),
         share_of_paste: takes(pasted) / counted,
+        share_after_film: takes(pasted_later) / (ends - Content::FILM_ENDS - 5.0),
         allowed: rates.iter().sum::<u32>() as f64 / rates.len() as f64,
         quality: if content.is_typing(0.0) { while_typing } else { quality } / before,
         sharp_after,
@@ -977,9 +989,8 @@ fn a_paste_and_a_video_share_a_line() {
         (10.0, 200.0, 14_000, 22.0, 0.3, 0.6),
         (20.0, 80.0, 14_000, 27.0, 0.2, 0.75),
         (2.0, 40.0, 6_000, 9.0, 0.7, 0.6),
-        // Three pictures and small pieces of the paste take turns there.
-        (1.0, 40.0, 6_000, 8.0, 0.4, 0.45),
-        (1.0, 200.0, 6_000, 8.0, 0.4, 0.45),
+        (1.0, 40.0, 6_000, 8.0, 0.55, 0.55),
+        (1.0, 200.0, 6_000, 8.0, 0.55, 0.55),
     ] {
         let Shared { rate, age, share_of_paste, allowed, .. } = share_a_line(mbits, round_trip_ms, Content::Video(frame_bytes), false, 40.0);
         let good = rate >= least && age <= oldest && share_of_paste >= least_of_paste;
@@ -988,6 +999,24 @@ fn a_paste_and_a_video_share_a_line() {
     let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
     assert!(lines.iter().all(|(good, _)| *good), "\n{text}");
     println!("{text}");
+}
+
+/// Pictures that are far too large for the line take turns with the paste. If its pieces became smaller because the pictures leave it
+/// less, it would stand still. When they are over, it has all of the line soon.
+#[test]
+fn a_paste_goes_on_beside_a_film_and_faster_after_it() {
+    let mut lines = Vec::new();
+    for (mbits, round_trip_ms, bytes, least, least_later) in
+        [(1.0, 80.0, 40_000, 0.25, 0.9), (1.0, 40.0, 12_000, 0.5, 0.9), (2.0, 80.0, 40_000, 0.35, 0.9), (4.0, 80.0, 40_000, 0.4, 0.9), (20.0, 80.0, 40_000, 0.55, 0.9)]
+    {
+        let Shared { rate, share_of_paste, share_after_film, .. } = share_a_line(mbits, round_trip_ms, Content::Film(bytes), false, 65.0);
+        // The share of 25 of the 50 seconds.
+        let beside = (share_of_paste * 50.0 - share_after_film * 20.0) / 30.0;
+        lines.push((beside >= least && share_after_film >= least_later, format!("{mbits} Mbit/s, {round_trip_ms} ms, {bytes} bytes: the paste has {:.0} % of the line beside {:.1} pictures a second, and {:.0} % after them", beside * 100.0, rate * 2.0, share_after_film * 100.0)));
+    }
+    let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
+    println!("{text}");
+    assert!(lines.iter().all(|(good, _)| *good), "\n{text}");
 }
 
 /// The host does not know that the answers wait behind a paste of the viewer. On 2 and 1 Mbit/s one piece of 64 KiB delayed them so
@@ -1272,6 +1301,7 @@ mod two_viewers {
         epoch: std::time::Instant,
         /// The pieces that are on their way.
         pieces: VecDeque<usize>,
+        sent: u64,
         pasted: usize,
         was_overtaken: bool,
         /// The probe that has no answer yet.
@@ -1345,7 +1375,7 @@ mod two_viewers {
             let mut paste = crate::clipboard::wire::Way::default();
             paste.peer_confirms_pieces();
             let epoch = std::time::Instant::now();
-            self.line = Some(Line { mbits, is_free: 0.0, paste, epoch, pieces: VecDeque::new(), pasted: 0, was_overtaken: false, probe: None });
+            self.line = Some(Line { mbits, is_free: 0.0, paste, epoch, pieces: VecDeque::new(), sent: 0, pasted: 0, was_overtaken: false, probe: None });
             self
         }
 
@@ -1586,7 +1616,8 @@ mod two_viewers {
                 while line.unconfirmed() <= line.paste.limit(true, line.at(now)) {
                     let piece = line.paste.piece() + 20;
                     viewer.pacer.sends_other_data(piece, at(now));
-                    line.paste.sends(piece, line.at(now));
+                    line.sent += piece as u64;
+                    line.paste.sends(piece, line.sent, line.at(now));
                     line.pieces.push_back(piece);
                     line.pasted += piece;
                     let confirmed = line.carries(piece, now) + ROUND_TRIP;
@@ -1618,7 +1649,10 @@ mod two_viewers {
                             };
                             let question = viewer.pacer.send(display, generation, bytes, at(now));
                             viewer.pacer.written();
-                            let leaves = viewer.line.as_mut().map_or(now, |line| line.carries(bytes, now));
+                            let leaves = viewer.line.as_mut().map_or(now, |line| {
+                                line.sent += bytes as u64;
+                                line.carries(bytes, now)
+                            });
                             let on = |event| Event::On { viewer: index, connection: viewer.connection, event: Box::new(event) };
                             if let Some(number) = question {
                                 push(&mut events, leaves + ROUND_TRIP, on(Event::Answer { viewer: index, number }));
@@ -1663,7 +1697,7 @@ mod two_viewers {
         let mut lines = Vec::new();
         // At least so many pictures a second for both, at most so many key frames in the 25 seconds, and so much of the line for the
         // paste. On a line of 2 Mbit/s a key frame takes two seconds beside it, and in that time the next picture is overtaken.
-        for (mbits, least, most_key_frames, least_of_paste) in [(2.0, 8.0, 9, 0.4), (4.0, 10.0, 6, 0.6), (10.0, 25.0, 6, 0.6), (50.0, 27.0, 6, 0.6)] {
+        for (mbits, least, most_key_frames, least_of_paste) in [(2.0, 5.0, 9, 0.45), (4.0, 10.0, 6, 0.6), (10.0, 25.0, 6, 0.6), (50.0, 27.0, 6, 0.6)] {
             let mut viewers = [Viewer::decoding(1, 5.0, 5.0), Viewer::decoding(2, 5.0, 5.0).pasting(mbits)];
             let key_frames = simulate(&mut viewers);
             let settled = VIDEO_FROM + 5.0;
@@ -1672,7 +1706,7 @@ mod two_viewers {
             let pasted = viewers[1].line.as_ref().unwrap().pasted as f64 * 8e-6 / (SECONDS - VIDEO_FROM);
             let line = format!("{mbits} Mbit/s: the one that pastes {:.0} ms old, {:.1}/s, the other {:.0} ms old, {:.1}/s; {late} key frames in {} s; the paste gets {pasted:.1} Mbit/s",
                 pasting.0, pasting.1, other.0, other.1, SECONDS - settled);
-            lines.push((late <= most_key_frames && pasting.1 >= least && other.1 >= least && other.0 < 400.0 && pasted > mbits * least_of_paste, line));
+            lines.push((late <= most_key_frames && pasting.1 >= least && other.1 >= least && other.0 < 450.0 && pasted > mbits * least_of_paste, line));
         }
         let text = lines.iter().map(|(_, line)| line.as_str()).collect::<Vec<_>>().join("\n");
         println!("{text}");
@@ -1693,7 +1727,7 @@ mod two_viewers {
         // to one until a key frame may be made, one and a half until that has arrived beside the paste, and one to count them. If one
         // step was more than a quarter, the key frame brought both viewers down to 3 a second, and it took nine seconds.
         for (mbits, outage, least, fewest) in
-            [(4.0, None, 10, 7), (4.0, Some((14.0, 19.0)), 10, 7), (4.0, Some((22.0, 27.0)), 10, 7), (20.0, Some((22.0, 27.0)), 20, 20)]
+            [(4.0, None, 10, 7), (4.0, Some((14.0, 19.0)), 10, 7), (4.0, Some((22.0, 27.0)), 10, 7), (20.0, Some((22.0, 27.0)), 20, 15)]
         {
             let mut viewers = [Viewer::decoding(1, 5.0, 5.0), Viewer::decoding(2, 5.0, 5.0).pasting(mbits)];
             viewers[1].outage = outage;
@@ -1704,7 +1738,7 @@ mod two_viewers {
             let end = outage.map_or(VIDEO_FROM + 8.0, |(_, until)| until).max(18.0);
             let back = viewers.iter().map(|viewer| viewer.has_rate_after(end, least)).fold(0.0, f64::max);
             let late = key_frames.iter().filter(|time| **time > end + 3.0).count();
-            lines.push((lowest >= fewest && back < 6.5 && late <= 5, format!(
+            lines.push((lowest >= fewest && back < 5.0 && late <= 5, format!(
                 "{mbits} Mbit/s, outage {outage:?}: never fewer than {lowest} allowed, both have {least} in a second after {back:.1} s, {late} key frames in the {:.0} s after that", SECONDS - end - 3.0)));
         }
         let text = lines.iter().map(|(_, line)| line.as_str()).collect::<Vec<_>>().join("\n");

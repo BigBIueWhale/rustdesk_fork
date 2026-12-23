@@ -419,8 +419,10 @@ pub(crate) struct Way {
     /// How large the next pieces are. Whoever types waits for the one that is on the line, so it takes that no longer than
     /// `PIECE_TAKES`, as far as that is possible.
     piece: usize,
-    /// How many bytes a second the line has carried when it was full.
+    /// How many bytes a second the line has carried when it was full, with the pictures and everything else.
     speed: Option<f64>,
+    /// Of all that was ever sent on the connection, how much had to go before the last part that has arrived, and with it.
+    passed: u64,
     /// The peer confirms something so long at once, and what is shorter only after a while, so that says nothing. But small
     /// messages that follow each other are confirmed as soon as so much has come together.
     parts: VecDeque<Part>,
@@ -430,12 +432,16 @@ pub(crate) struct Way {
     fastest: Option<(Duration, Instant)>,
     /// Until then the room grows fast.
     was_full: bool,
+    /// What was sent before this was held up by a pause of the network, and says nothing about the line.
+    held_up: Option<u64>,
     round: Option<Round>,
 }
 
 struct Part {
     sent: Instant,
     bytes: usize,
+    /// Of all that was ever sent on the connection, how much goes before it, and with it.
+    total: u64,
     /// How much was sent before it, ever.
     before: u64,
     /// How much was on the line, with this part.
@@ -447,6 +453,7 @@ struct Round {
     began: Instant,
     sent: u64,
     confirmed: u64,
+    passed: u64,
     shortest: Duration,
 }
 
@@ -460,10 +467,12 @@ impl Default for Way {
             confirms_pieces: false,
             piece: PART_BYTES,
             speed: None,
+            passed: 0,
             parts: VecDeque::new(),
             small: 0,
             fastest: None,
             was_full: false,
+            held_up: None,
             round: None,
         }
     }
@@ -477,6 +486,8 @@ impl Way {
     const FIRST_PIECE: usize = PART_BYTES / 2;
     /// Parts that all take so much longer than the fastest one wait for others. Pictures and input wait as long.
     const FULL: Duration = Duration::from_millis(40);
+    /// So much longer it takes when the network was away for a moment. If the next parts take as long, it is the line.
+    const PAUSE: Duration = Duration::from_secs(1);
     /// Without anything that waits, the line would stand still now and then.
     const WAITS: Duration = Duration::from_millis(15);
     /// The session can have moved to another network, so the fastest part does not count for ever.
@@ -504,13 +515,14 @@ impl Way {
         if self.piece < PART_BYTES { self.piece * 3 / 2 + 64 } else { PART_BYTES }
     }
 
-    pub(crate) fn sends(&mut self, bytes: usize, now: Instant) {
+    /// `total` is all that was ever sent on the connection, with this.
+    pub(crate) fn sends(&mut self, bytes: usize, total: u64, now: Instant) {
         let was_empty = self.parts.is_empty();
         self.on_line += bytes;
         self.small += bytes;
         if self.small >= PART_BYTES || self.confirms_pieces && bytes >= REPORT_MESSAGE {
             let bytes = std::mem::take(&mut self.small);
-            self.parts.push_back(Part { sent: now, bytes, before: self.sent, on_line: self.on_line });
+            self.parts.push_back(Part { sent: now, bytes, total, before: self.sent, on_line: self.on_line });
             if was_empty {
                 self.round = Some(self.round_from(now));
             }
@@ -519,7 +531,7 @@ impl Way {
     }
 
     fn round_from(&self, now: Instant) -> Round {
-        Round { began: now, sent: self.sent, confirmed: self.confirmed(), shortest: Duration::MAX }
+        Round { began: now, sent: self.sent, confirmed: self.confirmed(), passed: self.passed, shortest: Duration::MAX }
     }
 
     fn confirmed(&self) -> u64 { self.sent.saturating_sub(self.on_line as u64) }
@@ -529,6 +541,11 @@ impl Way {
         self.on_line = unconfirmed;
         while self.parts.front().map_or(false, |part| (unconfirmed as u64) < self.sent - part.before) {
             let Some(part) = self.parts.pop_front() else { return };
+            self.passed = part.total;
+            if self.held_up.map_or(false, |sent| part.before < sent) {
+                self.round = Some(self.round_from(now));
+                continue;
+            }
             let took = self.as_if_it_was(self.piece, now.saturating_duration_since(part.sent), part.bytes);
             self.ramp = (self.ramp + part.bytes).min(Self::MOST);
             let (is_alone, is_outdated) = (part.on_line < 2 * part.bytes, self.is_outdated(now));
@@ -552,11 +569,19 @@ impl Way {
 
     fn end_round(&mut self, on_line: usize, fastest: Duration, now: Instant) {
         let Some(round) = self.round.replace(self.round_from(now)) else { return };
+        if round.shortest > fastest + Self::PAUSE && self.held_up.is_none() {
+            self.held_up = Some(self.sent);
+            return;
+        }
+        self.held_up = None;
         let went = self.confirmed().saturating_sub(round.confirmed);
-        let speed = went as f64 / now.saturating_duration_since(round.began).as_secs_f64().max(0.000_1);
+        let a_second = |bytes: u64| bytes as f64 / now.saturating_duration_since(round.began).as_secs_f64().max(0.000_1);
+        // Pictures take a part of the line, and the pieces are as large as the whole of it allows. If they became smaller because the
+        // pictures leave less, the pictures would take even more.
+        let speed = a_second(self.passed.saturating_sub(round.passed).max(went));
         if round.shortest > fastest + Self::FULL {
             // So much goes through the line in the time of the fastest part, and a little more.
-            let holds = (speed * (fastest + Self::WAITS).as_secs_f64()) as usize;
+            let holds = (a_second(went) * (fastest + Self::WAITS).as_secs_f64()) as usize;
             self.speed = Some(speed);
             self.cut_pieces(speed, true);
             self.room = holds.min(self.room).max(self.least());
@@ -841,7 +866,8 @@ impl Outbox {
     }
 
     pub(crate) async fn send(&mut self, message: &Message, peer: &mut Stream) -> ResultType<()> {
-        self.way.sends(usize::try_from(message.compute_size())?, Instant::now());
+        let bytes = message.compute_size();
+        self.way.sends(usize::try_from(bytes)?, peer.sent_bytes() + bytes, Instant::now());
         self.in_writer = Some(peer.send_with_receipt(message).await?);
         Ok(())
     }
@@ -1662,8 +1688,8 @@ mod tests {
                     now += 0.000_1;
                     continue;
                 }
-                way.sends(next, at(now));
                 sent += next;
+                way.sends(next, sent as u64, at(now));
                 free = free.max(now) + next as f64 * 8.0 / (mbits * 1e6);
                 arrivals.push_back((free + round_trip_ms / 2000.0, next));
                 // The last twenty seconds count: the shortest time is outdated then.
@@ -1716,7 +1742,7 @@ mod tests {
                         now += 0.000_1;
                         continue;
                     }
-                    way.sends(BYTES, at(now));
+                    way.sends(BYTES, (arrived.len() * BYTES) as u64, at(now));
                     unconfirmed += BYTES;
                     free = free.max(now) + takes;
                     let waits = if now > 3.0 { &mut longest } else { &mut first };
@@ -1783,7 +1809,7 @@ mod tests {
             // When the peer's confirmation of each message is here. They come in order.
             let mut under_way: VecDeque<(f64, usize)> = VecDeque::new();
             let (mut now, mut free, mut last, mut used, mut unconfirmed) = (0.0f64, 0.0f64, 0.0f64, 0usize, 0usize);
-            let (mut waits, mut random, mut first) = (Vec::new(), 1u32, 0.0f64);
+            let (mut waits, mut random, mut first, mut total) = (Vec::new(), 1u32, 0.0f64, 0u64);
             while now < SECONDS {
                 while under_way.front().map_or(false, |(time, _)| *time <= now) {
                     unconfirmed -= under_way.pop_front().unwrap().1;
@@ -1794,7 +1820,8 @@ mod tests {
                     continue;
                 }
                 let bytes = way.piece() + 20;
-                way.sends(bytes, at(now));
+                total += bytes as u64;
+                way.sends(bytes, total, at(now));
                 free = free.max(now) + takes(bytes);
                 random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
                 let way_ms = if now < CHANGES { round_trip_ms } else { later_ms } + fluctuates_ms * f64::from(random >> 16) / 65_536.0;

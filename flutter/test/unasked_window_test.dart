@@ -1,3 +1,5 @@
+import 'dart:ui' show ViewFocusDirection, ViewFocusEvent, ViewFocusState;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart' show desktopType, DesktopType;
@@ -292,4 +294,69 @@ void main() {
     chat.inputNode.dispose();
     chat.dispose();
   });
+
+  // The first answer of all: the field was never used, so Flutter has no focus to give back to it. A window that came without the
+  // keyboard becomes active only by this click, and nothing says in which order it hears of that.
+  for (final active in ['before the click', 'between down and up', 'after the click', 'long before, by a call']) {
+    testWidgets('the first click on the line leads to the chat, active $active',
+        (tester) async {
+      calls = [];
+      isFocused = false;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel,
+          (call) async => call.method == 'isFocused' ? isFocused : null);
+      addTearDown(() => tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null));
+      final window = UnaskedWindow();
+      final chat = _Chat(_Session())..isConnManager = true;
+      await tester.pumpWidget(MaterialApp(
+          home: window.around(Scaffold(
+              body: Column(children: [
+        Expanded(child: ChatInput(chat)),
+        window.line(onTap: chat.requestChatInputFocus),
+      ])))));
+      tester.binding.handleViewFocusChanged(ViewFocusEvent(
+          viewId: tester.view.viewId,
+          state: ViewFocusState.unfocused,
+          direction: ViewFocusDirection.undefined));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      await window.show(mayTakeKeyboard: active.contains('call'));
+      await tester.pump();
+
+      void becomeActive() {
+        tester.binding.handleViewFocusChanged(ViewFocusEvent(
+            viewId: tester.view.viewId,
+            state: ViewFocusState.focused,
+            direction: ViewFocusDirection.undefined));
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        window.onWindowFocus();
+      }
+
+      final line = find.text('Click here to answer');
+      final place = tester.getCenter(line);
+      if (active.contains('before')) becomeActive();
+      if (active.contains('long')) await tester.pump(const Duration(seconds: 1));
+      final click = await tester.startGesture(place);
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(line, findsNothing);
+      if (active.contains('between')) becomeActive();
+      await click.up();
+      await tester.pump(const Duration(milliseconds: 60));
+      if (active.contains('after')) {
+        await tester.pump(const Duration(milliseconds: 60));
+        becomeActive();
+      }
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.pump();
+      expect(chat.inputNode.hasPrimaryFocus, isTrue);
+      expect(tester.testTextInput.hasAnyClients, isTrue);
+      tester.testTextInput.enterText('one moment');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      expect(chat.sent, ['one moment']);
+
+      await tester.pumpWidget(const SizedBox());
+      chat.inputNode.dispose();
+      chat.dispose();
+    });
+  }
 }

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/common/widgets/incoming_recording_status.dart';
 import 'package:flutter_hbb/common/widgets/incoming_recording_setting.dart';
+import 'package:flutter_hbb/common/widgets/proxy_dialog.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
@@ -276,6 +277,11 @@ class _SettingsState extends State<SettingsPage> {
           // R-G4 / R-SV6a / §18: the account-bound "Deploy" tile and bridge ABI are excised.
           // R-D5: the "Disable UDP" toggle is removed — the KCP-UDP transport is excised, so
           // there is no UDP to disable (this fork is direct TCP only).
+          if (!incomingOnly)
+            SettingsTile(
+                title: Text(translate('Proxy')),
+                description: const ProxySetting(),
+                leading: const Icon(Icons.alt_route)),
           SettingsTile(
               title: Text(translate('Language')),
               leading: Icon(Icons.translate),

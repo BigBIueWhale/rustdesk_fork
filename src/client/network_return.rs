@@ -7,7 +7,7 @@
 //! it, and TCP begins that slowly and can fall silent again. So the viewer asks something on it, and the
 //! answer comes behind all that. Until then the search goes on, and the faster one wins.
 
-use super::{silence::Silence, ViewerKeyingError, WRONG};
+use super::{needs_user, silence::Silence, ViewerKeyingError, WRONG};
 use crate::common::moving_kind;
 use hbb_common::{
     bytes::BytesMut,
@@ -18,7 +18,8 @@ use hbb_common::{
     moving_session::is_answer,
     protobuf::Message as _,
     rendezvous_proto::ConnType,
-    socket_client::addresses_of,
+    config::is_behind_proxy,
+    socket_client::{addresses_of, connect_in_search},
     sodiumoxide::crypto::hash::sha256,
     tcp::{
         moving::{Answer, Kind, SIGN_OF_LIFE},
@@ -325,13 +326,14 @@ pub(super) type Keyed = Result<Option<Ticket>, ViewerKeyingError>;
 type Found = Result<(Stream, Option<Ticket>), ViewerKeyingError>;
 
 /// Connects as soon as the computer can be reached, and returns the first connection on which `key`
-/// has proved `password`. `last` is where the computer was.
+/// has proved `password`. `last` is where the computer was. This fails if only the user can help, for example because the
+/// proxy refuses the login.
 pub(super) async fn find<K, F>(
     target: &str,
     password: &str,
     last: Option<SocketAddr>,
     key: K,
-) -> Found
+) -> ResultType<Found>
 where
     K: Fn(Stream) -> F,
     F: std::future::Future<Output = (Stream, Keyed)>,
@@ -343,7 +345,8 @@ where
     let mut others = Vec::new();
     let look_up = |pause| async move {
         sleep(pause).await;
-        addresses_of(target).await
+        // The proxy looks names up itself.
+        if is_behind_proxy() { Ok(Vec::new()) } else { addresses_of(target).await }
     };
     let lookup = look_up(Duration::ZERO);
     tokio::pin!(lookup);
@@ -352,24 +355,32 @@ where
     let has_patient_one = AtomicBool::new(false);
     let mut attempts = FuturesUnordered::new();
     let mut turn = 0;
-    let attempt = |address| {
+    // Without an address, it goes through the proxy.
+    let attempt = |address: Option<SocketAddr>| {
         let key = &key;
         let (connected, has_patient_one) = (&connected, &has_patient_one);
         async move {
             let limit = CONNECT_LIMIT.as_millis() as u64;
-            let stream = FramedStream::new(address, None, limit).await.ok()?;
+            let stream = match address {
+                Some(address) => Stream::Tcp(FramedStream::new(address, None, limit).await.ok()?),
+                // Two more round trips, and the way of the proxy itself.
+                None => match connect_in_search(target, 2 * limit).await {
+                    Ok(stream) => stream,
+                    Err(error) => return needs_user(&error).then_some(Err(error)),
+                },
+            };
             connected.fetch_add(1, Ordering::Relaxed);
             provers.news.notify_waiters();
             let is_patient = !has_patient_one.swap(true, Ordering::Relaxed);
             let limit = if is_patient { PATIENT_KEY_LIMIT } else { KEY_LIMIT };
-            let proved = provers.prove(key(Stream::Tcp(stream)), limit).await;
+            let proved = provers.prove(key(stream), limit).await;
             if is_patient {
                 has_patient_one.store(false, Ordering::Relaxed);
             }
             connected.fetch_sub(1, Ordering::Relaxed);
             let (stream, keyed): (Stream, Keyed) = proved?;
             let goes_on = matches!(keyed, Err(ViewerKeyingError::Handshake(HandshakeError::Io | HandshakeError::Paused(_))));
-            (!goes_on).then_some((stream, keyed))
+            (!goes_on).then_some(Ok((stream, keyed)))
         }
     };
     let next = sleep(Duration::ZERO);
@@ -380,13 +391,13 @@ where
         let news = provers.news.notified();
         let believed = provers.answers.lock().unwrap().believed_since(started);
         if let Some(refusal) = believed {
-            return Err(refusal);
+            return Ok(Err(refusal));
         }
         let begins = tokio::select! {
             found = attempts.next(), if !attempts.is_empty() => match found {
                 Some(Some(found)) => {
-                    let (stream, keyed): (Stream, Keyed) = found;
-                    return keyed.map(|ticket| (stream, ticket));
+                    let (stream, keyed): (Stream, Keyed) = found?;
+                    return Ok(keyed.map(|ticket| (stream, ticket)));
                 }
                 _ => false,
             },
@@ -419,10 +430,15 @@ where
             // One that waits for an answer to the password does not keep others from connecting.
             let connecting = attempts.len().saturating_sub(connected.load(Ordering::Relaxed));
             if connecting < MOST_CONNECTING {
-                // A name can have ten addresses. The computer is most likely where it was.
-                attempts.extend(last.map(&attempt));
-                attempts.extend(others.get(turn % others.len().max(1)).copied().map(&attempt));
-                turn += 1;
+                // The user may choose another one, or none, while the network is away.
+                if is_behind_proxy() {
+                    attempts.push(attempt(None));
+                } else {
+                    // A name can have ten addresses. The computer is most likely where it was.
+                    attempts.extend(last.map(Some).map(&attempt));
+                    attempts.extend(others.get(turn % others.len().max(1)).copied().map(Some).map(&attempt));
+                    turn += 1;
+                }
             }
             next.as_mut().reset(Instant::now() + searching.pause(started));
         }

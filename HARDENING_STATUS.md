@@ -216,6 +216,26 @@ directions.
   families is tried in turns, ten of them at most, so a network without IPv6 costs a quarter of a second. Looking up a
   name counts against the 18 seconds of a connection and ends with the session. A saved computer is found again however its
   address is written. (tested without a real name server)
+- For a network that only lets a proxy out, the user can choose one, SOCKS5 or HTTP CONNECT, for all connections of the viewer: the first one, the
+  search after an outage, tunnels and waking. None is taken from the system. If it cannot be used, there is no connection, and the message names it and the
+  reason. Its answer is read byte by byte, 8 KiB at most and within the 18 seconds, so what comes behind it reaches the session whole. It looks names up
+  itself. A packet that wakes a computer stays in the own network then. (tested with proxies that cut off, change or never end their answer, and with a tunnel over two outages; never with a real proxy of a company)
+- A login that the proxy refuses is sent once, whatever the program has open: every session, search, tunnel and the wait for a computer that wakes ends
+  with the sentence that names the proxy, and asks again only after a click or new settings. A few wrong ones would lock the account of the user at his
+  company. One place in the program says when the next login may go out. SOCKS5: after the answer to the one before, or after ten seconds of silence. HTTP:
+  after the answer, or after three seconds of silence, because such a proxy answers only when it has found the computer. If it has accepted one that was sent
+  within the last minute, two may be without an answer. Within two seconds after a right login the connections of windows and tunnels go out at once, also if the
+  password is changed in these two seconds; a search never does that. Somebody listens for each answer for up to a minute, also when the connection has been given up, so a proxy that waits nine seconds before
+  it refuses gets one login with SOCKS5 and four at most with HTTP. A program that runs twice sends it twice. (tested; used with squid, which got one, two and four wrong logins
+  when it refused after 2, 5 and 10 seconds, from a window that had lost its computer for over a minute) The login is a user name and a password
+  (`Basic`, RFC 1929), unencrypted. NTLM and Kerberos do not work, and the message says so.
+- Through an HTTP proxy that is silent about a computer that is away, its return is noticed up to three seconds and a pause later than R-F5 says. (tested:
+  within five seconds)
+- The choice of the proxy is in a file of its own, which every connection reads. Without the file, connections are direct. If it cannot be read, that is tried
+  again for a second, and then the choice counts that this window has read before. A window that has read none connects to nothing until there is a new
+  choice. (tested)
+- A computer counts as awake when RustDesk answers there. A connection alone is no sign: `ssh -D` reports one before it has tried. The question ends before
+  the proof of a password, so the host counts no attempt. (tested)
 - A false computer learns no more from a forgotten window than a stranger from a host: some 2,900 guesses a day, and some
   5,800 if it sits on the line and lets the right computer answer now and then. A window has a store of 20 proofs of the
   password that may lead to nothing, and gets one more every 30 seconds. A right proof gives back only itself, and fills the
@@ -1198,7 +1218,6 @@ The original has them and this program does not yet. All of these are wanted and
 | --- | --- |
 | A Windows computer without a monitor shows nothing | The viewer says so and names the way out: a dummy plug. No driver of others is shipped. Every account can change the settings of the Virtual Display Driver through its pipe and crash it, and that of Amyuni requires that the user accepts advertisements. One of our own would be a small one from the source of the first (MIT, IddCx), without its pipe and its settings file, and needs a signature that Windows accepts without a question. |
 | Using it on Windows without installation | Back as a portable viewer. |
-| A proxy | At the viewer, SOCKS5 and HTTP CONNECT, only for its outgoing connections. |
 | "Stop service" and "Start service" in the window | With the question for administrator rights, as for the password. |
 
 **Left out on purpose:**

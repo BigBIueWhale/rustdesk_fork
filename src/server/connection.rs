@@ -11617,6 +11617,8 @@ impl Connection {
             ((display.width() as f64) / scale).round() as _,
             (display.height() as f64 / scale).round() as _,
         );
+        #[cfg(target_os = "linux")]
+        let original = crate::platform::linux::own_resolution(&name).map_or(original, |own| (own.width, own.height));
         if record_changed {
             display_service::remember_original_resolution(&name, original);
         }

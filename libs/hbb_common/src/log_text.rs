@@ -1,7 +1,15 @@
 //! Log records can carry text that the other computer chose. Whatever that text is, one record is one
 //! line of bounded length.
 
+#[cfg(any(test, not(debug_assertions)))]
+use flexi_logger::filter::{LogLineFilter, LogLineWriter};
 use std::fmt::{self, Display, Write};
+#[cfg(any(test, not(debug_assertions)))]
+use std::{
+    collections::HashMap,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 /// The longest message of one record. flexi_logger keeps a buffer for the longest record of every
 /// thread, and the rotation of the log files bounds the directory only if one record is small.
@@ -45,6 +53,104 @@ pub(crate) fn format_record(
             .build(),
     )?;
     Ok(())
+}
+
+/// So many lines of one place in the source are written in a minute, and the others are counted.
+///
+/// A stranger who can cause a line can cause millions, on the network or at a pipe of this computer. The log files have a
+/// limited size together, so a flood would wipe out what they say about the time before it. The text does not count,
+/// because he can change a part of it each time.
+#[cfg(any(test, not(debug_assertions)))]
+const MOST_LINES: u32 = 60;
+#[cfg(any(test, not(debug_assertions)))]
+const MINUTE: Duration = Duration::from_secs(60);
+
+#[cfg(any(test, not(debug_assertions)))]
+type Place = (Option<&'static str>, Option<u32>);
+
+#[cfg(any(test, not(debug_assertions)))]
+#[derive(Default)]
+struct Counts {
+    /// The begin of the minute, and the lines since then.
+    places: HashMap<Place, (Instant, u32)>,
+    is_leaving_out: bool,
+}
+
+#[cfg(any(test, not(debug_assertions)))]
+impl Counts {
+    /// Counts a line and returns how many there are in this minute.
+    fn add(&mut self, place: Place, now: Instant) -> u32 {
+        let (begin, lines) = self.places.entry(place).or_insert((now, 0));
+        if now.duration_since(*begin) >= MINUTE {
+            (*begin, *lines) = (now, 0);
+        }
+        *lines = lines.saturating_add(1);
+        self.is_leaving_out |= *lines > MOST_LINES;
+        *lines
+    }
+
+    /// The places whose minute is over, with the number of lines that were left out there.
+    fn take_left_out(&mut self, now: Instant) -> Vec<(Place, u32)> {
+        if !self.is_leaving_out {
+            return Vec::new();
+        }
+        self.is_leaving_out = false;
+        let mut ended = Vec::new();
+        for (place, (begin, lines)) in &mut self.places {
+            if *lines <= MOST_LINES {
+                continue;
+            }
+            if now.duration_since(*begin) >= MINUTE {
+                ended.push((*place, *lines - MOST_LINES));
+                *lines = 0;
+            } else {
+                self.is_leaving_out = true;
+            }
+        }
+        ended
+    }
+}
+
+#[cfg(any(test, not(debug_assertions)))]
+#[derive(Default)]
+pub(crate) struct FloodFilter(Mutex<Counts>);
+
+#[cfg(any(test, not(debug_assertions)))]
+impl LogLineFilter for FloodFilter {
+    fn write(
+        &self,
+        now: &mut flexi_logger::DeferredNow,
+        record: &log::Record,
+        writer: &dyn LogLineWriter,
+    ) -> std::io::Result<()> {
+        let place = (record.file_static(), record.line());
+        let (left_out, lines) = {
+            let mut counts = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let now = Instant::now();
+            (counts.take_left_out(now), counts.add(place, now))
+        };
+        let mut say = |(file, line): Place, text: fmt::Arguments| {
+            writer.write(
+                now,
+                &log::Record::builder()
+                    .level(log::Level::Warn)
+                    .file_static(file)
+                    .line(line)
+                    .args(text)
+                    .build(),
+            )
+        };
+        for (place, number) in left_out {
+            say(place, format_args!("{number} more lines from here were left out"))?;
+        }
+        if lines > MOST_LINES {
+            return Ok(());
+        }
+        if lines == MOST_LINES {
+            say(place, format_args!("After the next one, lines from here are only counted for up to a minute"))?;
+        }
+        writer.write(now, record)
+    }
 }
 
 struct OneLine<T> {
@@ -129,6 +235,53 @@ mod tests {
         )
         .unwrap();
         String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn a_flood_does_not_wipe_out_the_lines_before_it() {
+        let mut counts = Counts::default();
+        let begin = Instant::now();
+        let (flood, other) = ((Some("src/ipc.rs"), Some(1)), (Some("src/ipc.rs"), Some(2)));
+        for number in 1..=1_000_000 {
+            assert_eq!(counts.add(flood, begin), number);
+        }
+        // Another place is not concerned.
+        assert_eq!(counts.add(other, begin), 1);
+        assert_eq!(counts.take_left_out(begin + MINUTE / 2), []);
+        assert_eq!(counts.take_left_out(begin + MINUTE), [(flood, 999_940)]);
+        assert_eq!(counts.take_left_out(begin + MINUTE * 2), []);
+        assert_eq!(counts.add(flood, begin + MINUTE * 2), 1);
+    }
+
+    #[test]
+    fn a_flood_is_counted_in_the_log() {
+        #[derive(Default)]
+        struct Written(std::cell::RefCell<Vec<String>>);
+        impl LogLineWriter for Written {
+            fn write(&self, _: &mut flexi_logger::DeferredNow, record: &log::Record) -> std::io::Result<()> {
+                self.0.borrow_mut().push(record.args().to_string());
+                Ok(())
+            }
+        }
+        let (filter, written) = (FloodFilter::default(), Written::default());
+        let log = |line, text: fmt::Arguments| {
+            let record = log::Record::builder().file_static(Some("src/ipc.rs")).line(Some(line)).args(text).build();
+            filter.write(&mut flexi_logger::DeferredNow::new(), &record, &written).unwrap();
+        };
+        for pid in 0..1000 {
+            log(1, format_args!("Rejected {pid}"));
+        }
+        assert_eq!(written.0.borrow().len() as u32, MOST_LINES + 1);
+        assert_eq!(written.0.borrow().last().unwrap(), "Rejected 59");
+        log(2, format_args!("a login"));
+        assert_eq!(written.0.borrow().last().unwrap(), "a login");
+        // As if the minute were over.
+        for (begin, _) in filter.0.lock().unwrap().places.values_mut() {
+            *begin -= MINUTE;
+        }
+        log(2, format_args!("another login"));
+        let written = written.0.borrow();
+        assert_eq!(written[written.len() - 2..], ["940 more lines from here were left out", "another login"]);
     }
 
     #[test]

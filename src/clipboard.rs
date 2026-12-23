@@ -1206,8 +1206,8 @@ impl ClipboardContext {
                 // does not work on KDE Plasma for the installed version.
 
                 #[cfg(target_os = "linux")]
-                let is_kde_x11 = hbb_common::platform::linux::is_kde_session()
-                    && crate::platform::linux::is_x11();
+                let is_kde_x11 = std::env::var_os("WAYLAND_DISPLAY").is_none()
+                    && hbb_common::platform::linux::is_kde_session();
                 #[cfg(target_os = "macos")]
                 let is_kde_x11 = false;
                 let clear_holder_text = if is_kde_x11 {
@@ -1605,26 +1605,33 @@ pub mod clipboard_listener {
             rust_connection::{DefaultStream, PollMode, RustConnection, Stream},
             utils::RawFdContainer,
         };
+        use wl_clipboard_rs::{
+            paste::{Error as WaylandError, Seat},
+            watch::{CancelHandle, ClipboardEvent, ClipboardType, Watcher},
+        };
 
         pub enum Master<H> {
             X11(X11Master<H>),
-            Wayland(clipboard_master::Master<H>),
+            Wayland(WaylandMaster<H>),
         }
 
         pub enum Shutdown {
             X11(SyncSender<()>, Arc<AtomicBool>),
-            Wayland(clipboard_master::Shutdown),
+            Wayland(CancelHandle),
         }
 
         impl Drop for Shutdown {
             fn drop(&mut self) {
-                if let Self::X11(sender, stopped) = self {
-                    // Also cancel native I/O, which may not return to the event loop.
-                    stopped.store(true, Ordering::Release);
-                    // A disconnected receiver means the owned worker already retired.
-                    match sender.send(()) {
-                        Ok(()) | Err(_) => {}
+                match self {
+                    Self::X11(sender, stopped) => {
+                        // Also cancel native I/O, which may not return to the event loop.
+                        stopped.store(true, Ordering::Release);
+                        // A disconnected receiver means the owned worker already retired.
+                        match sender.send(()) {
+                            Ok(()) | Err(_) => {}
+                        }
                     }
+                    Self::Wayland(handle) => handle.cancel(),
                 }
             }
         }
@@ -1873,7 +1880,18 @@ pub mod clipboard_listener {
         impl<H: ClipboardHandler> Master<H> {
             pub fn new(handler: H) -> io::Result<Self> {
                 if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-                    return clipboard_master::Master::new(handler).map(Self::Wayland);
+                    // The same way as `arboard`: without this protocol, as in GNOME, through Xwayland.
+                    match Watcher::new(ClipboardType::Regular, Seat::Unspecified) {
+                        Ok(mut watcher) => {
+                            // Copied before anybody listened, so it is no news, as on X11.
+                            let was_there = matches!(watcher.present(), Some(ClipboardEvent::Changed { .. }));
+                            hbb_common::log::debug!("The desktop tells of copies. Something was there before: {was_there}");
+                            return Ok(Self::Wayland(WaylandMaster { watcher, handler }));
+                        }
+                        // It is there and may only be slow. Through Xwayland, a session on Plasma would miss most copies.
+                        Err(err @ WaylandError::WaylandCommunication(_)) => return Err(native_error(err)),
+                        Err(err) => hbb_common::log::debug!("The desktop does not tell of copies itself: {err}"),
+                    }
                 }
                 let display = unix_display_name()?;
                 let display = display.to_str().map_err(native_error)?;
@@ -1906,7 +1924,7 @@ pub mod clipboard_listener {
             pub fn shutdown_channel(&self) -> Shutdown {
                 match self {
                     Self::X11(master) => Shutdown::X11(master.sender.clone(), Arc::clone(&master.connection.stream().stopped)),
-                    Self::Wayland(master) => Shutdown::Wayland(master.shutdown_channel()),
+                    Self::Wayland(master) => Shutdown::Wayland(master.watcher.cancel_handle()),
                 }
             }
 
@@ -1915,6 +1933,24 @@ pub mod clipboard_listener {
                     Self::X11(master) => master.run(),
                     Self::Wayland(master) => master.run(),
                 }
+            }
+        }
+
+        pub struct WaylandMaster<H> {
+            watcher: Watcher,
+            handler: H,
+        }
+
+        impl<H: ClipboardHandler> WaylandMaster<H> {
+            fn run(&mut self) -> io::Result<()> {
+                while self.watcher.next_event().map_err(native_error)?.is_some() {
+                    match self.handler.on_clipboard_change() {
+                        CallbackResult::Next => {}
+                        CallbackResult::Stop => return Ok(()),
+                        CallbackResult::StopWithError(error) => return Err(error),
+                    }
+                }
+                Ok(())
             }
         }
 

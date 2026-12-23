@@ -16,8 +16,6 @@ use nokhwa::{backends::capture::V4LCaptureDevice as Camera, camera_traits::Captu
 
 use hbb_common::message_proto::{DisplayInfo, Resolution};
 
-#[cfg(feature = "vram")]
-use crate::AdapterDevice;
 
 use crate::common::{bail, ResultType};
 use crate::{Frame, TraitCapturer};
@@ -385,11 +383,5 @@ impl TraitCapturer for CameraCapturer {
         true
     }
 
-    #[cfg(feature = "vram")]
-    fn device(&self) -> AdapterDevice {
-        AdapterDevice::default()
-    }
 
-    #[cfg(feature = "vram")]
-    fn set_output_texture(&mut self, _texture: bool) {}
 }

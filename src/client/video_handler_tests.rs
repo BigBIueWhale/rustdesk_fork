@@ -65,7 +65,7 @@ fn visible_and_hidden_frames_at(width: usize, height: usize, luma: u8) -> (Video
 }
 
 fn decode(handler: &mut VideoHandler, frame: VideoFrame) -> hbb_common::ResultType<bool> {
-    handler.handle_frame(&frame, &mut true, &mut None)
+    handler.handle_frame(&frame, &mut None)
 }
 
 fn assert_visible(handler: &mut VideoHandler, frame: VideoFrame) {
@@ -246,7 +246,7 @@ mod worker_tests {
             Arc::new(RwLock::new(None)),
             Default::default(),
             false,
-            move |display, rgb, _, _| {
+            move |display, rgb| {
                 assert_eq!(display, 0);
                 published.send((rgb.w, rgb.h, rgb.raw.len())).expect("RGB callback");
                 if first {
@@ -373,7 +373,7 @@ mod worker_tests {
             Arc::new(RwLock::new(None)),
             picture.clone(),
             false,
-            move |_, rgb, _, _| match refused.try_recv() {
+            move |_, rgb| match refused.try_recv() {
                 Ok(error) => Err(error),
                 Err(_) => {
                     published.send((rgb.w, rgb.h)).unwrap();
@@ -447,7 +447,7 @@ mod worker_tests {
             Arc::new(RwLock::new(None)),
             Default::default(),
             true,
-            move |_, _, _, _| {
+            move |_, _| {
                 waits.store(true, Ordering::Relaxed);
                 published.send(()).unwrap();
                 Ok(())

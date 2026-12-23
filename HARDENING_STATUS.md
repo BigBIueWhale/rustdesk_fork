@@ -700,6 +700,11 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
   appears. The lists show at once what a copy has brought, also when it ended with an error, and keep the selection. (tested)
 - Any number of selected items. 32 run at a time in each direction, and the others wait, also over a lost connection. (tested,
   not yet used)
+- At "This PC" of Windows nothing is sent and no folder is made: the window says that a drive has to be opened first, and the selection stays. A
+  Windows computer refuses the same from an older viewer. Before, such files landed in `C:\`. (used with a Linux viewer, an older one and a
+  Windows viewer)
+- Files and folders that are dropped onto the list of the other computer are sent, with odd names and empty folders. Before, the window asked the
+  other computer for the local path. (used with a Linux viewer and a Windows 11 host)
 - A name that the receiving system does not allow is changed, also in a paste: `12:30.log` becomes `12_30.log`. Files that
   would then share a name are numbered. The job list says at the end what was changed. Only a name that leaves the chosen
   folder ends the item. (used from Linux to Windows, by the file window and by a paste in the Explorer; tested for both systems)
@@ -982,6 +987,8 @@ the account of the login screen, for example `gdm-greeter`, and replaces it when
   only what he can change himself. It gets no rights if another program may have made the drives of this logon. A user without these rights
   keeps his own, and the viewer says why. (used, also with the server killed in the middle of a copy and with traps in the profile of the
   user; that the manager cannot end such a session is only tested)
+- Removing the program ends what runs from its folder, in every session, before the files go: no tray icon stays and nothing waits for the next
+  start. An update does not run that step. (used on Windows 11 with two accounts signed in, removed over a RustDesk connection)
 - After somebody at the computer has ended a session, the viewer offers to connect again. (used)
 - The viewer deletes nothing outside of the chosen folder, whatever the list says that the other computer has sent. (tested)
 - The password can be changed by every administrator, also over Remote Desktop, SSH or in a task. (read; used at the screen)
@@ -1012,10 +1019,9 @@ the account of the login screen, for example `gdm-greeter`, and replaces it when
 
 1. Not tried yet: sound to the Windows computer, recording on it, unplugging the last monitor, a real graphics card, and Windows 10 as the
    viewer of another Windows computer.
-2. After the program was removed, its tray icon goes on until Windows restarts, and an empty folder stays. Nothing in `res/msi` ends that
-   process. (seen on Windows 10)
-3. If the file window shows "This PC" on one side and files are sent there, they land in `C:\` without a word (`sendFiles` in
-   `flutter/lib/models/file_model.dart`). It should ask for a drive first.
+2. An update with the MSI leaves the tray icon that Windows started at the logon running until a restart, which it asks for (3010), and a
+   second icon appears beside it. The setup program ends that icon first. (seen on Windows 11)
+3. The file window of Windows takes no drop: dragging onto it shows the "no drop" pointer. (seen on Windows 11)
 4. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
 
 Known limits:

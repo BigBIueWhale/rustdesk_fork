@@ -3101,13 +3101,13 @@ class PathUtil {
   static final windowsContext = path.Context(style: path.Style.windows);
   static final posixContext = path.Context(style: path.Style.posix);
 
-  /// Whether [name] is exactly one component of a path, and so names an entry
-  /// of the directory that lists it.
   /// Windows has a list of its drives where other systems have a root folder, and the window names it "/". What is
   /// sent or made there would land on the drive of the program, mostly C:\.
   static bool isDriveList(String path, bool isWindows) =>
       isWindows && path == '/';
 
+  /// Whether [name] is exactly one component of a path, and so names an entry
+  /// of the directory that lists it.
   static bool isSingleName(String name, bool isWindows) =>
       name.isNotEmpty &&
       name != '.' &&

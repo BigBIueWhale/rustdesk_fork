@@ -89,8 +89,13 @@ pub fn best_list_format_id(format_list: &[(i32, String)]) -> Option<i32> {
 }
 
 /// What stands after the descriptors: how many paths, and each with the index of its file and its length.
-pub(crate) fn write_long_paths<'a>(list: &mut Vec<u8>, paths: impl ExactSizeIterator<Item = (usize, &'a [u16])>) {
+pub(crate) fn write_long_paths<'a>(
+    list: &mut Vec<u8>,
+    paths: impl ExactSizeIterator<Item = (usize, &'a [u16])> + Clone,
+) {
     if paths.len() == 0 { return; }
+    // Growing by itself, it would take twice the memory, and the queue to the connection counts that.
+    list.reserve_exact(4 + paths.clone().map(|(_, path)| 8 + 2 * path.len()).sum::<usize>());
     list.extend((paths.len() as u32).to_le_bytes());
     for (index, path) in paths {
         list.extend((index as u32).to_le_bytes());

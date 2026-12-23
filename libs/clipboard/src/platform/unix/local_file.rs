@@ -5,7 +5,7 @@ use crate::{
         FLAGS_FD_ATTRIBUTES, FLAGS_FD_LAST_WRITE, FLAGS_FD_PROGRESSUI, FLAGS_FD_SIZE,
         FLAGS_FD_UNIX_MODE,
     },
-    CliprdrError, LeftOut,
+    CliprdrError, LeftOut, MAX_UNIX_FILE_LIST_BYTES,
 };
 use hbb_common::{
     bytes::{BufMut, BytesMut},
@@ -205,18 +205,16 @@ impl LocalFile {
     }
 }
 
-/// Those with long paths come last, because not every computer can get them.
 pub(super) fn construct_file_list(paths: &[PathBuf]) -> Result<(Vec<LocalFile>, LeftOut), CliprdrError> {
     if paths.is_empty() {
         return Err(CliprdrError::InvalidRequest { description: "empty file list".to_string() });
     }
     let mut files = Vec::new();
-    let left_out = copied_files::list(paths, MAX_LONG_PATH_UNITS, &mut |path, around, metadata| {
+    let left_out = copied_files::list(paths, MAX_LONG_PATH_UNITS, MAX_UNIX_FILE_LIST_BYTES, &mut |path, around, metadata| {
         files.push(LocalFile::new(around, path, metadata)?);
         Ok(())
     })
     .map_err(|(path, err)| CliprdrError::FileError { path: path.to_string_lossy().to_string(), err })?;
-    files.sort_by_cached_key(LocalFile::has_long_path);
     Ok((files, left_out))
 }
 
@@ -457,12 +455,14 @@ mod file_list_test {
             let files = FileDescription::sanitize_relative_names(files).unwrap();
             files.iter().map(|file| file.name.to_str().unwrap().to_owned()).collect()
         };
-        let whole = files.lock().file_list_pdu(true);
-        assert!(files.lock().take_left_out(false).is_none());
-        let usual = files.lock().file_list_pdu(false);
-        let left_out = files.lock().take_left_out(false).unwrap().to_string();
-        files.lock().file_list_pdu(false);
-        assert!(files.lock().take_left_out(false).is_none(), "told twice");
+        const LINUX: i32 = 1;
+        const WINDOWS: i32 = 2;
+        let whole = files.lock().file_list_pdu(LINUX, true);
+        let usual = files.lock().file_list_pdu(WINDOWS, false);
+        assert!(files.lock().take_left_out(LINUX, false).is_none());
+        let left_out = files.lock().take_left_out(WINDOWS, false).unwrap().to_string();
+        files.lock().file_list_pdu(WINDOWS, false);
+        assert!(files.lock().take_left_out(WINDOWS, false).is_none(), "told twice");
 
         assert!(left_out.starts_with("2 of the copied files and folders cannot be pasted: ")
             && left_out.contains("last.txt (its path is too long for a paste"), "{left_out}");
@@ -501,8 +501,10 @@ mod file_list_test {
         for name in [&b"x\xff"[..], b"x\xfe"] { std::fs::write(root.join("folder\\1").join(OsStr::from_bytes(name)), b"").unwrap(); }
         let copied: Vec<_> = names.iter().chain(&["folder\\1"]).map(|name| root.join(name).to_str().unwrap().to_owned()).collect();
         let files = list_local_files(&copied).unwrap();
-        let mut list = files.lock().file_list_pdu(true);
-        let left_out = files.lock().take_left_out(false);
+        let mut list = files.lock().file_list_pdu(1, true);
+        let left_out = files.lock().take_left_out(1, false);
+        files.lock().file_list_pdu(2, true);
+        assert!(files.lock().take_left_out(2, false).is_some(), "the other user is told as well");
         std::fs::remove_dir_all(&root).unwrap();
         assert!(left_out.unwrap().to_string().starts_with("1 of the copied files and folders cannot be pasted: folder\\1/x\u{fffd} (another"));
 

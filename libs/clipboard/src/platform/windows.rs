@@ -13,7 +13,7 @@ use crate::{
     },
     paste_names::{adapt_descriptor_names, ToldNames},
     send_data, send_data_exclude, ClipboardFile, CliprdrError, CliprdrServiceContext, LeftOut,
-    ResultType, ERR_CODE_INVALID_PARAMETER, ERR_CODE_SEND_MSG,
+    MAX_NATIVE_FILE_LIST_BYTES, ResultType, ERR_CODE_INVALID_PARAMETER, ERR_CODE_SEND_MSG,
     ERR_CODE_SERVER_FUNCTION_NONE, RESPONSE_FAIL,
 };
 use hbb_common::{allow_err, log};
@@ -690,25 +690,30 @@ unsafe extern "C" fn list_copied_files(
     };
     let copied: Vec<_> = paths.iter().map(|path| PathBuf::from(OsString::from_wide(path))).collect();
     let mut has_file = false;
-    let mut long_paths = LONG_PATHS.lock().unwrap();
-    let mut long_paths = long_paths.get_mut(&conn_id);
-    let longest = if long_paths.is_some() { MAX_LONG_PATH_UNITS } else { MAX_PATH_UNITS };
+    let takes_long_paths = LONG_PATHS.lock().unwrap().contains_key(&conn_id);
+    let longest = if takes_long_paths { MAX_LONG_PATH_UNITS } else { MAX_PATH_UNITS };
+    let mut long_paths = Vec::new();
     let mut count = 0;
-    let listed = copied_files::list(&copied, longest, &mut |path, around, metadata| {
+    let listed = copied_files::list(&copied, longest, MAX_NATIVE_FILE_LIST_BYTES, &mut |path, around, metadata| {
         let mut name = path.strip_prefix(around).unwrap_or(path).as_os_str().encode_wide().collect::<Vec<_>>();
-        if let Some(long_paths) = long_paths.as_mut().filter(|_| name.len() > MAX_PATH_UNITS) {
-            long_paths.push((count, std::mem::take(&mut name)));
-        }
-        count += 1;
+        let is_long = name.len() > MAX_PATH_UNITS;
         name.push(0);
+        let in_descriptor = if is_long { &[0][..] } else { &name[..] };
         let (attributes, written) = (metadata.file_attributes(), metadata.last_write_time());
         let place = native_path(path);
-        if add(list, place.as_ptr(), name.as_ptr(), attributes, metadata.file_size(), written) == FALSE {
+        if add(list, place.as_ptr(), in_descriptor.as_ptr(), attributes, metadata.file_size(), written) == FALSE {
             return Err(std::io::Error::new(std::io::ErrorKind::Other, "there are too many files for one paste"));
         }
+        // Only a file that is in the list has a place there.
+        if is_long {
+            name.pop();
+            long_paths.push((count, name));
+        }
+        count += 1;
         has_file = has_file || metadata.is_file();
         Ok(())
     });
+    if takes_long_paths { LONG_PATHS.lock().unwrap().insert(conn_id, long_paths); }
     match listed {
         Ok(left_out) => {
             if !left_out.is_empty() { LEFT_OUT.lock().unwrap().insert(conn_id, (left_out, has_file)); }
@@ -1457,5 +1462,53 @@ extern "C" fn client_file_contents_response(
             log::error!("failed to send file contents response: {:?}", e);
             ERR_CODE_SEND_MSG
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_path_belongs_to_the_file_at_its_place_in_the_list() {
+        const ID: i32 = 7_300_001;
+        unsafe extern "C" fn add(
+            list: *mut ::std::os::raw::c_void,
+            file: *const u16,
+            _name: *const u16,
+            _attributes: DWORD32,
+            _size: UINT64,
+            _written: UINT64,
+        ) -> BOOL {
+            let length = (0..).take_while(|at| *file.add(*at) != 0).count();
+            let place = String::from_utf16_lossy(std::slice::from_raw_parts(file, length));
+            if place.ends_with("refused.txt") { return FALSE; }
+            (*list.cast::<Vec<String>>()).push(place);
+            TRUE
+        }
+        let root = std::env::temp_dir().join(format!("paste-index-{}", std::process::id()));
+        let deep = format!("a\\{}\\{}", "d".repeat(200), "e".repeat(100));
+        std::fs::create_dir_all(root.join(&deep)).unwrap();
+        for name in ["refused.txt", "last.txt", &format!("{deep}\\deep.txt")] { std::fs::write(root.join(name), "").unwrap(); }
+        // DROPFILES: where the names begin, a point and a flag that nobody needs, and that they are UTF-16.
+        let mut block: Vec<u8> = [20u32, 0, 0, 0, 1].iter().flat_map(|field| field.to_le_bytes()).collect();
+        for name in ["a", "refused.txt", "last.txt"] {
+            block.extend(root.join(name).as_os_str().encode_wide().chain([0]).flat_map(u16::to_le_bytes));
+        }
+        block.extend([0, 0]);
+
+        let mut places: Vec<String> = Vec::new();
+        LONG_PATHS.lock().unwrap().insert(ID, Vec::new());
+        let list = &mut places as *mut Vec<String>;
+        let listed = unsafe { list_copied_files(ID as _, block.as_ptr().cast(), block.len(), list.cast(), add) };
+        let long_paths = LONG_PATHS.lock().unwrap().remove(&ID).unwrap();
+        let left_out = LEFT_OUT.lock().unwrap().remove(&ID);
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert!(listed == TRUE && left_out.unwrap().0.to_string().contains("refused.txt (there are too many files"));
+        let long_paths: Vec<_> = long_paths.iter().map(|(at, path)| (*at, String::from_utf16_lossy(path))).collect();
+        assert_eq!(long_paths, [(3, deep.clone()), (4, format!("{deep}\\deep.txt"))]);
+        assert_eq!(places.len(), 5);
+        for (at, path) in long_paths { assert!(places[at].ends_with(&path), "{at}: {}", places[at]); }
     }
 }

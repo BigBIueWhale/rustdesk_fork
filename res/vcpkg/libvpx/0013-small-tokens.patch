@@ -8,7 +8,15 @@ has a number instead of the pointer, into the same table at the same time, so th
 diff --git a/vp8/encoder/bitstream.c b/vp8/encoder/bitstream.c
 --- a/vp8/encoder/bitstream.c
 +++ b/vp8/encoder/bitstream.c
-@@ -120,8 +120,11 @@
+@@ -21,6 +21,7 @@
+ #include "vpx_mem/vpx_mem.h"
+ #include "vpx_ports/compiler_attributes.h"
+ #include "vpx_ports/system_state.h"
++#include "vpx_ports/static_assert.h"
+ #include "bitstream.h"
+ 
+ #include "defaultcoefcounts.h"
+@@ -120,20 +121,26 @@
  
  void VPX_NO_UNSIGNED_SHIFT_CHECK vp8_pack_tokens(vp8_writer *w,
                                                   const TOKENEXTRA *p,
@@ -21,7 +29,14 @@ diff --git a/vp8/encoder/bitstream.c b/vp8/encoder/bitstream.c
    unsigned int split;
    int shift;
    int count = w->count;
-@@ -133,7 +136,7 @@
+   unsigned int range = w->range;
+   unsigned int lowvalue = w->lowvalue;
+ 
++  // They have to fit into TOKENEXTRA.context.
++  VPX_STATIC_ASSERT(BLOCK_TYPES * COEF_BANDS * PREV_COEF_CONTEXTS <= 1 << 7);
++
+   while (p < stop) {
+     const int t = p->Token;
      vp8_token *a = vp8_coef_encodings + t;
      const vp8_extra_bit_struct *b = vp8_extra_bits + t;
      int i = 0;
@@ -30,7 +45,7 @@ diff --git a/vp8/encoder/bitstream.c b/vp8/encoder/bitstream.c
      int v = a->value;
      int n = a->Len;
  
-@@ -309,7 +312,7 @@
+@@ -309,7 +316,7 @@
        const TOKENEXTRA *stop = cpi->tplist[mb_row].stop;
        int tokens = (int)(stop - p);
  
@@ -39,7 +54,7 @@ diff --git a/vp8/encoder/bitstream.c b/vp8/encoder/bitstream.c
      }
  
      vp8_stop_encode(w);
-@@ -326,7 +329,7 @@
+@@ -326,7 +333,7 @@
      const TOKENEXTRA *stop = cpi->tplist[mb_row].stop;
      int tokens = (int)(stop - p);
  
@@ -48,7 +63,7 @@ diff --git a/vp8/encoder/bitstream.c b/vp8/encoder/bitstream.c
    }
  }
  #endif  // CONFIG_MULTITHREAD
-@@ -1366,10 +1369,10 @@
+@@ -1366,10 +1373,10 @@
      if (vpx_atomic_load_acquire(&cpi->b_multi_threaded)) {
        pack_mb_row_tokens(cpi, &cpi->bc[1]);
      } else {
@@ -277,7 +292,15 @@ diff --git a/vp8/encoder/tokenize.h b/vp8/encoder/tokenize.h
 diff --git a/vp9/encoder/vp9_bitstream.c b/vp9/encoder/vp9_bitstream.c
 --- a/vp9/encoder/vp9_bitstream.c
 +++ b/vp9/encoder/vp9_bitstream.c
-@@ -132,8 +132,10 @@
+@@ -19,6 +19,7 @@
+ #include "vpx_mem/vpx_mem.h"
+ #include "vpx_ports/mem_ops.h"
+ #include "vpx_ports/system_state.h"
++#include "vpx_ports/static_assert.h"
+ #if CONFIG_BITSTREAM_DEBUG
+ #include "vpx_util/vpx_debug_util.h"
+ #endif  // CONFIG_BITSTREAM_DEBUG
+@@ -132,8 +133,10 @@
  
  static void pack_mb_tokens(vpx_writer *w, TOKENEXTRA **tp,
                             const TOKENEXTRA *const stop,
@@ -289,8 +312,16 @@ diff --git a/vp9/encoder/vp9_bitstream.c b/vp9/encoder/vp9_bitstream.c
    const vp9_extra_bit *const extra_bits =
  #if CONFIG_VP9_HIGHBITDEPTH
        (bit_depth == VPX_BITS_12)   ? vp9_extra_bits_high12
-@@ -146,12 +148,12 @@
+@@ -144,14 +147,20 @@
+   (void)bit_depth;
+ #endif  // CONFIG_VP9_HIGHBITDEPTH
  
++  // They have to fit into TOKENEXTRA.context and TOKENEXTRA.token.
++  VPX_STATIC_ASSERT(TX_SIZES * PLANE_TYPES * REF_TYPES * COEF_BANDS *
++                        COEFF_CONTEXTS <=
++                    1 << 12);
++  VPX_STATIC_ASSERT(EOB_TOKEN < EOSB_TOKEN && EOSB_TOKEN < 1 << 4);
++
    for (p = *tp; p < stop && p->token != EOSB_TOKEN; ++p) {
      if (p->token == EOB_TOKEN) {
 -      vpx_write(w, 0, p->context_tree[0]);
@@ -305,7 +336,7 @@ diff --git a/vp9/encoder/vp9_bitstream.c b/vp9/encoder/vp9_bitstream.c
        ++p;
        if (p == stop || p->token == EOSB_TOKEN) {
          *tp = (TOKENEXTRA *)(uintptr_t)p + (p->token == EOSB_TOKEN);
-@@ -161,7 +163,7 @@
+@@ -161,7 +170,7 @@
  
      {
        const int t = p->token;
@@ -314,7 +345,7 @@ diff --git a/vp9/encoder/vp9_bitstream.c b/vp9/encoder/vp9_bitstream.c
        assert(t != ZERO_TOKEN);
        assert(t != EOB_TOKEN);
        assert(t != EOSB_TOKEN);
-@@ -400,7 +402,7 @@
+@@ -400,7 +409,7 @@
    }
  
    assert(*tok < tok_end);

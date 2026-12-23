@@ -24,12 +24,12 @@ fn an_encoder_takes_only_what_it_uses_and_gives_it_back() {
         (VpxVideoCodecId::VP9, false, 250, 310),
         (VpxVideoCodecId::VP9, true, 400, 510),
     ] {
-        // Each viewer that joins starts it anew, in the gaps that the former one has left.
-        for _ in 0..3 {
+        // Each viewer that joins starts it anew, in the gaps that the former one has left. The last one has the best quality.
+        for &quality in &[0.67, 0.67, 2.0] {
             let config = VpxEncoderConfig {
                 width: WIDTH as _,
                 height: HEIGHT as _,
-                quality: 0.67,
+                quality,
                 codec,
                 keyframe_interval: None,
             };
@@ -51,14 +51,14 @@ fn an_encoder_takes_only_what_it_uses_and_gives_it_back() {
                     encoded += encoder.encode(time, &picture, 64).unwrap().count();
                 }
                 let used = anonymous().saturating_sub(before);
-                println!("{codec:?} i444={i444} {WIDTH}x{HEIGHT}, noise={noise}: {used} MiB with the converted picture");
-                assert!(encoded > 0 && used < most, "{codec:?} i444={i444} noise={noise}: {encoded} frames, {used} MiB");
+                println!("{codec:?} i444={i444} {WIDTH}x{HEIGHT} quality {quality}, noise={noise}: {used} MiB with the converted picture");
+                assert!(encoded > 0 && used < most, "{:?} i444={} noise={}: {} frames, {} MiB", codec, i444, noise, encoded, used);
             }
             drop((encoder, picture));
             // As the server does when a capture ends.
             scrap::picture_memory::give_back_to_the_system();
         }
         let left = anonymous().saturating_sub(before);
-        assert!(left < 40, "{codec:?} leaves {left} MiB");
+        assert!(left < 40, "{:?} leaves {} MiB", codec, left);
     }
 }

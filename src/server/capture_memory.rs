@@ -15,9 +15,9 @@ use std::{
 ///
 /// The numbers are what the memory of a process grows by (RssAnon) after 15 calm pictures and after 15 of noise, with the settings
 /// of `vpxcodec.rs`, the converted picture, the pinned libvpx with our patches 0012 to 0014, and as the third encoder in the same
-/// process, because the first one takes a little less. For 3840x2160, in MiB: VP8 97 and 147, VP9 229 and 282, VP9 with all
-/// colours 374 and 479. For 1920x1080: 25 and 38, 87 and 100, 134 and 160. libs/scrap/tests/encoder_memory.rs repeats this
-/// with every build.
+/// process, because the first one takes a little less, and at the best quality, which takes a little more. For 3840x2160, in MiB:
+/// VP8 97 and 150, VP9 229 and 288, VP9 with all colours 374 and 491. For 1920x1080: 25 and 38, 90 and 105, 134 and 163.
+/// libs/scrap/tests/encoder_memory.rs repeats this with every build.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Need {
     least: usize,
@@ -33,8 +33,8 @@ impl Need {
         // For each pixel, with the converted picture. The threads of VP9 have something of their own.
         let (least, most, threads) = match vp9 {
             None => (12, 20, 0),
-            Some(false) => (21, 30, 50 << 20),
-            Some(true) => (40, 56, 50 << 20),
+            Some(false) => (21, 31, 50 << 20),
+            Some(true) => (40, 58, 50 << 20),
         };
         let bytes = |each: usize| width.saturating_mul(height).saturating_mul(Self::PICTURES + each).saturating_add(threads);
         Self { least: bytes(least), most: bytes(most) }
@@ -166,7 +166,7 @@ mod tests {
             let Need { least, most } = Need::of(3840, 2160, vp9);
             (least / MIB, most / MIB)
         };
-        assert_eq!([mib(None), mib(Some(false)), mib(Some(true))], [(158, 221), (279, 350), (429, 556)]);
+        assert_eq!([mib(None), mib(Some(false)), mib(Some(true))], [(158, 221), (279, 358), (429, 572)]);
         // No product of a wrong size becomes a small number.
         assert_eq!(Need::of(usize::MAX, 2, Some(true)).most, usize::MAX);
         assert_eq!(Need::of(usize::MAX, 2, Some(true)).rest(), 0);

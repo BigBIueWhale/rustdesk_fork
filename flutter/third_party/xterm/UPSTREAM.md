@@ -36,6 +36,7 @@ root. Our changes since then:
   `confirmLines` is asked before a text with line breaks is sent. What an input
   method inserts with a control character or a line break is a paste, too, unless
   it is the word that was being composed and the Enter key that ends it.
+- Ctrl+A reaches the program, and Ctrl+Shift+A marks everything. Ctrl+Shift+V pastes like Ctrl+V.
 - `utils/debugger*.dart` and `utils/byte_consumer.dart`, which nothing uses, are
   gone. Four key-table lines lost their trailing whitespace.
 

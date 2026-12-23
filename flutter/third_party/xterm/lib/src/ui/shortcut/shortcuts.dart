@@ -20,7 +20,10 @@ final _defaultShortcuts = {
       CopySelectionTextIntent.copy,
   SingleActivator(LogicalKeyboardKey.keyV, control: true):
       const PasteTextIntent(SelectionChangedCause.keyboard),
-  SingleActivator(LogicalKeyboardKey.keyA, control: true):
+  SingleActivator(LogicalKeyboardKey.keyV, control: true, shift: true):
+      const PasteTextIntent(SelectionChangedCause.keyboard),
+  // Ctrl+A belongs to the programs: the start of a line in a shell, and the key before every command of `screen`.
+  SingleActivator(LogicalKeyboardKey.keyA, control: true, shift: true):
       const SelectAllTextIntent(SelectionChangedCause.keyboard),
 };
 

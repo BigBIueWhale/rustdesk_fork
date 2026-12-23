@@ -105,7 +105,8 @@ These limits come from the former releases, and end when that computer is update
 - **Passwords.** A new one that is easy to guess is refused; the one that you have keeps working. A changed password ends every open session of the
   former one, tunnels included.
 - **Windows, coming from `hardened.1`:** that release also left the password in the settings of the user who had set it, where every program of his
-  could read it. This one removes it there. If you do not trust all programs that have run on that computer, set a new password.
+  could read it. This one removes it there. **Set a new password after the update, a different one.** Copies can remain in the PowerShell history,
+  because `.1` took the password on the command line, and in backups.
 - **Windows: setting the password** opens a small window that asks for administrator rights. `rustdesk --password` needs them too.
 - **Windows: administrator rights** for the far files and the far terminal. In the menu of the file manager, or of the terminal's tab, choose
   "Administrator rights"; on a phone, in the menu of the computer. Nobody has to answer a question there. It is off until you choose it.

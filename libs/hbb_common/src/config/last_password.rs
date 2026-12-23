@@ -110,7 +110,14 @@ fn former_copies(settings: &Path) -> Vec<PathBuf> {
     let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
     let is_copy = |entry: &std::fs::DirEntry| {
         let name = entry.file_name();
-        name.to_str().map_or(false, |name| begins.iter().any(|begin| name.starts_with(begin.as_str())))
+        let Some(name) = name.to_str() else { return false };
+        // This name does not say which settings they are, and a program may be writing them right now.
+        let is_abandoned = || {
+            let changed = entry.metadata().and_then(|found| found.modified()).ok()?;
+            Some(changed.elapsed().ok()? > std::time::Duration::from_secs(60))
+        };
+        begins.iter().any(|begin| name.starts_with(begin.as_str()))
+            || name.starts_with(".config.tmp.") && is_abandoned() == Some(true)
     };
     entries.filter(is_copy).map(|entry| entry.path()).collect()
 }
@@ -566,11 +573,16 @@ pub(super) mod tests {
                 format!("{name}.corrupt.1783200000"),
                 format!(".{name}.tmp.4711.1783200000.0"),
                 super::super::config_recovery_file_name(settings, 1_783_200_000).unwrap(),
+                super::super::config_temp_file_name(settings, 0).unwrap(),
             ];
             let other = folder.join(format!("{name}-of-somebody-else"));
             fs::write(&other, "stays").unwrap();
+            let written_now = folder.join(super::super::config_temp_file_name(settings, 1).unwrap());
+            fs::write(&written_now, "stays for now").unwrap();
             for copy in &copies {
                 fs::copy(settings, folder.join(copy)).unwrap();
+                let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(90);
+                fs::File::options().write(true).open(folder.join(copy)).unwrap().set_modified(long_ago).unwrap();
             }
             CONFIG.write().unwrap().salt = "stays as well".to_owned();
             assert!(Config::keeps_password() && read_all().contains(&sealed));
@@ -580,7 +592,10 @@ pub(super) mod tests {
             assert_eq!(after_restart(), None);
             assert_eq!(CONFIG.read().unwrap().salt, "stays as well");
             assert_eq!(fs::read_to_string(&other).unwrap(), "stays");
-            fs::remove_file(other).unwrap();
+            assert_eq!(fs::read_to_string(&written_now).unwrap(), "stays for now");
+            for file in [other, written_now] {
+                fs::remove_file(file).unwrap();
+            }
 
             // Another program of the same account may still know it, and store it again.
             fs::write(settings, format!("password_prs = '{sealed}'")).unwrap();

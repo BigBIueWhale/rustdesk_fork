@@ -7,7 +7,7 @@
 //!
 //! If the computer loses its power, the folder stays, and the next start removes it. It holds only the program.
 
-use crate::protection::HandleGuard;
+use crate::protection::{has_reparse_point, HandleGuard};
 use std::{
     collections::hash_map::RandomState,
     ffi::OsString,
@@ -29,10 +29,11 @@ use windows::{
         Foundation::{LocalFree, ERROR_SHARING_VIOLATION, HANDLE, HLOCAL},
         Security::{
             Authorization::{
-                ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+                ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
+                SDDL_REVISION_1, SE_FILE_OBJECT,
             },
-            GetTokenInformation, TokenElevation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ELEVATION,
-            TOKEN_QUERY, TOKEN_USER,
+            GetTokenInformation, TokenElevation, TokenUser, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+            SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
         },
         Storage::FileSystem::{
             CreateDirectoryW, GetFinalPathNameByHandleW, DELETE, FILE_FLAG_BACKUP_SEMANTICS,
@@ -69,8 +70,19 @@ fn place() -> Result<PathBuf, String> {
     Ok(local.join(FOLDER))
 }
 
-/// Who may open the folder, in the language of Windows for that.
-fn permissions() -> windows::core::Result<String> {
+fn text_of_sid(sid: PSID) -> windows::core::Result<String> {
+    unsafe {
+        let mut text = PWSTR::null();
+        ConvertSidToStringSidW(sid, &mut text)?;
+        let copy = text_of(text).to_string_lossy().into_owned();
+        LocalFree(Some(HLOCAL(text.0 as _)));
+        Ok(copy)
+    }
+}
+
+/// Who alone may open the folder, besides the system: this account, or all administrators if this process is one.
+fn owner() -> windows::core::Result<String> {
+    const ADMINISTRATORS: &str = "S-1-5-32-544";
     let mut token = HANDLE::default();
     unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }?;
     let token = HandleGuard(token);
@@ -80,28 +92,35 @@ fn permissions() -> windows::core::Result<String> {
         let length = std::mem::size_of_val(&elevation) as u32;
         GetTokenInformation(token.0, TokenElevation, Some(&mut elevation as *mut _ as _), length, &mut size)?;
     }
-    let owner = if elevation.TokenIsElevated != 0 {
-        "BA".to_owned()
-    } else {
-        // A SID has at most 68 bytes. The words align what the structure points into.
-        let mut user = [0u64; 32];
-        unsafe {
-            let length = std::mem::size_of_val(&user) as u32;
-            GetTokenInformation(token.0, TokenUser, Some(user.as_mut_ptr() as _), length, &mut size)?;
-            let mut sid = PWSTR::null();
-            ConvertSidToStringSidW((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut sid)?;
-            let text = text_of(sid).to_string_lossy().into_owned();
-            LocalFree(Some(HLOCAL(sid.0 as _)));
-            text
-        }
-    };
-    Ok(format!("O:{owner}D:P(A;OICI;FA;;;{owner})(A;OICI;FA;;;SY)"))
+    if elevation.TokenIsElevated != 0 {
+        return Ok(ADMINISTRATORS.to_owned());
+    }
+    // A SID has at most 68 bytes. The words align what the structure points into.
+    let mut user = [0u64; 32];
+    unsafe {
+        let length = std::mem::size_of_val(&user) as u32;
+        GetTokenInformation(token.0, TokenUser, Some(user.as_mut_ptr() as _), length, &mut size)?;
+        text_of_sid((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid)
+    }
+}
+
+fn owner_of(folder: &File) -> windows::core::Result<String> {
+    let mut sid = PSID::default();
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    unsafe {
+        let handle = HANDLE(folder.as_raw_handle());
+        let (what, owner) = (OWNER_SECURITY_INFORMATION, Some(&mut sid as *mut _));
+        GetSecurityInfo(handle, SE_FILE_OBJECT, what, owner, None, None, None, Some(&mut descriptor)).ok()?;
+        let text = text_of_sid(sid);
+        LocalFree(Some(HLOCAL(descriptor.0)));
+        text
+    }
 }
 
 /// Fails if there is something with this name.
-fn create_private(path: &Path) -> windows::core::Result<()> {
+fn create_private(path: &Path, owner: &str) -> windows::core::Result<()> {
     let wide = |text: &std::ffi::OsStr| text.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
-    let permissions = wide(permissions()?.as_ref());
+    let permissions = wide(format!("O:{owner}D:P(A;OICI;FA;;;{owner})(A;OICI;FA;;;SY)").as_ref());
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
     unsafe {
         let text = PCWSTR(permissions.as_ptr());
@@ -164,6 +183,7 @@ pub(crate) struct OwnFolder {
 impl OwnFolder {
     pub(crate) fn create() -> Result<Self, String> {
         let place = place()?;
+        let owner = owner().map_err(|err| format!("Windows does not say who runs this: {err}"))?;
         let failed = |err: &dyn std::fmt::Display| format!("No folder can be created in {}: {err}", place.display());
         let mut last = None;
         for _ in 0..8 {
@@ -171,11 +191,15 @@ impl OwnFolder {
             fs::create_dir_all(&place).map_err(|err| failed(&err))?;
             let random = || RandomState::new().build_hasher().finish();
             let path = place.join(format!("{:016x}{:016x}", random(), random()));
-            if let Err(err) = create_private(&path) {
+            if let Err(err) = create_private(&path, &owner) {
                 last = Some(failed(&err));
                 continue;
             }
             match hold(&path) {
+                // The user may exchange a folder of an administrator until it is held, but cannot make one of theirs.
+                Ok(folder) if !matches!(owner_of(&folder), Ok(found) if found == owner) => {
+                    last = Some(failed(&"somebody has exchanged it"));
+                }
                 Ok(folder) => {
                     let mut own = Self { path, held: Vec::new() };
                     let real = real_path(&folder);
@@ -263,8 +287,15 @@ fn remove(folder: &Path) {
 /// Removes the folders of copies that could not do it themselves, for example because the power failed.
 pub(crate) fn remove_abandoned() {
     let is_ours = |name: &str| name.len() == 32 && name.bytes().all(|byte| byte.is_ascii_hexdigit());
-    let entries = place().and_then(|place| fs::read_dir(place).map_err(|err| err.to_string()));
-    for entry in entries.into_iter().flatten().flatten() {
+    let Ok(place) = place() else {
+        return;
+    };
+    // Held, so that it stays the same. A link could lead an administrator to somewhere else.
+    let held = hold(&place).and_then(|held| Ok((held.metadata()?, held)));
+    if !matches!(&held, Ok((metadata, _)) if metadata.is_dir() && !has_reparse_point(metadata)) {
+        return;
+    }
+    for entry in fs::read_dir(&place).into_iter().flatten().flatten() {
         if !entry.file_name().to_str().map_or(false, is_ours) {
             continue;
         }
@@ -276,6 +307,7 @@ pub(crate) fn remove_abandoned() {
             .open(entry.path())
             .is_ok();
         if is_abandoned {
+            // This never follows a link.
             fs::remove_dir_all(entry.path()).ok();
         }
     }

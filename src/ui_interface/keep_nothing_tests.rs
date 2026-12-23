@@ -76,6 +76,14 @@ fn use_everything(root: &Path) {
     ffi::main_remove_peer(COMPUTER.into()).unwrap();
     assert!(!ffi::main_peer_exists(COMPUTER.into()));
 
+    // What is copied on the other computer goes into no history here, and the starter finds it at the end.
+    let copied = hbb_common::message_proto::Clipboard { content: "text".into(), ..Default::default() };
+    let formats: Vec<_> = crate::clipboard::native_clipboard_data_from_multi_clipboards(vec![copied])
+        .into_iter()
+        .filter_map(|data| if let arboard::ClipboardData::Special((format, _)) = data { Some(format) } else { None })
+        .collect();
+    assert_eq!(formats, ["x-kde-passwordManagerHint", "RustDesk Viewer"]);
+
     let recordings = root.join("Videos").join(crate::get_app_name());
     assert_eq!(ffi::main_video_save_directory(false).0, recordings.to_string_lossy());
     assert!(!recordings.exists());

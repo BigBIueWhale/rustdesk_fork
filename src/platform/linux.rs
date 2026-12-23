@@ -1,6 +1,6 @@
 use super::{CursorData, ResultType};
 pub(crate) mod connections;
-mod crashes;
+pub(crate) mod crashes;
 mod descriptors;
 mod native_context;
 pub(crate) mod own_child;
@@ -924,6 +924,9 @@ fn try_start_server_(
         .env("TERM", service_child_terminal_type());
     service_child_account::pass(&mut command, parent_pid, credentials.as_ref(), &of_the_user);
     configure_service_child_pre_exec(&mut command, parent_pid)?;
+    if desktop.is_left_alone {
+        crashes::tell_child(&mut command);
+    }
     let own_ends = wishes::begin()?;
     own_ends.pass(&mut command);
     let screen = if desktop.is_wayland() {
@@ -937,7 +940,7 @@ fn try_start_server_(
     let child = ServiceChild::launch(
         &mut command,
         uid,
-        desktop.is_wayland() && matches!(desktop.username.as_str(), "gdm" | "sddm"),
+        desktop.was_of_root(),
         crate::direct_service::guesses::server_secret(),
         match visitors {
             Visitors::Of(port) => port.door.state(),
@@ -1335,6 +1338,10 @@ pub fn start_os_service() -> ResultType<()> {
                 service_child::stuck_children(0);
             }
             service_crashes.look_after();
+            let child = user_server.as_deref().or(server.as_deref());
+            if service_crashes.leave_no_desktop() && child.is_some_and(|child| !matches!(child.try_wait(), Ok(None))) {
+                service_crashes.try_desktop_again();
+            }
             if service_crashes.leave_no_desktop() {
                 desktop.refresh_account();
             } else {
@@ -3324,6 +3331,10 @@ mod desktop {
         pub home: String,
         pub dbus: String,
         pub wl_display: String,
+        /// See `was_of_root()`. What it depends on is unknown without the desktop.
+        pub was_of_root: bool,
+        /// The server child does without it, see `crashes`.
+        pub is_left_alone: bool,
         /// The last reason why no desktop was found, so that the log names each one once.
         pub unknown_because: String,
     }
@@ -3334,6 +3345,11 @@ mod desktop {
             self.protocol == DISPLAY_SERVER_WAYLAND
         }
 
+        /// Up to hardened.6, root itself served it, with the password in the settings of root.
+        pub fn was_of_root(&self) -> bool {
+            self.was_of_root || self.is_wayland() && matches!(self.username.as_str(), "gdm" | "sddm")
+        }
+
         /// The same session for a server child that uses nothing of its desktop.
         pub fn without_screen(&self) -> Self {
             Self {
@@ -3341,6 +3357,8 @@ mod desktop {
                 uid: self.uid.clone(),
                 username: self.username.clone(),
                 home: self.home.clone(),
+                was_of_root: self.was_of_root(),
+                is_left_alone: true,
                 ..Self::default()
             }
         }
@@ -3480,10 +3498,18 @@ mod desktop {
 
         /// Only whose session is on the screen, for a server child that does without its desktop.
         pub fn refresh_account(&mut self) {
-            if self.sid.is_empty() || session_on_screen(&self.sid).is_none() {
-                let account = <[String; 3]>::try_from(get_values_of_seat0(&[0, 1, 2]));
-                let [sid, uid, username] = account.unwrap_or_default();
-                *self = Self { sid, uid, username, ..Self::default() };
+            if !self.sid.is_empty() && session_on_screen(&self.sid).is_some() {
+                return;
+            }
+            match controlled_session(&self.sid) {
+                Ok([sid, uid, username, protocol, _]) => {
+                    *self = Self { sid, uid, username, protocol, ..Self::default() }.without_screen();
+                }
+                Err(err) if !self.is_headless() && session_has_ended(&self.sid) => {
+                    log::warn!("The session is gone, and no other can be found yet: {err}");
+                    *self = Self::default().without_screen();
+                }
+                Err(err) => log::debug!("The account at the screen stays as it was: {err}"),
             }
         }
 
@@ -3523,6 +3549,20 @@ mod desktop {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// Else nobody gets in at such a login screen with the password of hardened.1.
+        #[test]
+        fn without_its_screen_a_login_screen_keeps_the_password_that_opens_it() {
+            for (username, protocol, is_of_root) in
+                [("gdm", "wayland", true), ("sddm", "wayland", true), ("gdm", "x11", false), ("owner", "wayland", false)]
+            {
+                let desktop = Desktop { username: username.into(), protocol: protocol.into(), ..Default::default() };
+                let without = desktop.without_screen();
+                assert_eq!((desktop.was_of_root(), without.was_of_root()), (is_of_root, is_of_root), "{username}");
+                assert!(!without.is_wayland() && without.is_left_alone && !desktop.is_left_alone);
+                assert_eq!(without.without_screen().was_of_root(), is_of_root);
+            }
+        }
 
         #[test]
         fn r_s11hs_x11_socket_names_and_ambiguity_fail_closed() {

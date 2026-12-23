@@ -8382,6 +8382,8 @@ impl Connection {
         }
         #[cfg(target_os = "linux")]
         self.explain_failed_update().await;
+        #[cfg(target_os = "linux")]
+        self.explain_missing_desktop().await;
         if let Some(o) = self.options_in_login.take() {
             if let Err(err) = self.update_options(&o).await {
                 log::error!("Failed to apply login options: {}", err);
@@ -11128,6 +11130,24 @@ impl Connection {
                  Whatever it was to repair is open again. \
                  The log says more: sudo journalctl -u rustdesk"
             ),
+            ..Default::default()
+        });
+        self.send(msg_out).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn explain_missing_desktop(&mut self) {
+        if !self.is_remote() || !crate::platform::linux::crashes::is_without_desktop() {
+            return;
+        }
+        let mut msg_out = Message::new();
+        msg_out.set_message_box(MessageBox {
+            msgtype: "nook-nocancel-hasclose".to_owned(),
+            title: "No picture".to_owned(),
+            text: "The desktop of the remote computer has ended RustDesk again and again, so it goes on without it. \
+                   The terminal and the files work. Ten minutes after the last connection it tries the desktop again, \
+                   or at once with: sudo systemctl restart rustdesk"
+                .to_owned(),
             ..Default::default()
         });
         self.send(msg_out).await;

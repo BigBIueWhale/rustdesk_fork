@@ -28,10 +28,13 @@ flock -w 60 9
 [ -e "$state" ] || exit 0
 
 state_of_package() { dpkg-query -W -f='${db:Status-Status}' rustdesk; }
+# Another account can lock a file with the same number on a disk of its own, so the lock has to belong to root.
 dpkg_is_at_work() {
     for lock in /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock; do
         inode=$(stat -c %i "$lock" 2>/dev/null) || continue
-        if grep -q ":$inode 0 EOF" /proc/locks; then return 0; fi
+        for holder in $(sed -n "s/.* \([0-9]*\) [0-9a-f]*:[0-9a-f]*:$inode 0 EOF$/\1/p" /proc/locks); do
+            if [ "$(stat -c %u "/proc/$holder" 2>/dev/null)" = 0 ]; then return 0; fi
+        done
     done
     return 1
 }
@@ -47,8 +50,6 @@ delete() {
 go_back() {
     if [ ! -e "$state/back" ]; then
         [ -x "$former/rustdesk" ] || exit 0
-        # Another update is just putting its files in place. With other packages, dpkg can be busy for hours.
-        if [ "$(state_of_package)" = half-installed ] && dpkg_is_at_work; then exit 1; fi
         mv "$state/version" "$state/back" || : >"$state/back"
         sync -f "$state"
         echo "The update to $(cat "$state/back") did not work: $1. The former version takes its place."
@@ -60,6 +61,8 @@ go_back() {
         fi
         mv "$former" "$program"
     fi
+    # The rest needs room, and the disk may be full.
+    rm -rf "$program.failed"
     # On a full disk there is no room for this note.
     { cp "$state/back" "$program/failed-update" && chmod 644 "$program/failed-update"; } || true
     if [ -d "$state/settings" ]; then
@@ -71,6 +74,7 @@ go_back() {
             # Only once: if a later step fails, what the owner has changed since then stays.
             mv "$state/settings" "$state/restored"
         else
+            echo 'The former settings cannot be copied back, so the present ones stay.'
             rm -rf "$settings.new"
         fi
     fi
@@ -81,8 +85,13 @@ go_back() {
     mv "$unit.new" "$unit"
     sync -f "$unit"
     systemctl daemon-reload
-    rm -rf "$program.failed" "$began"
+    rm -f "$began"
     delete "$state"
+}
+
+# During an update, the one that still runs is the version before.
+is_called_by_installed_version() {
+    [ "/proc/$PPID/exe" -ef "$program/rustdesk" ] && [ "$(state_of_package)" != half-installed ]
 }
 
 case "$1" in
@@ -111,13 +120,23 @@ case "$1" in
         if [ ! -e "$began" ] || [ "$(systemctl show --property=NRestarts --value rustdesk.service)" = 0 ]; then echo "$now" >"$began"; fi
         if [ "$((now - $(cat "$began")))" -ge 300 ]; then go_back 'its service has not come up for five minutes'; fi
         ;;
-    back) go_back "$2" ;;
+    back)
+        is_called_by_installed_version || exit 1
+        go_back "$2"
+        ;;
     passed)
-        # Another update can be at work already, and then this is not the version that has worked.
-        if ! [ "/proc/$PPID/exe" -ef "$program/rustdesk" ] || [ "$(state_of_package)" = half-installed ]; then exit 0; fi
-        delete "$state"
-        delete "$former"
+        # If anything here fails, a crash much later must not lead back.
         rm -f "$began"
+        if ! is_called_by_installed_version; then
+            # The other version needs the former one for its own trial. If dpkg takes it back, this one is the one to keep the next
+            # time (see the preinst script). What was set in it stays in any case.
+            stat -L -c %i:%Y:%s "/proc/$PPID/exe" >"$state/passed"
+            [ ! -e "$state/settings" ] || delete "$state/settings"
+            exit 0
+        fi
+        delete "$state"
+        sync -f "${state%/*}"
+        delete "$former"
         # A power cut can have kept dpkg from finishing the package, and then apt refuses to work.
         case "$(state_of_package)" in
             half-configured | unpacked | triggers-*)

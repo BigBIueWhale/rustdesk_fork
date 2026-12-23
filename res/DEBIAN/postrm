@@ -17,6 +17,11 @@ case "$1" in
         ;;
 esac
 
+# A version up to hardened.6 that somebody puts over this one knows nothing of a trial.
+if [ "$1" = upgrade ] && dpkg --compare-versions "$2" lt 1.4.7-hardened.7; then
+    rm -rf -- /var/lib/rustdesk-former /usr/share/rustdesk-former
+fi
+
 case "$1" in
     remove|purge)
         for folder in /usr/share/rustdesk-former /var/lib/rustdesk-former; do

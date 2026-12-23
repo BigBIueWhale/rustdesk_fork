@@ -154,9 +154,10 @@ directions.
   the new password, never one that counts as both, and logins do not wait while an account removes its own. (tested)
 - After `apt purge` of `hardened.1` to `.6`, the former password stays in the settings of the accounts, where it opens nothing. Nobody notices if the
   owner then sets the same one. The guide says that he should not.
-- If the server process of a desktop on Linux fails three times in a row, the next one runs without this desktop, as the same
-  user: the terminal and the files work, the picture does not. The one after it tries the desktop again. If the service itself crashes three
-  times in a row, it does the same until it is started again. (used on Debian 12, also with the passwords of `hardened.5`)
+- If the server process of a desktop on Linux fails three times in a row, or the service itself crashes three times, the next server runs without
+  this desktop, as the same user and with the same password: the terminal and the files work, the picture does not, and the viewer says so. When nobody
+  has been logged in for ten minutes, the desktop is tried again. A server that hangs after more than five minutes does not count. (used on Debian 12,
+  also with the passwords of `hardened.5`; the login screen of GDM and SDDM on Wayland only tested in part)
 - An update on Linux that does not serve gives its place back to the version before it. Before the new service opens anything for others, it logs
   in to a server process of its own with the stored password. If that has not worked after five minutes, because the program ends, hangs, refuses the
   password, does not find it or cannot open its port, the former version comes back with its settings. So it does if a power cut has left

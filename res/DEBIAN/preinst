@@ -30,9 +30,11 @@ store() {
 if [ -n "$from_old" ] && [ ! -e "$own_unit" ]; then
     old_postinst=$(dpkg-query --control-path "$DPKG_MAINTSCRIPT_PACKAGE" postinst)
     # Only hardened.1 has also forbidden the start at boot, and allows it again in any case.
+    # The command comes last: while it is missing, the guard of the config script starts the old version.
     if cp /usr/share/rustdesk/files/systemd/rustdesk.service "$units/rustdesk.service" &&
-        ln -sf /usr/share/rustdesk/rustdesk /usr/bin/rustdesk &&
         { ! grep -q 'systemctl enable rustdesk' "$old_postinst" || ln -sf "$units/rustdesk.service" "$at_boot/"; }; then
+        store
+        ln -sf /usr/share/rustdesk/rustdesk /usr/bin/rustdesk
         store
     fi
 fi
@@ -49,6 +51,8 @@ if [ -n "$from_old" ]; then
             echo 'rustdesk: the old version could not be started again' >&2
         store
     fi
+    # Its unit is on the disk again. The guard must not stay if this update ends here, and start a service that is switched off.
+    rm -f "$at_boot/rustdesk-update-guard.service" /etc/systemd/system/rustdesk-update-guard.service
 fi
 
 if [ -n "$after_old" ]; then
@@ -76,9 +80,12 @@ sysv=$2
 from_old=$3
 locks=/var/lib/dpkg
 at_work() {
+    # The lock has to belong to root, see /usr/lib/rustdesk-fork/way-back.
     for lock in "$locks/lock-frontend" "$locks/lock"; do
         inode=$(stat -c %i "$lock" 2>/dev/null) || continue
-        if grep -q ":$inode 0 EOF" /proc/locks; then return 0; fi
+        for holder in $(sed -n "s/.* \([0-9]*\) [0-9a-f]*:[0-9a-f]*:$inode 0 EOF\$/\1/p" /proc/locks); do
+            if [ "$(stat -c %u "/proc/$holder" 2>/dev/null)" = 0 ]; then return 0; fi
+        done
     done
     return 1
 }
@@ -151,7 +158,9 @@ keep_former() {
     (
         flock -w 60 9 || exit 1
         rm -f /run/rustdesk/trial-began
-        if [ -x "$former/rustdesk" ] && [ -e "$state/unit" ]; then
+        # Unless the installed version has let its owner in while another update was at work, which dpkg has taken back.
+        if [ -x "$former/rustdesk" ] && [ -e "$state/unit" ] &&
+            [ "$(cat "$state/passed" 2>/dev/null)" != "$(stat -c %i:%Y:%s "$program/rustdesk" 2>/dev/null)" ]; then
             echo "$1" >"$state/version" || true
             exit 0
         fi

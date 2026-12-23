@@ -27,8 +27,9 @@ use std::{
 const STATE: &str = "/var/lib/rustdesk-former";
 /// A slow computer is busy with everything else when the service starts.
 pub(super) const LIMIT: Duration = Duration::from_secs(5 * 60);
-/// After this time, a server child that nobody can log in to gives way to another one.
-const PATIENCE: Duration = Duration::from_secs(60);
+/// After this time, a server child that nobody can log in to gives way to another one, which gets twice as
+/// long. The computer may be slow.
+const FIRST_PATIENCE: Duration = Duration::from_secs(60);
 const ANSWER_LIMIT: Duration = Duration::from_secs(10);
 
 pub(super) fn is_due() -> bool {
@@ -75,12 +76,14 @@ pub(super) fn serves(
     let began = Instant::now();
     let mut child: Option<Arc<ServiceChild>> = None;
     let mut started = began;
+    let mut patience = FIRST_PATIENCE;
     let mut its_password = password();
     let mut serves = Err(anyhow!("nothing was tried"));
     while serves.is_err() && running.load(Ordering::SeqCst) && began.elapsed() < limit {
         let is_ready = is_ready();
-        if started.elapsed() >= PATIENCE {
+        if child.is_some() && started.elapsed() >= patience {
             end(&mut child);
+            patience *= 2;
         }
         if child.is_none() {
             its_password = password();

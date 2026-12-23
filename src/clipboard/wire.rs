@@ -430,6 +430,9 @@ pub(crate) struct Way {
     small: usize,
     /// How long a part takes that waits for nothing, and when that was seen.
     fastest: Option<(Duration, Instant)>,
+    /// How long the last parts have taken, and by how much that varies, on average. Small pieces are through the line in less time than
+    /// the delay of a wireless one fluctuates, and then two or three of them are often all late.
+    usual: Option<(Duration, Duration)>,
     /// Until then the room grows fast.
     was_full: bool,
     /// What was sent before this was held up by a pause of the network, and says nothing about the line.
@@ -471,6 +474,7 @@ impl Default for Way {
             parts: VecDeque::new(),
             small: 0,
             fastest: None,
+            usual: None,
             was_full: false,
             held_up: None,
             round: None,
@@ -541,9 +545,11 @@ impl Way {
     /// The peer has not confirmed so many bytes: the last ones, and maybe some small messages between them.
     pub(crate) fn learn(&mut self, unconfirmed: usize, now: Instant) {
         self.on_line = unconfirmed;
+        // Several can arrive together. All of them count, or the next round would seem to have carried more than the paste.
+        let arrived = self.parts.iter().take_while(|part| (unconfirmed as u64) < self.sent - part.before).last();
+        self.passed = arrived.map_or(self.passed, |part| part.total);
         while self.parts.front().map_or(false, |part| (unconfirmed as u64) < self.sent - part.before) {
             let Some(part) = self.parts.pop_front() else { return };
-            self.passed = part.total;
             if self.held_up.map_or(false, |sent| part.before < sent) {
                 self.round = Some(self.round_from(now));
                 continue;
@@ -561,6 +567,12 @@ impl Way {
                     took
                 }
             };
+            // What was on the line before it is a queue of our own, and no whim of the network.
+            let queue = self.speed.map_or(0.0, |speed| part.on_line.saturating_sub(part.bytes) as f64 / speed.max(1.0));
+            let alone = took.saturating_sub(Duration::from_secs_f64(queue));
+            let (mean, varies) = self.usual.unwrap_or((alone, Duration::ZERO));
+            let differs = if alone > mean { alone - mean } else { mean - alone };
+            self.usual = Some(((mean * 7 + alone) / 8, (varies * 3 + differs) / 4));
             let Some(round) = self.round.as_mut() else { continue };
             round.shortest = round.shortest.min(took);
             if part.before >= round.sent {
@@ -582,7 +594,8 @@ impl Way {
         // pictures leave less, the pictures would take even more.
         let passed = self.passed.saturating_sub(round.passed).max(went);
         let speed = a_second(passed);
-        if round.shortest > fastest + Self::FULL {
+        let varies = self.usual.map_or(Duration::ZERO, |(_, varies)| varies).min(Self::FULL);
+        if round.shortest > fastest + Self::FULL + varies * 2 {
             // So much goes through the line in the time of the fastest part, and a little more.
             let holds = (a_second(went) * (fastest + Self::WAITS).as_secs_f64()) as usize;
             self.speed = Some(speed);
@@ -1776,6 +1789,54 @@ mod tests {
         let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
         assert!(lines.iter().all(|(good, _)| *good), "\n{text}");
         println!("{text}");
+    }
+
+    /// Nothing but a paste is on a line whose delay fluctuates, as over Wi-Fi, so confirmations come late or several together. Before, a
+    /// line of 20 Mbit/s was used to half. And two that came together looked as if pictures took half of the line.
+    #[test]
+    fn a_delay_that_fluctuates_does_not_slow_a_paste_down() {
+        let mut lines = Vec::new();
+        for (is_old, mbits, round_trip_ms, fluctuates_ms) in [false, true].into_iter().flat_map(|is_old| [(4.0, 80.0, 0.0), (4.0, 80.0, 20.0),
+            (4.0, 80.0, 60.0), (1.0, 80.0, 60.0), (2.0, 40.0, 60.0), (20.0, 80.0, 60.0), (20.0, 20.0, 60.0)].map(|(a, b, c)| (is_old, a, b, c))) {
+            for seed in 1..=8u32 {
+                let start = Instant::now();
+                let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
+                let mut way = way_to(is_old);
+                let (mut now, mut free, mut unconfirmed, mut total) = (0.0f64, 0.0f64, 0usize, 0u64);
+                let (mut most, mut used, mut last, mut random) = (0usize, 0usize, 0.0f64, seed);
+                let mut under_way: VecDeque<(f64, usize)> = VecDeque::new();
+                while now < 90.0 {
+                    while under_way.front().map_or(false, |(time, _)| *time <= now) {
+                        unconfirmed -= under_way.pop_front().unwrap().1;
+                    }
+                    way.learn(unconfirmed, at(now));
+                    if now > 10.0 {
+                        most = most.max(unconfirmed);
+                    }
+                    if unconfirmed > way.limit(true, at(now)) {
+                        now += 0.000_5;
+                        continue;
+                    }
+                    let bytes = way.piece() + 20;
+                    total += bytes as u64;
+                    way.sends(bytes, total, at(now));
+                    unconfirmed += bytes;
+                    used += if now > 10.0 { bytes } else { 0 };
+                    free = free.max(now) + bytes as f64 * 8.0 / (mbits * 1e6);
+                    random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    // What is late holds up those behind it, and then they come together.
+                    last = last.max(free + (round_trip_ms + fluctuates_ms * f64::from(random >> 16) / 65_536.0) / 1000.0);
+                    under_way.push_back((last, bytes));
+                }
+                let holds = (mbits * 125.0 * (round_trip_ms + fluctuates_ms + 200.0)) as usize;
+                let share = used as f64 * 8.0 / 80.0 / (mbits * 1e6);
+                // One piece for an old peer alone can be too much.
+                lines.push(((is_old || most < holds) && share > 0.8, format!("{mbits} Mbit/s, {round_trip_ms} ms and up to {fluctuates_ms}, old {is_old}, {seed}: {:.0} % of the line, {} KB at most, {} would be too much, pieces of {}", share * 100.0, most / 1000, holds / 1000, way.piece())));
+            }
+        }
+        let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
+        println!("{text}");
+        assert!(lines.iter().all(|(good, _)| *good), "\n{text}");
     }
 
     /// The parts of a large file on a line that fluctuates, and whose way becomes longer after 20 seconds. How long would a key

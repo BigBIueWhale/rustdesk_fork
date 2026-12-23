@@ -3,7 +3,7 @@
 use super::*;
 use crate::server::{
     frame_pacer::{FramePacer, Opening},
-    video_qos::BesideOtherData,
+    video_qos::{BesideOtherData, FULL_LINE},
 };
 
 /// Other messages up to this size between two looks are keys, probes, sound and the like.
@@ -20,6 +20,8 @@ pub(super) struct VideoDelivery {
     source: Option<VideoSource>,
     /// What the connection had sent at the last look or picture.
     sent_bytes: u64,
+    /// When something large came from the viewer for the last time, such as a part of a file.
+    last_upload: Option<Instant>,
     /// What the rate control was told of the viewer's decoders.
     decoder_rate: u32,
     /// And of the line, in bytes a second, and whether it carries no more.
@@ -35,6 +37,7 @@ impl VideoDelivery {
             captures: Vec::new(),
             source: None,
             sent_bytes: 0,
+            last_upload: None,
             decoder_rate: u32::MAX,
             line_speed: None,
         }
@@ -173,10 +176,24 @@ impl VideoDelivery {
         !answer.from_client && self.pacer.answer(answer.time, Instant::now())
     }
 
+    /// A message of so many bytes has come from the viewer.
+    pub(super) fn has_arrived(&mut self, bytes: usize) {
+        if bytes as u64 > SMALL {
+            self.last_upload = Some(Instant::now());
+        }
+    }
+
     /// When something else that takes long was on the line for the last time, such as a part of a clip, and what the rate control has
     /// to know about the pictures beside it.
     pub(super) fn beside_other_data(&self) -> (Option<Instant>, BesideOtherData) {
         let now = Instant::now();
+        if self.last_upload > self.pacer.last_other_data(now) {
+            // The answers of the viewer wait behind it, and that says nothing about the way of the pictures. What they take themselves
+            // is measured with their receipts, which come one behind the other.
+            let is_full = self.pacer.load(interval(), now) > FULL_LINE;
+            let held_back = if is_full { self.pacer.held_back(now) } else { 0.0 };
+            return (self.last_upload, BesideOtherData { held_back, ..Default::default() });
+        }
         let beside = BesideOtherData {
             held_back: self.pacer.held_back(now),
             share: self.pacer.share(now) as _,

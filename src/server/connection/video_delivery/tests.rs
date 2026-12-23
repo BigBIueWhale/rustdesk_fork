@@ -342,3 +342,16 @@ async fn a_slow_line_does_not_make_the_picture_old() {
     let (rate, age) = seen[0];
     assert!(rate >= 8.0 && age <= 40 + 80 + 150, "{} pictures per second, {} ms old", rate, age);
 }
+
+/// Files that the viewer sends hold up its answers. Then a probe says nothing about the way of the pictures.
+#[test]
+fn an_upload_is_noticed_and_the_rate_does_not_follow_its_delay() {
+    let mut delivery = VideoDelivery::new(1);
+    delivery.has_arrived(200);
+    assert!(delivery.beside_other_data().0.is_none(), "keys and answers are small");
+    let before = Instant::now();
+    delivery.has_arrived(32 * 1024);
+    let (last, beside) = delivery.beside_other_data();
+    assert!(last.map_or(false, |last| last >= before));
+    assert_eq!((beside.held_back, beside.share, beside.rate), (0.0, 0.0, None));
+}

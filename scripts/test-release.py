@@ -123,7 +123,7 @@ class Release(unittest.TestCase):
         self.assertNotIn("Old.", draft["body"])
         self.assertRegex(draft["body"], r"\.deb` \| twice")
         self.assertRegex(draft["body"], r"-setup\.exe` \| once")
-        self.assertIn("no package for: Android, arm64; Windows, x86_64, for administrators.", draft["body"])
+        self.assertIn("no package for: Android, arm64; Windows, x86_64, for administrators; Windows, x86_64, only to control others, without installation.", draft["body"])
         sums, = self.root.glob("releases/*/SHA256SUMS")
         subprocess.run(["sha256sum", "--check", "--strict", "--quiet", sums], cwd=self.packages, check=True)
         self.assertIn("already", self.run_it("--draft")[1])

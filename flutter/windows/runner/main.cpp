@@ -23,6 +23,16 @@ const wchar_t* getWindowClassName();
 
 namespace {
 
+// These sources also give the program inside rustdesk-viewer.exe (libs/portable/src/viewer_starter.rs). It begins at
+// another place in the library, and that is the only way there.
+#ifdef RUSTDESK_VIEWER_FILE
+constexpr bool kIsViewerFile = true;
+constexpr char kCoreMain[] = "rustdesk_viewer_main_args";
+#else
+constexpr bool kIsViewerFile = false;
+constexpr char kCoreMain[] = "rustdesk_core_main_args";
+#endif
+
 std::wstring GetExecutableDirectory() {
   std::vector<wchar_t> module_path(MAX_PATH);
   for (;;) {
@@ -43,6 +53,15 @@ std::wstring GetExecutableDirectory() {
       return L"";
     }
     module_path.resize(std::min<size_t>(module_path.size() * 2, 32768));
+  }
+}
+
+/// The main window of another process, if there is one. Each copy of the viewer in a single file is on its own.
+HWND FindOtherInstance(const std::wstring& app_name) {
+  if constexpr (kIsViewerFile) {
+    return nullptr;
+  } else {
+    return ::FindWindowW(getWindowClassName(), app_name.c_str());
   }
 }
 
@@ -70,7 +89,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     return EXIT_FAILURE;
   }
   FUNC_RUSTDESK_CORE_MAIN rustdesk_core_main =
-      (FUNC_RUSTDESK_CORE_MAIN)GetProcAddress(hInstance, "rustdesk_core_main_args");
+      (FUNC_RUSTDESK_CORE_MAIN)GetProcAddress(hInstance, kCoreMain);
   if (!rustdesk_core_main)
   {
     std::cout << "Failed to get rustdesk_core_main." << std::endl;
@@ -103,6 +122,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   }
   std::vector<std::string> rust_args(c_args, c_args + args_len);
   free_c_args(c_args, args_len);
+  if constexpr (kIsViewerFile) {
+    // Only what the library has let through.
+    command_line_arguments.clear();
+  }
 
   std::wstring app_name = L"RustDesk";
   FUNC_RUSTDESK_GET_APP_NAME get_rustdesk_app_name = (FUNC_RUSTDESK_GET_APP_NAME)GetProcAddress(hInstance, "get_rustdesk_app_name");
@@ -116,7 +139,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
       (FUNC_RUSTDESK_SEND_URL_SCHEME)GetProcAddress(hInstance, "rustdesk_send_url_scheme");
 
   // Uri links dispatch
-  HWND hwnd = ::FindWindowW(getWindowClassName(), app_name.c_str());
+  HWND hwnd = FindOtherInstance(app_name);
   if (hwnd != NULL) {
     // Allow multiple flutter instances when being executed by parameters
     // contained in whitelists.

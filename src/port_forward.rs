@@ -287,14 +287,19 @@ fn rdp_endpoint_arg(port: u16) -> String {
     format!("/v:localhost:{}", port)
 }
 
-fn rdp_launch_args(port: u16) -> [String; 2] {
-    [rdp_endpoint_arg(port), "/prompt".to_owned()]
+fn rdp_launch_args(port: u16, keeps_nothing: bool) -> Vec<String> {
+    let mut args = vec![rdp_endpoint_arg(port), "/prompt".to_owned()];
+    if keeps_nothing {
+        // Otherwise Windows keeps pieces of the picture of the other computer in the account.
+        args.push("/public".to_owned());
+    }
+    args
 }
 
 #[cfg(windows)]
 fn run_rdp(port: u16) -> ResultType<()> {
     let mstsc = crate::platform::windows::trusted_system_tool_path("mstsc.exe")?;
-    Command::new(&mstsc).args(rdp_launch_args(port)).spawn()?;
+    Command::new(&mstsc).args(rdp_launch_args(port, hbb_common::config::keeps_nothing())).spawn()?;
     Ok(())
 }
 
@@ -912,9 +917,10 @@ mod tests {
     #[test]
     fn rdp_launch_only_passes_endpoint_and_prompt() {
         assert_eq!(
-            rdp_launch_args(3389),
+            rdp_launch_args(3389, false),
             ["/v:localhost:3389".to_owned(), "/prompt".to_owned()]
         );
+        assert_eq!(rdp_launch_args(3389, true)[2..], ["/public"]);
     }
 
     async fn assert_phase_cancellation(phase: TunnelPhase) {

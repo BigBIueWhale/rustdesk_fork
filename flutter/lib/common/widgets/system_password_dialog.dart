@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart' show PasswordWidget;
+import 'package:flutter_hbb/desktop/widgets/viewer_file_card.dart'
+    show viewerFileState;
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge.dart' show FfiException;
 
@@ -17,6 +19,7 @@ class SystemPasswordDialog extends StatefulWidget {
     required this.delete,
     required this.close,
     this.reason = '',
+    this.canSave = true,
     this.translateText,
   });
 
@@ -27,6 +30,9 @@ class SystemPasswordDialog extends StatefulWidget {
 
   /// Why the saved one was not typed.
   final String reason;
+
+  /// The viewer in a single file saves none.
+  final bool canSave;
   final String Function(String text)? translateText;
 
   @override
@@ -105,7 +111,8 @@ class _SystemPasswordDialogState extends State<SystemPasswordDialog> {
             translateText: widget.translateText,
             onSubmitted: _working ? null : (_) => _submit(),
           ),
-          CheckboxListTile(
+          if (widget.canSave)
+            CheckboxListTile(
             contentPadding: EdgeInsets.zero,
             dense: true,
             controlAffinity: ListTileControlAffinity.leading,
@@ -158,6 +165,7 @@ void showSystemPasswordDialog(
             delete: () => bind.sessionDeleteSystemPassword(sessionId: sessionId),
             close: close,
             reason: reason,
+            canSave: isWeb || viewerFileState().isEmpty,
           ),
       tag: 'system-password-$sessionId');
 }

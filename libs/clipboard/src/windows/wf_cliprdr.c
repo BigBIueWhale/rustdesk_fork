@@ -1684,11 +1684,14 @@ UINT wait_response_event(UINT32 connID, wfClipboard *clipboard, HANDLE event, BO
 	UINT rc = ERROR_SUCCESS;
 	DWORD waitOnceTimeoutMillis = 50;
 	int waitCount = 1000 * clipboard->context->ResponseWaitTimeoutSecs / waitOnceTimeoutMillis;
+	/* As LONGEST_ANSWER in exchange.rs. */
+	const ULONGLONG longestAnswerMillis = 600 * 1000;
+	const ULONGLONG begun = GetTickCount64();
 	int i = 0;
 	for (; i < waitCount; i++)
 	{
 		DWORD waitRes = WaitForSingleObject(event, waitOnceTimeoutMillis);
-		if (cliprdr_answer_is_coming(connID))
+		if (cliprdr_answer_is_coming(connID) && GetTickCount64() - begun < longestAnswerMillis)
 			i = 0;
 		BOOL stopped = clipboard->closing || clipboard->context->IsStopped;
 		if (waitRes == WAIT_TIMEOUT && !stopped)

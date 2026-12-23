@@ -69,6 +69,9 @@ const ONE_COPY: Duration = Duration::from_secs(1);
 /// Often enough for whoever waits for 30 seconds.
 const NEWS_OF_FILES_EVERY: Duration = Duration::from_secs(1);
 
+/// Tells the viewer's user why the session has ended.
+pub(crate) const FLOODED: &str = "Too many copied files were asked for at once, so the connection was closed.";
+
 const RESPONSE_OK: i32 = 1;
 const RESPONSE_FAIL: i32 = 2;
 
@@ -336,6 +339,8 @@ pub(crate) struct Queued {
 
 /// How much of all this may be on the line. The system takes some megabytes at once, and pictures and input would wait
 /// behind them. So the rest waits here until the peer has confirmed what went before.
+///
+/// Every line fluctuates, so one late piece says nothing. Only if all pieces of a round trip were late, some of them always wait.
 struct Way {
     /// How much the line holds without a queue.
     room: usize,
@@ -348,8 +353,9 @@ struct Way {
     parts: VecDeque<Part>,
     /// How long a part takes that waits for nothing, and when that was seen.
     fastest: Option<(Duration, Instant)>,
-    /// The line was full once. Parts from before the last such moment say nothing about the present `room`.
-    full: Option<Instant>,
+    /// Until then the room grows fast.
+    was_full: bool,
+    round: Option<Round>,
 }
 
 struct Part {
@@ -360,9 +366,17 @@ struct Part {
     on_line: usize,
 }
 
+/// Ends with the first part that was sent after its beginning.
+struct Round {
+    began: Instant,
+    sent: u64,
+    confirmed: u64,
+    shortest: Duration,
+}
+
 impl Default for Way {
     fn default() -> Self {
-        Self { room: 4 * PART_BYTES, ramp: Self::BEGIN, sent: 0, on_line: 0, parts: VecDeque::new(), fastest: None, full: None }
+        Self { room: 4 * PART_BYTES, ramp: Self::BEGIN, sent: 0, on_line: 0, parts: VecDeque::new(), fastest: None, was_full: false, round: None }
     }
 }
 
@@ -370,10 +384,10 @@ impl Way {
     const LEAST: usize = PART_BYTES;
     const BEGIN: usize = 2 * PART_BYTES;
     const MOST: usize = 8 << 20;
-    /// A part that takes so much longer than the fastest one waits for others. Pictures and input wait as long.
+    /// Parts that all take so much longer than the fastest one wait for others. Pictures and input wait as long.
     const FULL: Duration = Duration::from_millis(40);
     /// Without anything that waits, the line would stand still now and then.
-    const WAITS: Duration = Duration::from_millis(25);
+    const WAITS: Duration = Duration::from_millis(15);
     /// The session can have moved to another network, so the fastest part does not count for ever.
     const MEASURED_FOR: Duration = Duration::from_secs(10);
     /// There is always something small on the line.
@@ -383,12 +397,22 @@ impl Way {
     const LEAST_OF_SMALL: usize = PART_BYTES * 3 / 2;
 
     fn sends(&mut self, bytes: usize, now: Instant) {
+        let was_empty = self.parts.is_empty();
         self.on_line += bytes;
         if bytes >= PART_BYTES {
             self.parts.push_back(Part { sent: now, before: self.sent, on_line: self.on_line });
+            if was_empty {
+                self.round = Some(self.round_from(now));
+            }
         }
         self.sent += bytes as u64;
     }
+
+    fn round_from(&self, now: Instant) -> Round {
+        Round { began: now, sent: self.sent, confirmed: self.confirmed(), shortest: Duration::MAX }
+    }
+
+    fn confirmed(&self) -> u64 { self.sent.saturating_sub(self.on_line as u64) }
 
     /// The peer has not confirmed so many bytes: the last ones, and maybe some small messages between them.
     fn learn(&mut self, unconfirmed: usize, now: Instant) {
@@ -408,19 +432,26 @@ impl Way {
                     took
                 }
             };
-            if took > fastest + Self::FULL {
-                if self.full.map_or(true, |full| part.sent >= full) {
-                    // So much goes through the line in the time of the fastest part, and a little more.
-                    let speed = part.on_line as f64 / took.as_secs_f64();
-                    let holds = (speed * (fastest + Self::WAITS).as_secs_f64()) as usize;
-                    self.room = holds.clamp(Self::LEAST, self.room);
-                    self.full = Some(now);
-                }
-            } else if self.full.is_none() {
-                self.room = (self.room + PART_BYTES).min(Self::MOST);
-            } else if took <= fastest + Self::WAITS {
-                self.room = (self.room + PART_BYTES / 8).min(Self::MOST);
+            let Some(round) = self.round.as_mut() else { continue };
+            round.shortest = round.shortest.min(took);
+            if part.before >= round.sent {
+                self.end_round(part.on_line, fastest, now);
             }
+        }
+    }
+
+    fn end_round(&mut self, on_line: usize, fastest: Duration, now: Instant) {
+        let Some(round) = self.round.replace(self.round_from(now)) else { return };
+        let went = self.confirmed().saturating_sub(round.confirmed);
+        if round.shortest > fastest + Self::FULL {
+            // So much goes through the line in the time of the fastest part, and a little more.
+            let speed = went as f64 / now.saturating_duration_since(round.began).as_secs_f64().max(0.000_1);
+            let holds = (speed * (fastest + Self::WAITS).as_secs_f64()) as usize;
+            self.room = holds.clamp(Self::LEAST, self.room);
+            self.was_full = true;
+        } else if round.shortest <= fastest + Self::WAITS && self.room as u64 <= went.max(on_line as u64) * 8 / 5 {
+            let more = if self.was_full { self.room / 8 } else { self.room };
+            self.room = (self.room + more).min(Self::MOST);
         }
     }
 
@@ -756,12 +787,10 @@ impl Inbox {
             return None;
         } else if let Some(message::Union::ClipboardPart(part)) = &mut message.union {
             let part = std::mem::take(part);
-            if (part.file_contents || part.file_list) && self.news_of_files.map_or(true, |last| now >= last + NEWS_OF_FILES_EVERY) {
-                self.news_of_files = Some(now);
-                self.has_news_of_files = true;
-            }
             if part.file_contents {
-                let Arrived::Whole(contents) = self.contents.add(part, &self.contents_shelf, self.id, MAX_CONTENTS_BYTES)? else {
+                let arrived = self.contents.add(part, &self.contents_shelf, self.id, MAX_CONTENTS_BYTES);
+                self.file_grows(self.contents.grew, now);
+                let Arrived::Whole(contents) = arrived? else {
                     return None;
                 };
                 let contents = CliprdrFileContentsResponse::parse_from_tokio_bytes(&contents)
@@ -771,7 +800,9 @@ impl Inbox {
             }
             self.gate.heard();
             if part.file_list {
-                let files = match self.file_list.add(part, &self.shelves.file_list, self.id, MAX_ARRIVING_BYTES)? {
+                let arrived = self.file_list.add(part, &self.shelves.file_list, self.id, MAX_ARRIVING_BYTES);
+                self.file_grows(self.file_list.grew, now);
+                let files = match arrived? {
                     Arrived::Whole(files) => try_decompress_with_limit(&files, MAX_CLIP_BYTES)
                         .map_err(|error| log::warn!("ignoring a malformed list of files: {error}"))
                         .ok(),
@@ -806,6 +837,13 @@ impl Inbox {
         Some(message)
     }
 
+    fn file_grows(&mut self, grew: bool, now: Instant) {
+        if grew && self.news_of_files.map_or(true, |last| now >= last + NEWS_OF_FILES_EVERY) {
+            self.news_of_files = Some(now);
+            self.has_news_of_files = true;
+        }
+    }
+
     /// Whether another piece of a file or of a list has come. A program that pastes waits only so long for an answer, and each
     /// piece shows that it is on its way.
     pub(crate) fn take_news_of_files(&mut self) -> bool { std::mem::take(&mut self.has_news_of_files) }
@@ -822,6 +860,8 @@ struct Incoming {
     clip: Option<u32>,
     /// What is still missing. Zero also if the rest is ignored.
     missing: usize,
+    /// Whether the last part has added something.
+    grew: bool,
 }
 
 enum Arrived {
@@ -835,6 +875,7 @@ impl Incoming {
     /// else.
     fn add(&mut self, part: ClipboardPart, shelf: &Mutex<Shelf>, inbox: u64, most: usize) -> Option<Arrived> {
         let mut shelf = lock(shelf);
+        self.grew = false;
         let owner = (inbox, part.clip);
         if self.clip != Some(part.clip) {
             self.give_up_locked(&mut shelf, inbox);
@@ -861,6 +902,7 @@ impl Incoming {
             return Some(Arrived::Lost);
         }
         self.missing -= part.data.len();
+        self.grew = is_ours && !part.data.is_empty();
         if self.missing > 0 {
             return None;
         }
@@ -1385,6 +1427,15 @@ mod tests {
         }).collect();
         assert_eq!(heard.iter().filter(|heard| **heard).count(), 3);
         assert!(heard[0] && heard[4] && heard[8]);
+        // One without content, one that is refused, and the rest of it say nothing.
+        for (clip, size, bytes) in [(900, 100, 0), (901, u64::MAX, 100), (901, u64::MAX, 100)] {
+            let mut message = Message::new();
+            message.set_clipboard_part(ClipboardPart {
+                clip, size, data: vec![1; bytes].into(), file_contents: true, ..Default::default()
+            });
+            inbox.receive_at(message, start + Duration::from_secs(5));
+            assert!(!inbox.take_news_of_files());
+        }
         // A clip is no file.
         inbox.receive_at(Parts::new(many_files(MIB), Whole::Clip).take().0, start + Duration::from_secs(10));
         assert!(!inbox.take_news_of_files());
@@ -1457,21 +1508,23 @@ mod tests {
         println!("{text}");
     }
 
-    /// The parts of a large file on a line, whose way becomes longer after 20 seconds. How long would a key have to wait at the
-    /// worst, and how much of the line do the files use?
+    /// The parts of a large file on a line that fluctuates, and whose way becomes longer after 20 seconds. How long would a key
+    /// have to wait, and how much of the line do the files use?
     #[test]
     fn only_little_of_a_large_file_is_on_a_slow_line() {
         let mut lines = Vec::new();
-        for (mbits, round_trip_ms, later_ms, longest_ms, least_use) in [
-            (1.0, 40.0, 40.0, 1_100.0, 0.9),
-            (10.0, 5.0, 5.0, 130.0, 0.9),
-            (10.0, 40.0, 40.0, 130.0, 0.9),
-            (10.0, 40.0, 200.0, 130.0, 0.85),
-            (10.0, 200.0, 40.0, 130.0, 0.85),
-            (100.0, 20.0, 20.0, 80.0, 0.9),
-            (100.0, 20.0, 150.0, 90.0, 0.85),
-            (100.0, 150.0, 150.0, 90.0, 0.85),
-            (1000.0, 1.0, 1.0, 80.0, 0.9),
+        for (mbits, round_trip_ms, later_ms, fluctuates_ms, mostly_ms, longest_ms, least_use) in [
+            (1.0, 40.0, 40.0, 0.0, 1_100.0, 1_100.0, 0.9),
+            (10.0, 5.0, 5.0, 0.0, 130.0, 130.0, 0.9),
+            (10.0, 5.0, 5.0, 30.0, 170.0, 220.0, 0.85),
+            (10.0, 40.0, 200.0, 0.0, 170.0, 230.0, 0.9),
+            (10.0, 200.0, 40.0, 30.0, 200.0, 250.0, 0.85),
+            (100.0, 20.0, 20.0, 30.0, 90.0, 150.0, 0.9),
+            (100.0, 20.0, 150.0, 30.0, 120.0, 200.0, 0.85),
+            // No more than 8 MiB may be under way at all, and that is 83 % of this line, or less if it fluctuates.
+            (1000.0, 80.0, 80.0, 0.0, 50.0, 80.0, 0.75),
+            (1000.0, 80.0, 80.0, 30.0, 50.0, 80.0, 0.5),
+            (1000.0, 1.0, 1.0, 20.0, 50.0, 90.0, 0.9),
         ] {
             const CHANGES: f64 = 20.0;
             const SECONDS: f64 = 60.0;
@@ -1481,14 +1534,14 @@ mod tests {
             let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
             let takes = |bytes: usize| bytes as f64 * 8.0 / (mbits * 1e6);
             let mut way = Way::default();
-            // When the peer's confirmation of each message is here.
+            // When the peer's confirmation of each message is here. They come in order.
             let mut under_way: VecDeque<(f64, usize)> = VecDeque::new();
-            let (mut now, mut free, mut longest, mut used) = (0.0f64, 0.0f64, 0.0f64, 0usize);
+            let (mut now, mut free, mut last, mut used, mut unconfirmed) = (0.0f64, 0.0f64, 0.0f64, 0usize, 0usize);
+            let (mut waits, mut random) = (Vec::new(), 1u32);
             while now < SECONDS {
                 while under_way.front().map_or(false, |(time, _)| *time <= now) {
-                    under_way.pop_front();
+                    unconfirmed -= under_way.pop_front().unwrap().1;
                 }
-                let unconfirmed: usize = under_way.iter().map(|(_, bytes)| bytes).sum();
                 way.learn(unconfirmed, at(now));
                 if unconfirmed > way.limit(true, at(now)) {
                     now = under_way[0].0.max(now);
@@ -1497,18 +1550,24 @@ mod tests {
                 let bytes = PART_BYTES + 20;
                 way.sends(bytes, at(now));
                 free = free.max(now) + takes(bytes);
-                let round_trip_ms = if now < CHANGES { round_trip_ms } else { later_ms };
-                under_way.push_back((free + round_trip_ms / 1000.0, bytes));
+                random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                let way_ms = if now < CHANGES { round_trip_ms } else { later_ms } + fluctuates_ms * f64::from(random >> 16) / 65_536.0;
+                last = last.max(free + way_ms / 1000.0);
+                under_way.push_back((last, bytes));
+                unconfirmed += bytes;
                 if counts(now) {
-                    longest = longest.max(free - now);
+                    waits.push((free - now) * 1000.0);
                     used += bytes;
                 }
                 // Reading a piece takes a moment, too.
-                now += 0.000_1;
+                now += if mbits < 500.0 { 0.000_1 } else { 0.000_02 };
             }
+            waits.sort_by(|one, other| one.partial_cmp(other).unwrap());
+            let (mostly, longest) = (waits[waits.len() * 95 / 100], waits[waits.len() - 1]);
             let share = takes(used) / (SECONDS - 18.0);
-            let text = format!("{mbits} Mbit/s, {round_trip_ms} and then {later_ms} ms: a key waits {:.0} ms, the line is used to {:.0} %", longest * 1000.0, share * 100.0);
-            lines.push((longest * 1000.0 < longest_ms && share > least_use, text));
+            let text = format!("{mbits} Mbit/s, {round_trip_ms} and then {later_ms} ms, and up to {fluctuates_ms} more: a key waits {mostly:.0} ms, \
+                {longest:.0} at most, and the line is used to {:.0} %", share * 100.0);
+            lines.push((mostly < mostly_ms && longest < longest_ms && share > least_use, text));
         }
         let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
         assert!(lines.iter().all(|(good, _)| *good), "\n{text}");

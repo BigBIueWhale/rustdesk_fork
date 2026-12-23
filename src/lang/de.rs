@@ -653,6 +653,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("No picture", "Kein Bild"),
         ("The resolution of display {} is too high to be shown. Choose a lower one.", "Die Auflösung von Bildschirm {} ist zu hoch, um angezeigt zu werden. Wählen Sie eine niedrigere."),
         ("There is not enough memory to show display {}. Show fewer displays, or choose a lower resolution.", "Der Speicher reicht nicht, um Bildschirm {} anzuzeigen. Zeigen Sie weniger Bildschirme an oder wählen Sie eine niedrigere Auflösung."),
+        ("Too many copied files were asked for at once, so the connection was closed.", "Es wurden zu viele kopierte Dateien auf einmal angefordert, deshalb wurde die Verbindung beendet."),
         ("The remote computer is restarting. This window connects again as soon as it is back.", "Der entfernte Computer startet neu. Dieses Fenster verbindet sich von selbst wieder, sobald er zurück ist."),
         ("The connections in the tunnel have ended, because the remote computer was away for too long or has restarted. New ones work as soon as it answers.", "Die Verbindungen im Tunnel sind beendet, weil der entfernte Computer zu lange weg war oder neu gestartet hat. Neue funktionieren, sobald er antwortet."),
         ("Each line runs as soon as it is pasted.", "Jede Zeile wird ausgeführt, sobald sie eingefügt ist."),

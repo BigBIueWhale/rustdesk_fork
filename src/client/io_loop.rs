@@ -1790,7 +1790,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     let file_clipboard_egress = std::future::pending::<Option<()>>();
                     // Whatever was switched off was handled in an earlier round.
                     if let Err(err) = self.recheck_clips(&mut peer).await {
-                        log::error!("Failed to refuse a list of files to the peer: {err}");
+                        log::error!("Failed to go on with what is copied: {err}");
+                        if self.clips_out.is_flooded() {
+                            self.handler.on_error(wire::FLOODED);
+                        }
                         break;
                     }
                     let file_goes_on = self.read_jobs.iter().any(|job| job.is_read_step_ready());
@@ -2694,7 +2697,7 @@ impl<T: InvokeUiSession> Remote<T> {
     /// Gives up the rest of what is on its way if it may not be sent any more.
     async fn recheck_clips(&mut self, peer: &mut Stream) -> ResultType<()> {
         if self.clips_out.is_flooded() {
-            hbb_common::bail!("the host asked for too many pieces of files at once");
+            hbb_common::bail!(wire::FLOODED);
         }
         if self.clips_out.is_empty() {
             return Ok(());

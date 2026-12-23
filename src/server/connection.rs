@@ -6743,6 +6743,9 @@ impl Connection {
             }
             // Whatever was switched off was handled in an earlier round.
             if let Err(err) = conn.recheck_clips().await {
+                if conn.clips_out.is_flooded() {
+                    conn.send_close_reason_no_retry(wire::FLOODED).await;
+                }
                 conn.on_close(&err.to_string(), false).await;
                 break;
             }
@@ -8540,7 +8543,7 @@ impl Connection {
     /// Gives up the rest of what is on its way if it may not be sent any more.
     async fn recheck_clips(&mut self) -> ResultType<()> {
         if self.clips_out.is_flooded() {
-            bail!("the viewer asked for too many pieces of files at once");
+            bail!(wire::FLOODED);
         }
         if self.clips_out.is_empty() {
             return Ok(());

@@ -330,7 +330,7 @@ pub(crate) fn is_set_by_us(ctx: &mut Option<ClipboardContext>) -> bool {
 }
 
 /// Whether nothing is on the clipboard. This reads nothing.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "linux")))]
 fn is_empty(ctx: &mut Option<ClipboardContext>) -> bool {
     if ctx.is_none() {
         *ctx = ClipboardContext::new().ok();
@@ -1933,7 +1933,7 @@ pub mod clipboard_listener {
                             // Copied before anybody listened, so it is no news, as on X11.
                             let was_there = matches!(watcher.present(), Some(ClipboardEvent::Changed { .. }));
                             hbb_common::log::debug!("The desktop tells of copies. Something was there before: {was_there}");
-                            return Ok(Self::Wayland(WaylandMaster { watcher, handler }));
+                            return Ok(Self::Wayland(WaylandMaster { watcher, was_there, handler }));
                         }
                         // It is there and may only be slow. Through Xwayland, a session on Plasma would miss most copies.
                         Err(err @ WaylandError::WaylandCommunication(_)) => return Err(native_error(err)),
@@ -1984,19 +1984,25 @@ pub mod clipboard_listener {
 
         pub struct WaylandMaster<H> {
             watcher: Watcher,
+            was_there: bool,
             handler: H,
         }
 
         impl<H: ClipboardHandler> WaylandMaster<H> {
             fn run(&mut self) -> io::Result<()> {
-                while self.watcher.next_event().map_err(native_error)?.is_some() {
+                if self.was_there { age::begins() } else { age::begins_empty() }
+                loop {
+                    let is_there = match self.watcher.next_event().map_err(native_error)? {
+                        Some(event) => matches!(event, ClipboardEvent::Changed { .. }),
+                        None => return Ok(()),
+                    };
+                    age::changed(if is_there { change_by_somebody() } else { Change::Gone });
                     match self.handler.on_clipboard_change() {
                         CallbackResult::Next => {}
                         CallbackResult::Stop => return Ok(()),
                         CallbackResult::StopWithError(error) => return Err(error),
                     }
                 }
-                Ok(())
             }
         }
 
@@ -2129,6 +2135,7 @@ pub mod clipboard_listener {
             }
 
             fn follow(&mut self) -> io::Result<()> {
+                age::begins();
                 let mut found = self.look_back()?;
                 loop {
                     let event = match found.take() {
@@ -2347,14 +2354,10 @@ pub mod clipboard_listener {
         if is_ours { Change::Brought } else { Change::Copied }
     }
 
-    /// Whether nothing is there. The listener for X11 is told that with the change.
+    /// Whether nothing is there. The listeners for Linux are told that with the change.
+    #[cfg(not(target_os = "linux"))]
     fn is_cleared() -> bool {
-        !is_x11() && crate::clipboard::is_empty(&mut CTX.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
-    }
-
-    /// The listener for X11 finds out more about a change itself.
-    fn is_x11() -> bool {
-        cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_none()
+        crate::clipboard::is_empty(&mut CTX.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
     }
 
     const WATCH: &str = "clip-age";
@@ -2395,9 +2398,9 @@ pub mod clipboard_listener {
 
     impl ClipboardHandler for Handler {
         fn on_clipboard_change(&mut self) -> CallbackResult {
-            if !is_x11() {
-                age::changed(if is_cleared() { Change::Gone } else { change_by_somebody() });
-            }
+            // The listeners for Linux have noted it, because they know more.
+            #[cfg(not(target_os = "linux"))]
+            age::changed(if is_cleared() { Change::Gone } else { change_by_somebody() });
             CHANGES.fetch_add(1, Ordering::Relaxed);
             let mut registry = self.subscribers.lock().unwrap();
             if registry.terminal.is_some() {
@@ -2628,6 +2631,7 @@ pub mod clipboard_listener {
                         return;
                     }
                     log::debug!("Clipboard listener started");
+                    #[cfg(not(target_os = "linux"))]
                     if is_cleared() { age::begins_empty() } else { age::begins() }
                     let result = master.run();
                     age::ends();

@@ -112,14 +112,6 @@ impl Clipboard {
 		}
 	}
 
-	pub(crate) fn is_empty(&self) -> bool {
-		match self {
-			Self::X11(clipboard) => clipboard.is_empty(),
-			#[cfg(feature = "wayland-data-control")]
-			Self::WlDataControl(_) => wayland::is_empty(),
-		}
-	}
-
 	pub(crate) fn new() -> Result<Self, Error> {
 		#[cfg(feature = "wayland-data-control")]
 		{

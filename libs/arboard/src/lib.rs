@@ -212,7 +212,9 @@ impl Clipboard {
 		self.platform.is_set_by_us(mark)
 	}
 
-	/// Whether nothing at all is there, as far as the system says it. This reads nothing.
+	/// Whether nothing at all is there, as far as the system says it. This reads nothing. On Linux, whoever
+	/// listens for changes is told that with the change.
+	#[cfg(any(windows, target_os = "macos"))]
 	pub fn is_empty(&mut self) -> bool {
 		self.platform.is_empty()
 	}

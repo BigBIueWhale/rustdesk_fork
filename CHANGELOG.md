@@ -19,7 +19,8 @@ is back, the session goes on where it was: picture, files, terminal, tunnels, a 
 
 **Files.** Copying works to and from every place that the account may use: FAT, exFAT, NTFS, network drives, linked folders. Folders can have any
 size and depth. One bad file no longer ends the job, an interrupted copy goes on, and nothing is replaced without a question. Thousands of small
-files no longer wait for each other, also over a slow connection.
+files no longer wait for each other, also over a slow connection. After a power failure on either side the transfer goes on, and a file that has
+its name has its content. On a Windows computer, sticks with FAT and exFAT work now, too.
 
 **Copy and paste.** Clips up to 256 MiB, any number of files, what you had copied on your own computer before connecting, and from one remote
 computer to the next. A large clip no longer ends the session. A paste waits for the copy that belongs to it. Before several lines go to a

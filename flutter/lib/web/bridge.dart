@@ -21,6 +21,13 @@ enum WakeOutcome {
   Failed
 }
 
+class WakeAnswer {
+  const WakeAnswer({required this.outcome, required this.reason});
+
+  final WakeOutcome outcome;
+  final String reason;
+}
+
 enum RecordingSettingOutcome { Applied, Denied, Failed, Uncertain }
 
 class RecordingSettingChange {

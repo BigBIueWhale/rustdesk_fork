@@ -4,12 +4,13 @@
 
 #include "wayland_shortcuts_inhibit.h"
 
-#if defined(GDK_WINDOWING_WAYLAND) && defined(HAS_KEYBOARD_SHORTCUTS_INHIBIT)
+#if defined(GDK_WINDOWING_WAYLAND) && defined(HAS_WAYLAND_PROTOCOLS)
 
 #include <cstring>
 #include <gdk/gdkwayland.h>
 #include <wayland-client.h>
 #include "keyboard-shortcuts-inhibit-unstable-v1-client-protocol.h"
+#include "wayland_loan.h"
 
 // Data structure to hold inhibitor state for each window
 typedef struct {
@@ -20,6 +21,7 @@ typedef struct {
 // Cleanup function for ShortcutsInhibitData
 static void shortcuts_inhibit_data_free(gpointer data) {
   ShortcutsInhibitData* inhibit_data = static_cast<ShortcutsInhibitData*>(data);
+  wayland::settle(reinterpret_cast<void**>(&inhibit_data->inhibitor));
   if (inhibit_data->inhibitor != NULL) {
     zwp_keyboard_shortcuts_inhibitor_v1_destroy(inhibit_data->inhibitor);
   }
@@ -71,6 +73,17 @@ static const struct zwp_keyboard_shortcuts_inhibitor_v1_listener inhibitor_liste
 
 // Forward declaration
 static void uninhibit_keyboard_shortcuts(GtkWindow* window);
+
+static void inhibit_keyboard_shortcuts(GtkWindow* window);
+
+// The program has hung so long that the desktop got its shortcuts back, and goes on now.
+static void on_shortcuts_lost(void* data) {
+  GtkWindow* window = GTK_WINDOW(data);
+  uninhibit_keyboard_shortcuts(window);
+  if (gtk_window_has_toplevel_focus(window)) {
+    inhibit_keyboard_shortcuts(window);
+  }
+}
 
 // Inhibit keyboard shortcuts on Wayland for a specific window
 static void inhibit_keyboard_shortcuts(GtkWindow* window) {
@@ -151,6 +164,13 @@ static void inhibit_keyboard_shortcuts(GtkWindow* window) {
 
   wl_display_roundtrip(wl_display);
   wl_registry_destroy(registry);
+
+  wayland::lend(
+      reinterpret_cast<void**>(&inhibit_data->inhibitor),
+      [](void* inhibitor) {
+        zwp_keyboard_shortcuts_inhibitor_v1_destroy(static_cast<zwp_keyboard_shortcuts_inhibitor_v1*>(inhibitor));
+      },
+      on_shortcuts_lost, window);
 
   // Associate the inhibit data with the window for cleanup on destroy
   g_object_set_data_full(G_OBJECT(window), "shortcuts-inhibit-data",
@@ -241,4 +261,4 @@ void wayland_shortcuts_inhibit_init_for_subwindow(void* view) {
   }
 }
 
-#endif  // defined(GDK_WINDOWING_WAYLAND) && defined(HAS_KEYBOARD_SHORTCUTS_INHIBIT)
+#endif  // defined(GDK_WINDOWING_WAYLAND) && defined(HAS_WAYLAND_PROTOCOLS)

@@ -6,6 +6,16 @@
 
 #include <gtk/gtkx.h>
 
+// The program knows a way that works on Wayland too, if it has one (wayland_raise.cc).
+static void raise_window(GtkWindow* window) {
+  auto raise = reinterpret_cast<void (*)(GtkWindow*, gboolean)>(g_object_get_data(G_OBJECT(window), "rustdesk-raise"));
+  if (raise != nullptr) {
+    raise(window, TRUE);
+  } else {
+    gtk_window_present(window);
+  }
+}
+
 BaseFlutterWindow::BaseFlutterWindow() {
 }
 
@@ -71,7 +81,7 @@ void BaseFlutterWindow::Focus() {
     return;
   }
   gtk_window_deiconify(window);
-  gtk_window_present(window);
+  raise_window(window);
 }
 
 void BaseFlutterWindow::SetFullscreen(bool fullscreen) {

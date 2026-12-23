@@ -16,6 +16,7 @@ class _NativeMouse implements RustdeskImpl {
   final messages = <(SessionID, Map<String, dynamic>)>[];
   final cursor = <(int, int)>[];
   final unexpected = <Symbol>[];
+  var isWayland = false;
 
   @override
   dynamic noSuchMethod(Invocation call) {
@@ -23,7 +24,7 @@ class _NativeMouse implements RustdeskImpl {
       case #translate:
         return call.namedArguments[#name];
       case #mainCurrentIsWayland:
-        return false;
+        return isWayland;
       case #versionToNumber:
         return 1;
       case #sessionSendMouse:
@@ -69,7 +70,7 @@ void main() {
     model = RelativeMouseModel(
       getSessionId: () => session, enabled: enabled,
       keyboardPerm: () => allowed, isViewCamera: () => camera,
-      peerVersion: () => '1.4.7', peerPlatform: () => 'Windows',
+      peerVersion: () => '1.4.7',
       modify: (message) => message,
       getPointerInsideImage: () => inside,
       setPointerInsideImage: (value) => inside = value,
@@ -238,5 +239,103 @@ void main() {
     await tester.pump();
     expect(enabled.value, isTrue);
     expect(native.enables, [session]);
+  });
+
+  testWidgets('relative mouse on Wayland holds the pointer and never moves it', (tester) async {
+    const host = MethodChannel('org.rustdesk.rustdesk/host');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final asked = <String>[];
+    var canHold = false;
+    native.isWayland = true;
+    messenger.setMockMethodCallHandler(host, (call) async {
+      asked.add(call.method);
+      return canHold;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(host, null));
+    Future<void> move(double dx, double dy) => messenger.handlePlatformMessage(host.name,
+        host.codec.encodeMethodCall(MethodCall('onMouseDelta', {'dx': dx, 'dy': dy})), (_) {});
+    Iterable<Map<String, dynamic>> moves() => native.messages.map((entry) => entry.$2)
+        .where((message) => message['type'] == 'move_relative' && !message.containsKey('relative_mouse_mode'));
+
+    await begin(tester);
+    expect(enabled.value, isFalse, reason: 'this desktop cannot hold it');
+
+    canHold = true;
+    await begin(tester);
+    expect(enabled.value, isTrue);
+    await move(1.5, -0.25);
+    await move(0.75, -0.25);
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(moves(), [{'type': 'move_relative', 'x': '2', 'y': '0'}]);
+    await move(0, -0.5);
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(moves().last, {'type': 'move_relative', 'x': '0', 'y': '-1'});
+    await model.sendRelativeMouseButton({'type': 'mousedown', 'buttons': 1});
+    expect(native.messages.last.$2['type'], 'down');
+
+    model.setRelativeMouseMode(false);
+    await tester.pump();
+    expect(asked, ['enableNativeRelativeMouseMode', 'enableNativeRelativeMouseMode', 'disableNativeRelativeMouseMode']);
+    // The window has let the pointer go by itself.
+    await begin(tester);
+    expect(enabled.value, isTrue);
+    for (var time = 0; time < 2; time++) {
+      await messenger.handlePlatformMessage(host.name,
+          host.codec.encodeMethodCall(const MethodCall('onMouseReleased')), (_) {});
+      expect(enabled.value, isFalse);
+    }
+    expect(native.messages.where((entry) => entry.$2['relative_mouse_mode'] == '0'), hasLength(2));
+    expect(native.cursor, isEmpty);
+    expect(frames, isEmpty);
+  });
+
+  testWidgets('a pointer that nobody wants any more is not held', (tester) async {
+    const host = MethodChannel('org.rustdesk.rustdesk/host');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var isHeld = false;
+    var answers = <Completer<void>>[];
+    native.isWayland = true;
+    messenger.setMockMethodCallHandler(host, (call) async {
+      isHeld = call.method == 'enableNativeRelativeMouseMode';
+      if (!isHeld) return null;
+      final answer = Completer<void>();
+      answers.add(answer);
+      await answer.future;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(host, null));
+
+    // Off again before the desktop has answered.
+    await begin(tester);
+    model.setRelativeMouseMode(false);
+    answers.single.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(isHeld, isFalse);
+    expect(enabled.value, isFalse);
+
+    // Off and on again: the newer request keeps the pointer.
+    answers = [];
+    await begin(tester);
+    model.setRelativeMouseMode(false);
+    await begin(tester);
+    answers[0].complete();
+    await tester.pump();
+    answers[1].complete();
+    await tester.pump();
+    await tester.pump();
+    expect(isHeld, isTrue);
+    expect(enabled.value, isTrue);
+
+    // The session has ended meanwhile, and the next one can have it.
+    model.setRelativeMouseMode(false);
+    await tester.pump();
+    answers = [];
+    await begin(tester);
+    model.dispose();
+    answers.single.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(isHeld, isFalse);
   });
 }

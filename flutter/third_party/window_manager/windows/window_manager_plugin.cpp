@@ -387,6 +387,9 @@ void WindowManagerPlugin::HandleMethodCall(
   } else if (method_name.compare("showMinimized") == 0) {
     window_manager->ShowMinimized();
     result->Success(flutter::EncodableValue(true));
+  } else if (method_name.compare("showUnasked") == 0) {
+    window_manager->ShowUnasked();
+    result->Success(flutter::EncodableValue(true));
   } else if (method_name.compare("restore") == 0) {
     window_manager->Restore();
     result->Success(flutter::EncodableValue(true));

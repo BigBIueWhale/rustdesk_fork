@@ -13,6 +13,7 @@ import '../common.dart';
 import '../desktop/pages/server_page.dart' as desktop;
 import '../desktop/pages/desktop_home_page.dart' show setPasswordDialog;
 import '../desktop/widgets/tabbar_widget.dart';
+import '../desktop/widgets/unasked_window.dart';
 import '../mobile/pages/server_page.dart';
 import 'android_service_ui_state.dart';
 import 'model.dart';
@@ -879,9 +880,12 @@ class ServerModel with ChangeNotifier {
           _askAboutVoiceCalls();
         } else if (current.incomingVoiceCall &&
             (!wasIncoming || previousCallId != current.voiceCallId)) {
-          // Has incoming phone call, let's set the window on top.
-          Future.delayed(Duration.zero, () {
-            windowOnTop(null);
+          Future.delayed(Duration.zero, () async {
+            await unaskedWindow.show(mayTakeKeyboard: true);
+            // Whoever writes to another viewer just now goes on with that.
+            if (parent.target?.chatModel.inputNode.hasFocus != true) {
+              jumpTo(client.id);
+            }
           });
         }
         notifyListeners();

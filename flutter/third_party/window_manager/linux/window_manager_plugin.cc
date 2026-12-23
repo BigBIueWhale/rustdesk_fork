@@ -92,8 +92,18 @@ static FlMethodResponse* set_prevent_close(WindowManagerPlugin* self,
   return FL_METHOD_RESPONSE(fl_method_success_response_new(result));
 }
 
+// The program knows a way that works on Wayland too, if it has one (wayland_raise.cc).
+static void raise_window(GtkWindow* window, gboolean may_take_keyboard = TRUE) {
+  auto raise = reinterpret_cast<void (*)(GtkWindow*, gboolean)>(g_object_get_data(G_OBJECT(window), "rustdesk-raise"));
+  if (raise != nullptr) {
+    raise(window, may_take_keyboard);
+  } else {
+    gtk_window_present(window);
+  }
+}
+
 static FlMethodResponse* focus(WindowManagerPlugin* self) {
-  gtk_window_present(get_window(self));
+  raise_window(get_window(self));
   g_autoptr(FlValue) result = fl_value_new_bool(true);
   return FL_METHOD_RESPONSE(fl_method_success_response_new(result));
 }
@@ -165,6 +175,29 @@ static FlMethodResponse* minimize(WindowManagerPlugin* self) {
   return FL_METHOD_RESPONSE(fl_method_success_response_new(result));
 }
 
+static FlMethodResponse* show_unasked(WindowManagerPlugin* self, FlValue* args) {
+  GtkWindow* window = get_window(self);
+  const bool may_take_keyboard = fl_value_get_bool(fl_value_lookup_string(args, "mayTakeKeyboard"));
+#ifdef GDK_WINDOWING_WAYLAND
+  if (GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(GTK_WIDGET(window)))) {
+    if (may_take_keyboard) gtk_window_deiconify(window);
+    raise_window(window, may_take_keyboard);
+    return FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  }
+#endif
+  if (!may_take_keyboard) {
+    // Some window managers, as that of Xfce, give the keyboard to every window that is no longer minimized.
+    gtk_window_set_urgency_hint(window, TRUE);
+    return FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  }
+  gtk_window_set_focus_on_map(window, FALSE);
+  gtk_window_deiconify(window);
+  gtk_widget_show(GTK_WIDGET(window));
+  gdk_window_raise(gtk_widget_get_window(GTK_WIDGET(window)));
+  gtk_window_set_focus_on_map(window, TRUE);
+  return FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+}
+
 static FlMethodResponse* show_minimized(WindowManagerPlugin* self) {
   // In this order GTK asks for the minimized state when it maps the window.
   gtk_window_iconify(get_window(self));
@@ -202,7 +235,7 @@ static FlMethodResponse* undock(WindowManagerPlugin* self) {
 
 static FlMethodResponse* restore(WindowManagerPlugin* self) {
   gtk_window_deiconify(get_window(self));
-  gtk_window_present(get_window(self));
+  raise_window(get_window(self));
   g_autoptr(FlValue) result = fl_value_new_bool(true);
   return FL_METHOD_RESPONSE(fl_method_success_response_new(result));
 }
@@ -877,6 +910,8 @@ static void window_manager_plugin_handle_method_call(
     response = is_focused(self);
   } else if (g_strcmp0(method, "show") == 0) {
     response = show(self);
+  } else if (g_strcmp0(method, "showUnasked") == 0) {
+    response = show_unasked(self, args);
   } else if (g_strcmp0(method, "hide") == 0) {
     response = hide(self);
   } else if (g_strcmp0(method, "isVisible") == 0) {
@@ -1008,11 +1043,21 @@ static void window_manager_plugin_class_init(WindowManagerPluginClass* klass) {
 
 static void window_manager_plugin_init(WindowManagerPlugin* self) {}
 
+static gboolean handle_in_main_loop(gpointer data) {
+  auto* call = FL_METHOD_CALL(data);
+  window_manager_plugin_handle_method_call(
+      WINDOW_MANAGER_PLUGIN(g_object_get_data(G_OBJECT(call), "plugin")), call);
+  return G_SOURCE_REMOVE;
+}
+
+// Flutter also calls this in the middle of drawing: while it waits for a picture of the right size, it does what else is due
+// (fl_compositor_opengl_render in 3.47.9). A window that is hidden or made just then takes the GL context away from it, and the
+// program aborts. So every call waits for its turn in the main loop, which does not run meanwhile. Their order stays.
 static void method_call_cb(FlMethodChannel* channel,
                            FlMethodCall* method_call,
                            gpointer user_data) {
-  WindowManagerPlugin* plugin = WINDOW_MANAGER_PLUGIN(user_data);
-  window_manager_plugin_handle_method_call(plugin, method_call);
+  g_object_set_data_full(G_OBJECT(method_call), "plugin", g_object_ref(user_data), g_object_unref);
+  g_idle_add_full(G_PRIORITY_DEFAULT, handle_in_main_loop, g_object_ref(method_call), g_object_unref);
 }
 
 void _emit_event(WindowManagerPlugin* plugin, const char* event_name) {
@@ -1049,6 +1094,7 @@ void on_window_destroy(GtkWidget* widget, gpointer data) {
 }
 
 gboolean on_window_focus(GtkWidget* widget, GdkEvent* event, gpointer data) {
+  gtk_window_set_urgency_hint(GTK_WINDOW(widget), FALSE);
   WindowManagerPlugin* plugin = WINDOW_MANAGER_PLUGIN(data);
   _emit_event(plugin, "focus");
   return false;

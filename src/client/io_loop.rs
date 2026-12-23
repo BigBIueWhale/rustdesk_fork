@@ -1293,7 +1293,6 @@ fn read_initial_clipboard(
         use crate::clipboard_file::unix_file_clip;
         let newest = crate::clipboard::newest_copy();
         let files = crate::clipboard::check_clipboard_files(&mut None, ClipboardSide::Client, false);
-        #[cfg(target_os = "macos")]
         let files = files.filter(|urls| !crate::clipboard::is_file_url_set_by_rustdesk(urls));
         if let Some(files) = files {
             match clipboard::platform::unix::serv_files::list_local_files(&files) {

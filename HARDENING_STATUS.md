@@ -298,8 +298,10 @@ control only. (tested on Linux; read elsewhere)
   seconds; elsewhere tested or compiled)
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
-- The window that shows the incoming sessions opens in the taskbar. It covers nothing and does not take the keyboard; a message
-  or a call brings it to the front.
+- The window that shows the incoming sessions opens in the taskbar. It covers nothing and does not take the keyboard. A message
+  or a call brings it to the front. Desktops of Linux may give it the keyboard with that, so there a message only marks its icon.
+  In either case nothing in it takes keys until its owner clicks into it or comes back to it: what he types into another program,
+  perhaps a password, never goes to the viewer. (tested; used with Plasma 6.6 on Wayland and with Xfce)
 - While the network is away, the viewer tries to connect twice in a second, and more and more seldom after a minute, down to
   every 15 seconds after half an hour. (read) All connections of a tunnel together make three mistakes if the password was
   changed, or some more if a round trip takes longer than half a second. (three: tested) So do all programs that use a tunnel at
@@ -626,9 +628,16 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - Wayland with Plasma 6: the same, at SDDM's login screen on Wayland and on X11, also when accounts are switched and after a logout or restart
   from Plasma's own menu, with sound, and without a question to anybody at the computer. (used with Kubuntu 26.04, KWin 6.6, in a virtual machine)
 - KWin keeps a changed resolution for good. If the desktop or the computer ends during a session, the monitor gets its own one back at the next login,
-  with its refresh rate. Another monitor, or one that somebody has set since, is left alone. (tested)
+  with its refresh rate. (used: a logout and a power cut in the middle of a session) Another monitor, or one that somebody has set since, is left
+  alone. (tested)
 - A viewer on Wayland: typing with an English, a German and a Hebrew layout, AltGr, dead keys, a held key, the shortcuts of the desktop, full
-  screen, and text, pictures and folders in both directions. What is typed at the viewer's own lock screen stays there. (used with Plasma 6.6)
+  screen, a turned monitor at 150 %, a call, and text, pictures and folders in both directions. What is typed at the viewer's own lock screen stays
+  there. (used with Plasma 6.6)
+- The relative mouse of a viewer on Wayland: the desktop holds the pointer in place and tells how the mouse moves. Ctrl+Alt frees it, also when
+  the host hangs, and it is free when the viewer dies. It works towards Linux computers too, from every viewer. (used with Plasma 6.6, towards
+  and from X11)
+- When the viewer itself hangs on Wayland, the desktop gets the pointer and its own shortcuts back after about five seconds. (used with Plasma 6.6,
+  with a main thread that was halted) If its whole process is halted, it keeps both.
 - "Restart remote device" restarts at once, also when a program with an unsaved document holds the shutdown up. The service does it. If the
   computer is still there after 90 seconds, the viewer says so. (used on Wayland; on X11 the part of the service was tried)
 - Only an update by `apt` or `dpkg` is not cut off: the restart waits for it, ten minutes at most, and the viewer says so. (used on Wayland)
@@ -647,8 +656,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   the viewer and the log say which card, driver and format it was.
 - Wayland, not tried yet: Plasma 6.3 of Debian 13, Plasma's own login manager, and other desktops than GNOME and Plasma. Changing the resolution
   is built for these two only.
-- A viewer on Wayland, not tried yet: GNOME since the keyboard works there, the pointer in a window on a scaled monitor, a call. The relative mouse
-  is not offered, because no program may move the pointer on Wayland.
+- A viewer on Wayland, not tried yet: GNOME since the keyboard works there, and the relative mouse towards Windows.
 - Plasma lets a real computer sleep after 15 minutes without a user, also on mains power, and GNOME does so in some distributions. Nobody can
   connect then. The owner has to switch it off once; the guide says how. (read)
 - "Show my cursor" draws the pointer on a Linux computer without the name beside it, if neither Courier New nor Arial is installed.

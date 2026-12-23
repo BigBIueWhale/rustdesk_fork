@@ -90,6 +90,23 @@ void main() {
         ['peer-0', for (var i = 17; i < 80; i++) 'peer-$i']);
   });
 
+  test('a draft waits for its own conversation and goes to nobody else', () {
+    final model = _historyModel();
+    final keys = [MessageKey('first', 1), MessageKey('second', 2)];
+    model.changeCurrentKey(keys[0]);
+    model.textController.text = 'for the first';
+    // As when a call of the second one changes the tab.
+    model.changeCurrentKey(keys[1]);
+    expect(model.textController.text, isEmpty);
+    model.textController.text = 'for the second';
+    model.changeCurrentKey(keys[0]);
+    expect(model.textController.text, 'for the first');
+    model.changeCurrentKey(keys[0]);
+    expect(model.textController.text, 'for the first');
+    model.changeCurrentKey(keys[1]);
+    expect(model.textController.text, 'for the second');
+  });
+
   test('chat recently updated history survives conversation eviction', () {
     final model = _historyModel();
     for (var i = 0; i < 64; i++) {

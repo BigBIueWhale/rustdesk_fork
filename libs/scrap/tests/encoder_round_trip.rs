@@ -109,8 +109,9 @@ fn difference(case: &Case, content: Content, qualities: [f32; 2]) -> f64 {
             }
         }
     }
-    // After a picture of noise, which is much larger than it should be, the encoder leaves out the next ones.
-    let least = if let Content::Noise = content { 1 } else { 4 };
+    // After a picture that is much larger than it should be the encoder leaves out the next ones. That is so with noise, and in the
+    // smallest sizes, for which it has hardly any bits.
+    let least = if width < 64 || matches!(content, Content::Noise) { 1 } else { 4 };
     assert!(pictures >= least, "{}: only {} pictures", name, pictures);
     worst
 }

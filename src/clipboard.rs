@@ -371,7 +371,12 @@ pub(crate) fn read_for_viewer(ctx: &mut Option<ClipboardContext>) -> Option<Mess
     read_clipboard_message(ctx, ClipboardSide::Host, true).map(|(msg, _)| msg)
 }
 
-/// Whether files of this computer are on the clipboard. This reads nothing.
+/// Whether nothing is on the clipboard. Not for the host itself, see `has_local_files`.
+#[cfg(target_os = "windows")]
+pub(crate) fn has_nothing() -> bool { is_empty(&mut None) }
+
+/// Whether files of this computer are on the clipboard. This reads nothing. The host itself must not ask: it runs as
+/// the system, and to that Windows shows a clipboard with files as an empty one. Its connection manager can.
 #[cfg(target_os = "windows")]
 pub(crate) fn has_local_files() -> bool {
     use winapi::um::winuser::{IsClipboardFormatAvailable, CF_HDROP};
@@ -2499,6 +2504,11 @@ pub mod clipboard_listener {
     /// Whether nothing is there. The listeners for Linux are told that with the change.
     #[cfg(not(target_os = "linux"))]
     fn is_cleared() -> bool {
+        // Windows shows only text to the system, as which the host runs. So it cannot say that nothing is there.
+        #[cfg(target_os = "windows")]
+        if crate::platform::is_root() {
+            return false;
+        }
         crate::clipboard::is_empty(&mut CTX.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
     }
 

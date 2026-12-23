@@ -1453,17 +1453,20 @@ where
     }
 
     /// Tells the viewer about files that were copied before it came. It has asked for them: they must not
-    /// replace something newer that was copied there.
+    /// replace something newer that was copied there. Returns whether there are any.
     #[cfg(target_os = "windows")]
-    fn announce_copied_files(&self) {
+    fn announce_copied_files(&self) -> bool {
         let takes_files = self.file_transfer_enabled && self.file_transfer_enabled_peer;
-        if !takes_files || !self.client_owner.as_ref().map_or(false, |o| o.cliprdr_route.is_some()) {
-            return;
+        let has_route = self.client_owner.as_ref().map_or(false, |o| o.cliprdr_route.is_some());
+        if !takes_files || !has_route || !crate::clipboard::has_local_files() {
+            return false;
         }
         let conn_id = self.conn_id;
-        if let Err(error) = ContextSend::proc(|context| Ok(context.announce_files(conn_id)?)) {
+        let announced = ContextSend::proc(|context| Ok(context.announce_files(conn_id)?));
+        if let Err(error) = &announced {
             log::error!("failed to announce the copied files to {conn_id}: {error}");
         }
+        announced.is_ok()
     }
 
     async fn run(&mut self) {
@@ -1838,7 +1841,15 @@ where
                                     }
                                 }
                                 #[cfg(target_os = "windows")]
-                                Data::AnnounceCopiedFiles => self.announce_copied_files(),
+                                Data::AnnounceCopiedFiles => {
+                                    if !self.announce_copied_files() {
+                                        let is_empty = crate::clipboard::has_nothing();
+                                        if let Err(error) = self.send_response(Data::NoCopiedFiles { is_empty }, None).await {
+                                            log::error!("the host does not learn that there are no files: {error}");
+                                            break;
+                                        }
+                                    }
+                                }
                                 Data::VoiceCallEvent(event) => {
                                     let Some(owner) = self.client_owner.as_ref().map(CmClientTaskOwner::owner) else {
                                         log::warn!("Rejected CM voice event before client-registry admission");

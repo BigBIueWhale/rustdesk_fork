@@ -248,6 +248,35 @@ async fn a_viewer_without_a_codec_is_told_once() {
     assert!(next_message(&mut peer).await.is_none());
 }
 
+/// The host itself runs as the system, and Windows shows it a clipboard with files as an empty one. So it asks the
+/// connection manager first, and only then for text and pictures.
+#[cfg(target_os = "windows")]
+#[tokio::test]
+async fn the_manager_looks_for_files_before_the_viewer_gets_a_clip() {
+    use crate::clipboard::wire;
+    let (mut conn, _mailboxes, mut peer) = connection(6_400_011).await;
+    conn.authorized = true;
+    conn.enter_registry(raii::AuthedConnID::published_for_test(6_400_011, AuthConnType::Remote));
+    (conn.clipboard, conn.file, conn.keyboard, conn.services_subed) = (true, true, true, true);
+    let mut queue = conn.start_cm_ipc_para.take().unwrap().rx_to_cm;
+    let wanted = wire::news(clipboard_news::Kind::Wanted);
+    // Nothing is there at all, and the viewer sends its own clip.
+    assert!(conn.on_message(wanted.clone()).await);
+    assert!(matches!(queue.try_recv(), Ok(ipc::Data::AnnounceCopiedFiles)));
+    assert!(wire::age_of_copy(&next_message(&mut peer).await.unwrap()).is_some());
+    conn.on_no_copied_files(true).await;
+    assert!(wire::is_nothing(&next_message(&mut peer).await.unwrap()));
+    // Something else is there, for which the thread of the clipboard asks.
+    assert!(conn.on_message(wanted).await);
+    assert!(wire::age_of_copy(&next_message(&mut peer).await.unwrap()).is_some());
+    conn.on_no_copied_files(false).await;
+    assert!(next_message(&mut peer).await.is_none());
+    assert!(crate::server::clipboard_service::is_asked_by(6_400_011));
+    // The files were offered without a question. There are none any more.
+    conn.on_no_copied_files(false).await;
+    assert!(wire::is_nothing(&next_message(&mut peer).await.unwrap()));
+}
+
 /// The files that a viewer copies while there is no connection manager wait in the session, because it alone
 /// knows whether something else was copied after them.
 #[cfg(target_os = "windows")]

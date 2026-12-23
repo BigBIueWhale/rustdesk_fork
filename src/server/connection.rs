@@ -4886,6 +4886,9 @@ pub struct Connection {
     /// When the copy was made that the viewer has announced. A large one needs minutes to arrive.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     announced_copy: Option<age::Copied>,
+    /// The viewer has asked for the clip, and the connection manager looks whether it is files.
+    #[cfg(target_os = "windows")]
+    wants_clip: bool,
     /// When the viewer has logged in.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     login_time: age::Copied,
@@ -6531,6 +6534,8 @@ impl Connection {
             clips_in: wire::Inbox::new(clip_gate.clone()),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             announced_copy: None,
+            #[cfg(target_os = "windows")]
+            wants_clip: false,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             login_time: age::just_now(),
             clip_gate,
@@ -6983,6 +6988,8 @@ impl Connection {
                             }
                             conn.on_cm_clip(clip).await;
                         }
+                        #[cfg(target_os = "windows")]
+                        ipc::Data::NoCopiedFiles { is_empty } => conn.on_no_copied_files(is_empty).await,
                         // R-X9 (slices 2-4): the CM `DataPortableService::RequestStart` ->
                         // start_portable_service handler is excised — the portable SYSTEM
                         // helper is gone. Such a message now falls through to the catch-all
@@ -8643,16 +8650,29 @@ impl Connection {
         // It may take a while.
         self.send(wire::news(clipboard_news::Kind::Copied)).await;
         #[cfg(target_os = "windows")]
-        if self.file_transfer_enabled() && crate::clipboard::has_local_files() {
-            // The connection manager has the files, and announces them like a new copy.
+        {
+            // The connection manager announces files like a new copy. The host itself does not see them.
+            self.wants_clip = true;
             self.send_to_cm(ipc::Data::AnnounceCopiedFiles).await;
-            return;
         }
-        #[cfg(feature = "unix-file-copy-paste")]
-        let files = self.can_sub_file_clipboard_service() && crate::is_support_file_copy_paste(&self.lr.version);
-        #[cfg(not(feature = "unix-file-copy-paste"))]
-        let files = false;
-        super::clipboard_service::answer_with_clip(self.inner.id(), files);
+        #[cfg(not(target_os = "windows"))]
+        {
+            #[cfg(feature = "unix-file-copy-paste")]
+            let files = self.can_sub_file_clipboard_service() && crate::is_support_file_copy_paste(&self.lr.version);
+            #[cfg(not(feature = "unix-file-copy-paste"))]
+            let files = false;
+            super::clipboard_service::answer_with_clip(self.inner.id(), files);
+        }
+    }
+
+    /// The connection manager has looked for files.
+    #[cfg(target_os = "windows")]
+    async fn on_no_copied_files(&mut self, is_empty: bool) {
+        if std::mem::take(&mut self.wants_clip) && !is_empty {
+            super::clipboard_service::answer_with_clip(self.inner.id(), false);
+        } else {
+            self.send(wire::news(clipboard_news::Kind::Nothing)).await;
+        }
     }
 
     /// Copying files was switched on. What was copied here during the session comes now. The viewer hears how old
@@ -8660,7 +8680,7 @@ impl Connection {
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
     async fn offer_files_copied_meanwhile(&mut self) {
         #[cfg(target_os = "windows")]
-        let may_have = self.can_sub_clipboard_service() && self.file_transfer_enabled() && crate::clipboard::has_local_files();
+        let may_have = self.can_sub_clipboard_service() && self.file_transfer_enabled();
         #[cfg(feature = "unix-file-copy-paste")]
         let may_have = self.can_sub_file_clipboard_service() && crate::is_support_file_copy_paste(&self.lr.version);
         // At the login, the viewer asks if it wants something.
@@ -8670,7 +8690,10 @@ impl Connection {
         let Some(age) = age::of_clip_since(&self.login_time) else { return };
         self.send(wire::news_of_copy(age)).await;
         #[cfg(target_os = "windows")]
-        self.send_to_cm(ipc::Data::AnnounceCopiedFiles).await;
+        {
+            self.wants_clip = false;
+            self.send_to_cm(ipc::Data::AnnounceCopiedFiles).await;
+        }
         #[cfg(feature = "unix-file-copy-paste")]
         super::clipboard_service::offer_files(self.inner.id());
     }

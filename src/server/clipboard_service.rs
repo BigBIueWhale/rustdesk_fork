@@ -42,6 +42,11 @@ pub(super) fn answer_with_clip(conn_id: i32, files: bool) {
     wake_answerer();
 }
 
+#[cfg(all(test, target_os = "windows"))]
+pub(super) fn is_asked_by(conn_id: i32) -> bool {
+    take_wanted().iter().any(|(id, ..)| *id == conn_id)
+}
+
 /// In a function of its own, because the head of a loop would hold the lock until the end of the loop.
 fn take_wanted() -> Vec<(i32, Wanted, Instant)> {
     std::mem::take(&mut *WANTED.lock().unwrap())

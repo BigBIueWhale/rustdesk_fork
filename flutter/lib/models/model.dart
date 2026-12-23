@@ -2770,6 +2770,9 @@ class CanvasModel with ChangeNotifier {
   double get y => _y;
   double get scale => _scale;
   double get devicePixelRatio => _devicePixelRatio;
+
+  // Through the binding, so that a test can move the window to another monitor.
+  ui.FlutterView get _view => WidgetsBinding.instance.platformDispatcher.implicitView!;
   Size get size => _size;
   ScrollStyle get scrollStyle => _scrollStyle;
   int get edgeScrollEdgeThickness => _edgeScrollEdgeThickness;
@@ -2808,7 +2811,7 @@ class CanvasModel with ChangeNotifier {
       isDesktop ? windowBorderWidth + kDragToResizeAreaPadding.bottom : 0;
 
   Size getSize() {
-    final mediaData = MediaQueryData.fromView(ui.window);
+    final mediaData = MediaQueryData.fromView(_view);
     final size = mediaData.size;
     // If minimized, w or h may be negative here.
     double w = size.width - leftToEdge - rightToEdge;
@@ -2848,7 +2851,7 @@ class CanvasModel with ChangeNotifier {
   double getAdjustY() {
     final bottom =
         parent.target?.cursorModel.keyHelpToolsRectToAdjustCanvas?.bottom ?? 0;
-    return max(bottom - MediaQueryData.fromView(ui.window).padding.top, 0);
+    return max(bottom - MediaQueryData.fromView(_view).padding.top, 0);
   }
 
   updateSize() => _size = getSize();
@@ -2992,7 +2995,8 @@ class CanvasModel with ChangeNotifier {
       displayHeight: displayHeight,
     );
     if (style != kRemoteViewStyleCustom) {
-      if (_lastViewStyle == viewStyle) return true;
+      // On a monitor with another scale, a window of the same size shows the original size differently.
+      if (_lastViewStyle == viewStyle && _devicePixelRatio == _view.devicePixelRatio) return true;
       nextScale = viewStyle.scale;
     }
 
@@ -3004,7 +3008,7 @@ class CanvasModel with ChangeNotifier {
     _lastViewStyle = viewStyle;
     _scale = nextScale;
 
-    _devicePixelRatio = ui.window.devicePixelRatio;
+    _devicePixelRatio = _view.devicePixelRatio;
     if (kIgnoreDpi) {
       if (style == kRemoteViewStyleOriginal) {
         _scale = 1.0 / _devicePixelRatio;
@@ -3560,7 +3564,7 @@ class CanvasModel with ChangeNotifier {
   // For reset canvas to the last view style
   reset() {
     _scale = _lastViewStyle.scale;
-    _devicePixelRatio = ui.window.devicePixelRatio;
+    _devicePixelRatio = _view.devicePixelRatio;
     if (kIgnoreDpi && _lastViewStyle.style == kRemoteViewStyleOriginal) {
       _scale = 1.0 / _devicePixelRatio;
     }

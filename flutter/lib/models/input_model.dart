@@ -420,6 +420,11 @@ class InputModel {
 
   bool _pointerMovedAfterEnter = false;
   bool _pointerInsideImage = false;
+  // On the picture or on a control that lies on it, and the menus of the bar over the picture that are open.
+  bool _pointerOnSession = false;
+  final Set<Object> _openMenus = {};
+  /// Called when the last menu has closed and the keys belong to the session again.
+  VoidCallback? onKeyboardReturned;
 
   // mouse
   final isPhysicalMouse = false.obs;
@@ -1250,18 +1255,41 @@ class InputModel {
       resetModifiers();
     }
     _relativeMouse.onEnterOrLeaveImage(enter);
-    _keyboardInput.backend.enterOrLeave(sessionId, enter);
+    _routeKeyboard(enter);
   }
 
   /// The pointer is on a control of this session that lies on its picture, or has left it. What is typed goes on to
   /// the other computer meanwhile, as on the picture itself.
-  void pointerOnControls(bool enter) => _keyboardInput.backend.enterOrLeave(sessionId, enter);
+  void pointerOnControls(bool enter) => _routeKeyboard(enter);
+
+  void _routeKeyboard(bool onSession) {
+    _pointerOnSession = onSession;
+    _keyboardInput.backend.enterOrLeave(sessionId, onSession && _openMenus.isEmpty);
+  }
+
+  /// A menu of the bar over the picture has opened. While there is one, Escape, the arrows and every other key are
+  /// the menu's, wherever the pointer rests.
+  void menuOpened(Object menu) {
+    if (!_openMenus.add(menu) || _openMenus.length > 1) return;
+    releaseHeldModifiers();
+    _keyboardInput.backend.enterOrLeave(sessionId, false);
+  }
+
+  /// A menu of the bar has closed, or is gone with its bar. With the pointer still on the session, the keys go there
+  /// again without a movement of the mouse.
+  void menuClosed(Object menu) {
+    if (!_openMenus.remove(menu) || _openMenus.isNotEmpty || !_pointerOnSession || parent.target == null) return;
+    _keyboardInput.backend.enterOrLeave(sessionId, true);
+    onKeyboardReturned?.call();
+  }
 
   /// Tells the Linux keyboard grab that this pointer event was in the picture. A finger gets the
   /// keyboard only this way, because Flutter reports no enter and no exit for it. [since] is its time, if the event
   /// has an older one.
   void pointerInPicture(PointerEvent event, {Duration? since}) {
-    if (!isLinux || _keyboardInput.backend.useFlutterInput) return;
+    // A drag that began in the picture reports here also when it has left.
+    if (event is! PointerMoveEvent) _pointerOnSession = true;
+    if (!isLinux || _keyboardInput.backend.useFlutterInput || _openMenus.isNotEmpty) return;
     bind.sessionPointerInPicture(
         sessionId: sessionId,
         timeUs: (since ?? event.timeStamp).inMicroseconds,
@@ -1272,7 +1300,7 @@ class InputModel {
   /// Windows and macOS enter the session in Rust.
   void inputSourceChanged() {
     if (isLinux && _pointerInsideImage) {
-      _keyboardInput.backend.enterOrLeave(sessionId, true);
+      _routeKeyboard(true);
     }
   }
 

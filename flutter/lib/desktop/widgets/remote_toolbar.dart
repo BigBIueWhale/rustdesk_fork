@@ -2725,6 +2725,13 @@ class _IconSubmenuButtonState extends State<IconSubmenuButton> {
     super.setState(fn);
   }
 
+  // Flutter reports no close for a menu that is gone with its button, for example with a bar that collapsed.
+  @override
+  void dispose() {
+    widget.ffi?.inputModel.menuClosed(this);
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     assert(widget.svg != null || widget.icon != null);
@@ -2743,7 +2750,11 @@ class _IconSubmenuButtonState extends State<IconSubmenuButton> {
             menuStyle:
                 widget.menuStyle ?? _ToolbarTheme.defaultMenuStyle(context),
             style: _ToolbarTheme.defaultMenuButtonStyle,
-            onOpen: () => setState(() {}),
+            onOpen: () {
+              widget.ffi?.inputModel.menuOpened(this);
+              setState(() {});
+            },
+            onClose: () => widget.ffi?.inputModel.menuClosed(this),
             onHover: (value) => setState(() {
                   hover = value;
                 }),

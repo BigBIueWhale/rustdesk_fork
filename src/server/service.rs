@@ -36,6 +36,9 @@ pub struct ServiceInner<T: Subscriber + From<ConnInner>> {
     // Video services survive encoder/capture-loop restarts. Keeping the wire generation here
     // prevents a restarted controller from reusing a generation on a live authenticated session.
     video_frame_generation: u64,
+    /// For a service whose thread waits in asynchronous code: somebody has come or left, or it has to end.
+    #[cfg(target_os = "linux")]
+    changed: Arc<tokio::sync::Notify>,
 }
 
 pub trait Reset {
@@ -96,6 +99,20 @@ impl<T: Subscriber + From<ConnInner>> ServiceInner<T> {
     fn has_subscribes(&self) -> bool {
         self.subscribes.len() > 0 || self.new_subscribes.len() > 0
     }
+
+    /// The thread of the service sleeps (`thread::park`) while nobody subscribes. What it has to know changes
+    /// first, and then this wakes it. If it is not asleep yet, its next sleep ends at once, so nothing is lost.
+    fn wake(&self) {
+        if let Some(handle) = &self.handle {
+            handle.thread().unpark();
+        }
+        self.tell_change();
+    }
+
+    fn tell_change(&self) {
+        #[cfg(target_os = "linux")]
+        self.changed.notify_one();
+    }
 }
 
 impl<T: Subscriber + From<ConnInner>> Service for ServiceTmpl<T> {
@@ -119,6 +136,7 @@ impl<T: Subscriber + From<ConnInner>> Service for ServiceTmpl<T> {
         } else {
             lock.subscribes.insert(sub.id(), sub.into());
         }
+        lock.wake();
     }
 
     fn on_unsubscribe(&self, id: i32) {
@@ -126,10 +144,13 @@ impl<T: Subscriber + From<ConnInner>> Service for ServiceTmpl<T> {
         if let None = lock.subscribes.remove(&id) {
             lock.new_subscribes.remove(&id);
         }
+        lock.tell_change();
     }
 
     fn stop(&self) {
-        self.0.write().unwrap().active = false;
+        let mut lock = self.0.write().unwrap();
+        lock.active = false;
+        lock.wake();
     }
 
     fn is_finished(&self) -> bool {
@@ -199,6 +220,12 @@ impl<T: Subscriber + From<ConnInner>> ServiceTmpl<T> {
     #[inline]
     pub fn has_subscribes(&self) -> bool {
         self.0.read().unwrap().has_subscribes()
+    }
+
+    /// Only the thread of the service waits for this. A change that comes before the wait ends it at once.
+    #[cfg(target_os = "linux")]
+    pub fn changed(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.0.read().unwrap().changed)
     }
 
     pub fn subscriber_ids(&self) -> Vec<i32> {
@@ -280,21 +307,24 @@ impl<T: Subscriber + From<ConnInner>> ServiceTmpl<T> {
             let mut state = S::default();
             let mut may_reset = false;
             while sp.active() {
+                if !sp.has_subscribes() {
+                    if may_reset {
+                        state.reset();
+                        may_reset = false;
+                    }
+                    thread::park();
+                    continue;
+                }
                 let now = time::Instant::now();
-                if sp.has_subscribes() {
-                    if !may_reset {
-                        may_reset = true;
-                        state.init();
-                    }
-                    if let Err(err) = callback(sp.clone(), &mut state) {
-                        log::error!("Error of {} service: {}", sp.name(), err);
-                        thread::sleep(time::Duration::from_millis(MAX_ERROR_TIMEOUT));
-                        #[cfg(windows)]
-                        crate::platform::windows::try_change_desktop();
-                    }
-                } else if may_reset {
-                    state.reset();
-                    may_reset = false;
+                if !may_reset {
+                    may_reset = true;
+                    state.init();
+                }
+                if let Err(err) = callback(sp.clone(), &mut state) {
+                    log::error!("Error of {} service: {}", sp.name(), err);
+                    thread::sleep(time::Duration::from_millis(MAX_ERROR_TIMEOUT));
+                    #[cfg(windows)]
+                    crate::platform::windows::try_change_desktop();
                 }
                 let elapsed = now.elapsed();
                 if elapsed < interval {
@@ -303,7 +333,7 @@ impl<T: Subscriber + From<ConnInner>> ServiceTmpl<T> {
             }
             log::info!("Service {} exit", sp.name());
         });
-        svc.0.write().unwrap().handle = Some(thread);
+        svc.own(thread);
     }
 
     pub fn run<F, Svc>(svc: &Svc, callback: F)
@@ -316,31 +346,43 @@ impl<T: Subscriber + From<ConnInner>> ServiceTmpl<T> {
         let thread = thread::spawn(move || {
             let mut error_timeout = HIBERNATE_TIMEOUT;
             while sp.active() {
-                if sp.has_subscribes() {
-                    log::debug!("Enter {} service inner loop", sp.name());
-                    let tm = time::Instant::now();
-                    if let Err(err) = callback(sp.clone()) {
-                        log::error!("Error of {} service: {}", sp.name(), err);
-                        if tm.elapsed() > time::Duration::from_millis(MAX_ERROR_TIMEOUT) {
-                            error_timeout = HIBERNATE_TIMEOUT;
-                        } else {
-                            error_timeout *= 2;
-                        }
-                        if error_timeout > MAX_ERROR_TIMEOUT {
-                            error_timeout = MAX_ERROR_TIMEOUT;
-                        }
-                        thread::sleep(time::Duration::from_millis(error_timeout));
-                        #[cfg(windows)]
-                        crate::platform::windows::try_change_desktop();
-                    } else {
-                        log::debug!("Exit {} service inner loop", sp.name());
-                    }
+                if !sp.has_subscribes() {
+                    thread::park();
+                    continue;
                 }
-                thread::sleep(time::Duration::from_millis(HIBERNATE_TIMEOUT));
+                log::debug!("Enter {} service inner loop", sp.name());
+                let tm = time::Instant::now();
+                if let Err(err) = callback(sp.clone()) {
+                    log::error!("Error of {} service: {}", sp.name(), err);
+                    if tm.elapsed() > time::Duration::from_millis(MAX_ERROR_TIMEOUT) {
+                        error_timeout = HIBERNATE_TIMEOUT;
+                    } else {
+                        error_timeout *= 2;
+                    }
+                    if error_timeout > MAX_ERROR_TIMEOUT {
+                        error_timeout = MAX_ERROR_TIMEOUT;
+                    }
+                    thread::sleep(time::Duration::from_millis(error_timeout));
+                    #[cfg(windows)]
+                    crate::platform::windows::try_change_desktop();
+                } else {
+                    log::debug!("Exit {} service inner loop", sp.name());
+                }
+                if sp.has_subscribes() {
+                    thread::sleep(time::Duration::from_millis(HIBERNATE_TIMEOUT));
+                }
             }
             log::info!("Service {} exit", sp.name());
         });
-        svc.0.write().unwrap().handle = Some(thread);
+        svc.own(thread);
+    }
+
+    /// From now on, whoever subscribes or stops the service wakes its thread. What came before that may have
+    /// found it asleep already.
+    fn own(&self, thread: JoinHandle<()>) {
+        let mut lock = self.0.write().unwrap();
+        lock.handle = Some(thread);
+        lock.wake();
     }
 
     #[inline]
@@ -464,5 +506,197 @@ mod pa_dispatch_tests {
         assert!(tokio::time::timeout(time::Duration::from_millis(10), later_rx.recv())
             .await
             .is_err());
+    }
+}
+
+#[cfg(test)]
+mod rest_tests {
+    use super::*;
+    use std::sync::mpsc::{channel, Receiver};
+    use time::Duration;
+
+    /// Only a thread that sleeps for good takes this long.
+    const LIMIT: Duration = Duration::from_secs(10);
+
+    #[derive(Debug, PartialEq)]
+    enum News {
+        Begins,
+        Ends,
+    }
+
+    fn service() -> EmptyExtraFieldService {
+        EmptyExtraFieldService::new("rest-test".to_owned(), false)
+    }
+
+    fn subscribe(service: &GenericService, id: i32) {
+        service.on_subscribe(ConnInner::new(id, None, None));
+    }
+
+    /// Like the services that wait for their own events until nobody subscribes any more.
+    fn run(service: &EmptyExtraFieldService) -> Receiver<News> {
+        let (tell, news) = channel();
+        GenericService::run(service, move |service| {
+            tell.send(News::Begins)?;
+            while service.ok() {
+                thread::yield_now();
+            }
+            Ok(tell.send(News::Ends)?)
+        });
+        news
+    }
+
+    /// `reset` is the last thing that the thread does before it goes to sleep.
+    #[derive(Default)]
+    struct State(Option<Box<dyn FnMut() + Send>>);
+
+    impl Reset for State {
+        fn reset(&mut self) {
+            self.0.as_mut().map(|on_reset| on_reset());
+        }
+    }
+
+    fn repeat(
+        service: &EmptyExtraFieldService,
+        mut before_sleep: impl FnMut() + Send + 'static,
+    ) -> Receiver<News> {
+        let (tell, news) = channel();
+        let tell_end = tell.clone();
+        let mut on_reset = Some(Box::new(move || {
+            before_sleep();
+            tell_end.send(News::Ends).ok();
+        }) as Box<dyn FnMut() + Send>);
+        GenericService::repeat::<State, _, _>(service, 1, move |_, state| {
+            state.0 = state.0.take().or_else(|| on_reset.take());
+            Ok(tell.send(News::Begins)?)
+        });
+        news
+    }
+
+    fn wait_for(news: &Receiver<News>, expected: News) {
+        while news.recv_timeout(LIMIT).expect("the thread of the service sleeps") != expected {}
+    }
+
+    /// Fails instead of hanging.
+    fn join(service: &GenericService) {
+        let (tell, joined) = channel();
+        let service = service.clone();
+        thread::spawn(move || {
+            service.join();
+            tell.send(()).ok();
+        });
+        joined.recv_timeout(LIMIT).expect("the thread of the service does not end");
+    }
+
+    #[test]
+    fn whoever_subscribes_while_the_thread_goes_to_sleep_is_served() {
+        let service = service();
+        let late = service.clone();
+        let mut next = 1;
+        let news = repeat(&service, move || {
+            next += 1;
+            subscribe(&late, next);
+        });
+        subscribe(&service, 1);
+        for id in 1..1000 {
+            wait_for(&news, News::Begins);
+            service.on_unsubscribe(id);
+            wait_for(&news, News::Ends);
+        }
+        join(&service);
+    }
+
+    #[test]
+    fn whoever_subscribes_at_any_moment_is_served() {
+        let service = service();
+        let news = run(&service);
+        for id in 1..2000 {
+            subscribe(&service, id);
+            wait_for(&news, News::Begins);
+            service.on_unsubscribe(id);
+            wait_for(&news, News::Ends);
+            // Before the thread sleeps, while it goes to sleep, and after that.
+            for _ in 0..id * 4 {
+                std::hint::spin_loop();
+            }
+        }
+        join(&service);
+    }
+
+    #[test]
+    fn whoever_subscribes_before_the_service_knows_its_thread_is_served() {
+        let service = service();
+        let (tell, news) = channel();
+        let sleeper = service.clone();
+        let thread = thread::spawn(move || {
+            while !sleeper.has_subscribes() {
+                tell.send(News::Ends).ok();
+                thread::park();
+            }
+            tell.send(News::Begins).ok();
+        });
+        wait_for(&news, News::Ends);
+        thread::sleep(Duration::from_millis(50));
+        subscribe(&service, 1);
+        service.own(thread);
+        wait_for(&news, News::Begins);
+    }
+
+    #[test]
+    fn a_service_ends_at_any_moment() {
+        for _ in 0..500 {
+            let service = service();
+            let _news = run(&service);
+            join(&service);
+        }
+        // While the thread goes to sleep. Nobody but the first `stop` wakes it.
+        let service = service();
+        let stopped = service.clone();
+        let news = repeat(&service, move || stopped.stop());
+        subscribe(&service, 1);
+        wait_for(&news, News::Begins);
+        service.on_unsubscribe(1);
+        let began = time::Instant::now();
+        while !service.is_finished() {
+            assert!(began.elapsed() < LIMIT, "the thread of the service does not end");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_service_rests_after_its_last_subscriber() {
+        use crate::wake_ups::{in_a_second, this_thread};
+
+        let (tell, threads) = channel();
+        let (runs, repeats) = (service(), service());
+        let tell_too = tell.clone();
+        GenericService::run(&runs, move |_| Ok(tell.send(this_thread())?));
+        GenericService::repeat::<State, _, _>(&repeats, 1, move |_, _| Ok(tell_too.send(this_thread())?));
+        for service in [&runs, &repeats] {
+            subscribe(service, 1);
+            let thread = threads.recv_timeout(LIMIT).unwrap();
+            service.on_unsubscribe(1);
+            assert_eq!(in_a_second(&[thread].into()), 0);
+            join(service);
+        }
+    }
+
+    #[test]
+    fn a_viewer_has_only_the_service_for_the_sound_of_its_calls() {
+        let viewer = crate::server::new_client_server();
+        let viewer = viewer.read().unwrap();
+        assert_eq!(viewer.services.keys().collect::<Vec<_>>(), [audio_service::NAME]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_services_of_a_host_without_a_session_rest() {
+        use crate::wake_ups::{in_a_second, threads};
+
+        let others = threads();
+        let host = crate::server::new();
+        let own = &threads() - &others;
+        assert!(own.len() >= host.read().unwrap().services.len(), "{own:?}");
+        assert_eq!(in_a_second(&own), 0);
     }
 }

@@ -3647,6 +3647,13 @@ class CanvasModel with ChangeNotifier {
   }
 }
 
+/// The pixels of a pointer as the plugin of this system takes them. The others want a PNG file.
+Uint8List _cursorBuffer(img2.Image image) {
+  if (isWindows) return image.getBytes(order: img2.ChannelOrder.bgra);
+  if (isLinux) return image.getBytes(order: img2.ChannelOrder.rgba);
+  return Uint8List.fromList(img2.encodePng(image));
+}
+
 // data for cursor
 class CursorData {
   final String id;
@@ -3704,16 +3711,12 @@ class CursorData {
       if (target.width == width && target.height == height) {
         return baseData;
       }
-      final resized = img2.copyResize(
+      return _cursorBuffer(img2.copyResize(
         image,
         width: target.width,
         height: target.height,
         interpolation: img2.Interpolation.average,
-      );
-      if (isWindows) {
-        return resized.getBytes(order: img2.ChannelOrder.bgra);
-      }
-      return Uint8List.fromList(img2.encodePng(resized));
+      ));
     } catch (_) {
       return null;
     }
@@ -3816,7 +3819,8 @@ class PredefinedCursor {
       () async {
         final defaultImg = _image2!;
         // This function is called only one time, no need to care about the performance.
-        Uint8List data = defaultImg.getBytes(order: img2.ChannelOrder.rgba);
+        final data = img.multipliedWithOpacity(
+            defaultImg.getBytes(order: img2.ChannelOrder.rgba));
         _image?.dispose();
         _image = await img.decodeImageFromPixels(
             data, defaultImg.width, defaultImg.height, ui.PixelFormat.rgba8888);
@@ -3824,17 +3828,11 @@ class PredefinedCursor {
           print("decodeImageFromPixels failed, pre-defined cursor $id");
           return;
         }
-        if (isWindows) {
-          data = _image2!.getBytes(order: img2.ChannelOrder.bgra);
-        } else {
-          data = Uint8List.fromList(img2.encodePng(_image2!));
-        }
-
         _cache = CursorData(
           id: id,
           revision: 1,
           image: _image2!.clone(),
-          baseData: data,
+          baseData: _cursorBuffer(_image2!),
           hotxOrigin:
               hotxGetter != null ? hotxGetter!(_image2!.width.toDouble()) : 0,
           hotyOrigin:
@@ -4473,7 +4471,10 @@ class CursorModel with ChangeNotifier {
     ui.Image? decodedImage;
     try {
       decodedImage = await img.decodeImageFromPixels(
-          ownedRgba, width, height, ui.PixelFormat.rgba8888);
+          img.multipliedWithOpacity(ownedRgba),
+          width,
+          height,
+          ui.PixelFormat.rgba8888);
       if (decodedImage == null) {
         return null;
       }
@@ -4488,9 +4489,7 @@ class CursorModel with ChangeNotifier {
         bytes: ownedRgba.buffer,
         order: img2.ChannelOrder.rgba,
       );
-      final baseData = isWindows
-          ? image.getBytes(order: img2.ChannelOrder.bgra)
-          : Uint8List.fromList(img2.encodePng(image));
+      final baseData = _cursorBuffer(image);
       if (_customCursorOwnerRetired ||
           parent.target?.isCurrentSession(expectedSessionId) != true) {
         decodedImage.dispose();

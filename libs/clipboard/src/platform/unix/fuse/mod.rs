@@ -27,7 +27,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Arc,
-    thread::{self, JoinHandle},
+    thread,
     time::Duration,
 };
 
@@ -144,14 +144,13 @@ pub fn init_fuse_context(is_client: bool) -> Result<(), CliprdrError> {
         MountOption::NoAtime,
         MountOption::RO,
     ];
-    let session = mount_clipboard_fuse(server.clone(), &mount_point, &mnt_opts)?;
-    let session = Mutex::new(Some(session));
+    let mount = Some(mount_clipboard_fuse(server.clone(), &mount_point, &mnt_opts)?);
 
     let ctx = FuseContext {
         server,
         response_router,
         mount_point,
-        session,
+        mount,
         conn_id: 0,
     };
     *fuse_context_lock = Some(ctx);
@@ -210,7 +209,7 @@ struct FuseContext {
     server: Arc<Mutex<FuseServer>>,
     response_router: FuseFileContentResponseRouter,
     mount_point: PathBuf,
-    session: Mutex<Option<ClipboardFuseSession>>,
+    mount: Option<ClipboardFuseMountGuard>,
     // Indicates the connection ID of that set the clipboard content
     conn_id: i32,
 }
@@ -221,29 +220,6 @@ impl Drop for FdGuard {
     fn drop(&mut self) {
         unsafe {
             libc::close(self.0);
-        }
-    }
-}
-
-struct ClipboardFuseSession {
-    mount: ClipboardFuseMountGuard,
-    thread: Option<JoinHandle<io::Result<()>>>,
-}
-
-impl Drop for ClipboardFuseSession {
-    fn drop(&mut self) {
-        self.mount.unmount();
-        let Some(thread) = self.thread.take() else {
-            return;
-        };
-        match thread.join() {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => {
-                log::debug!("clipboard FUSE session stopped with error: {err}");
-            }
-            Err(_) => {
-                log::error!("clipboard FUSE session thread panicked");
-            }
         }
     }
 }
@@ -291,7 +267,7 @@ fn mount_clipboard_fuse(
     server: Arc<Mutex<FuseServer>>,
     mount_point: &Path,
     options: &[MountOption],
-) -> Result<ClipboardFuseSession, CliprdrError> {
+) -> Result<ClipboardFuseMountGuard, CliprdrError> {
     log::info!("mounting clipboard FUSE to {}", mount_point.display());
     let (fuse_fd, mount) = mount_with_fixed_fusermount(mount_point, options)?;
     let session = fuser::Session::from_fd(
@@ -299,20 +275,21 @@ fn mount_clipboard_fuse(
         fuse_fd,
         fuser::SessionACL::Owner,
     );
-    let thread = thread::Builder::new()
+    // Nobody waits for the end of this thread. After the unmount, the kernel keeps the session until the last program has
+    // closed its file, which can take any time. The program gets an error for what it reads meanwhile.
+    thread::Builder::new()
         .name("rustdesk-cliprdr-fuse".to_string())
         .spawn(move || {
             let mut session = session;
-            session.run()
+            if let Err(err) = session.run() {
+                log::debug!("clipboard FUSE session stopped with error: {err}");
+            }
         })
         .map_err(|e| {
             log::error!("failed to spawn clipboard FUSE session thread: {e}");
             CliprdrError::CliprdrInit
         })?;
-    Ok(ClipboardFuseSession {
-        mount,
-        thread: Some(thread),
-    })
+    Ok(mount)
 }
 
 fn mount_with_fixed_fusermount(
@@ -721,11 +698,20 @@ fn uninit_fuse_context_(is_client: bool) {
 
 impl Drop for FuseContext {
     fn drop(&mut self) {
-        self.session.lock().take();
         log::info!(
             "unmounting clipboard FUSE from {}",
             self.mount_point.display()
         );
+        self.mount.take();
+        // A program that keeps a file open keeps the session, but not the list of all files. A read can hold the lock for
+        // FUSE_TIMEOUT, so nobody here waits for it.
+        let server = self.server.clone();
+        let emptied = thread::Builder::new()
+            .name("rustdesk-cliprdr-end".to_string())
+            .spawn(move || server.lock().load_file_list(vec![]).ok());
+        if let Err(err) = emptied {
+            log::warn!("the list of pasted files stays until their programs end: {err}");
+        }
     }
 }
 

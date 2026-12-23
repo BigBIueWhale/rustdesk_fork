@@ -140,21 +140,34 @@ fn is_old_container_name(name: &OsStr) -> bool {
         .is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
-/// The part of an earlier attempt, if it can be continued: nobody writes it, and no other account can
-/// have put it there.
-fn open_saved(folder: &Folder, part: &OsStr) -> Option<File> {
+/// The part of an earlier attempt.
+enum Earlier {
+    /// It can be continued: nobody writes it, and no other account can have put it there.
+    Free(File),
+    InUse,
+    Nothing,
+}
+
+fn find_saved(folder: &Folder, part: &OsStr) -> Earlier {
     match folder.open_file(part) {
-        Ok(file) if folder.is_own(&file) && super::try_lock(&file) => Some(file),
-        Ok(_) => None,
+        Ok(file) if !folder.is_own(&file) => Earlier::Nothing,
+        Ok(file) => if super::try_lock(&file) { Earlier::Free(file) } else { Earlier::InUse },
         Err(error) => {
-            // Windows refuses to open what a job writes. There can be many of them.
+            // Windows refuses to open what somebody writes. There can be many of them.
             const ERROR_SHARING_VIOLATION: i32 = 32;
-            let is_in_use = cfg!(windows) && error.raw_os_error() == Some(ERROR_SHARING_VIOLATION);
-            if error.kind() != io::ErrorKind::NotFound && !is_in_use {
+            if cfg!(windows) && error.raw_os_error() == Some(ERROR_SHARING_VIOLATION) { return Earlier::InUse; }
+            if error.kind() != io::ErrorKind::NotFound {
                 log::warn!("cannot open an earlier part of a received file: {error}");
             }
-            None
+            Earlier::Nothing
         }
+    }
+}
+
+fn open_saved(folder: &Folder, part: &OsStr) -> Option<File> {
+    match find_saved(folder, part) {
+        Earlier::Free(file) => Some(file),
+        Earlier::InUse | Earlier::Nothing => None,
     }
 }
 
@@ -290,6 +303,22 @@ impl Lease {
     }
 }
 
+/// How long a job waits for a part of this size that another process has. On Windows, files with administrator rights have a
+/// process for each session, and the one before can still bring them to the drive. That takes five minutes at most
+/// (`AdministratorProcess`). It can also be a virus scanner or a backup, so nobody waits longer than it takes to send the part
+/// again.
+fn patience_with_others(size: u64) -> Duration {
+    (PATIENCE + Duration::from_secs(size >> 20)).min(Duration::from_secs(5 * 60))
+}
+
+/// Whether this part, which nobody can have now, becomes free for somebody who has waited since then.
+fn becomes_free(folder: &Folder, part: &OsStr, is_in_use: bool, connection: i32, waits_since: Option<Instant>) -> bool {
+    if let Some(lease) = Lease::find(folder, part) { return lease.ask(connection, waits_since); }
+    let Some(since) = waits_since.filter(|_| is_in_use) else { return false };
+    let size = folder.existing(part).ok().flatten().map_or(0, |part| part.size);
+    since.elapsed() < patience_with_others(size)
+}
+
 /// Removes old parts, and those of another version of `name`.
 fn remove_leftovers(folder: &Folder, name: &OsStr, now: SystemTime) -> io::Result<()> {
     let of_this_file = format!("{}.", name.to_string_lossy());
@@ -352,7 +381,7 @@ pub(super) fn names_of_drive(path: &Path) -> DriveNames {
 }
 
 /// How many bytes of this file are here already, and what it would replace. For somebody who waits, it fails with
-/// `WouldBlock` while a job of another connection has the part: ask again soon.
+/// `WouldBlock` while a job of another connection or another process has the part: ask again soon.
 pub(super) fn inspect(target: &Target, digest: &FileDigest, waits_since: Option<Instant>)
     -> io::Result<(u64, Option<Existing>)> {
     let (folder, name) = match target.open(false) {
@@ -362,20 +391,24 @@ pub(super) fn inspect(target: &Target, digest: &FileDigest, waits_since: Option<
     let part = part_name(&name, &part_key(&name, digest));
     let existing = folder.existing(&name)?;
     let _looking = LOOKING.lock().unwrap();
-    let saved = match open_saved(&folder, &part) {
+    let saved = match find_saved(&folder, &part) {
         // The whole file is here, so nobody needs a part of it.
-        Some(file) if existing.as_ref().map_or(false, |existing| existing.is_like(digest)) => {
+        Earlier::Free(file) if existing.as_ref().map_or(false, |existing| existing.is_like(digest)) => {
             if let Err(error) = folder.remove(&part, &file) { log::warn!("cannot remove {part:?}: {error}"); }
             0
         }
-        Some(part) => {
+        Earlier::Free(part) => {
             // From now on it is not an old one, so nobody removes it before the job goes on with it.
             filetime::set_file_handle_times(&part, None, Some(filetime::FileTime::now())).ok();
             part.metadata()?.len()
         }
-        None if Lease::find(&folder, &part).map_or(false, |lease| lease.ask(target.connection, waits_since)) =>
-            return Err(io::ErrorKind::WouldBlock.into()),
-        None => 0,
+        other => {
+            let is_in_use = matches!(other, Earlier::InUse);
+            if becomes_free(&folder, &part, is_in_use, target.connection, waits_since) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            0
+        }
     };
     // The protocol cannot express a later position.
     let saved = if saved > digest.size { 0 } else { saved.min(u32::MAX.into()) };
@@ -1404,6 +1437,32 @@ mod tests {
         let (saved, existing) = inspect(&next, &DIGEST, long_ago).unwrap();
         assert!(saved == 0 && existing.unwrap().is_like(&DIGEST));
         assert_eq!(dir.names(), ["file"]);
+    }
+
+    /// The process of an earlier session still saves the part. Or a program that has nothing to do with it reads it.
+    #[test]
+    fn a_part_that_another_process_has_is_worth_some_time() {
+        let dir = Dir::new();
+        let target = dir.file("file");
+        interrupt(&target);
+        // Nobody here knows of it.
+        let other = File::open(dir.part("file")).unwrap();
+        assert!(super::super::try_lock(&other));
+        let begun = Instant::now();
+        let look = |waits_since| inspect(&target, &DIGEST, waits_since).map(|found| found.0);
+        assert_eq!(look(Some(begun)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        // Somebody who does not wait begins anew, and so does everybody in the end.
+        assert_eq!(look(None).unwrap(), 0);
+        std::thread::sleep(PATIENCE + IDLE);
+        assert_eq!(look(Some(begun)).unwrap(), 0);
+        assert_eq!(look(Some(Instant::now())).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        drop(other);
+        assert_eq!(look(Some(begun)).unwrap(), 3);
+        assert_eq!(dir.names().len(), 1);
+
+        let seconds = |size: u64| (patience_with_others(size) - PATIENCE.min(patience_with_others(size))).as_secs();
+        assert_eq!([seconds(1 << 10), seconds(100 << 20)], [0, 100]);
+        assert_eq!(patience_with_others(40 << 30), Duration::from_secs(300));
     }
 
     /// When a file has got its name, somebody looks for old parts beside it, while the next file goes on.

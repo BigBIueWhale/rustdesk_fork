@@ -479,7 +479,10 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
 
 - **First: a phone that stays with an old picture.** An owner's report, and one failed run of an old build, are not
   explained. The corrected path fits the report but is not proved to be its cause. A run on a phone with a second viewer
-  that joins during changing content would decide it. The same is open for a Windows viewer that was said to fall ten
+  that joins during changing content would decide it. One way into that state was seen in the emulator with Android 16 and is closed: its
+  graphics driver kept a file open for each picture, so after 17 minutes of video the app had none left and the picture stood still for
+  good. From Android 14 on the app gives no driver such a file any more. (used on 16; 14 never had it) Whether the driver of the owner's phone
+  made that mistake is not known. The same is open for a Windows viewer that was said to fall ten
   seconds behind after losing the focus.
 - **Next: a slow second viewer slows down the first.** All viewers get the same pictures, so the slowest decides the rate for
   all (`pacing_users` in `src/server/video_qos.rs`): with a decoder that manages 12 pictures a second, both get 10, and with one that

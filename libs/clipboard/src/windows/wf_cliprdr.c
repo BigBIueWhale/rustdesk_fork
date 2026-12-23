@@ -223,10 +223,39 @@ struct _CliprdrStream
 	FILEDESCRIPTORW m_Dsc;
 	void *m_pData;
 	UINT32 m_connID;
-	/* The other computer cannot read this file, so it ends here. */
-	BOOL m_unread;
+	/* Of the data object. */
+	UINT32 m_offer;
+	/* The shell pastes it, so what is missing is told, and it can be skipped. */
+	BOOL m_isPasted;
+	/* The beginning of the file, until it is read. */
+	BYTE *m_pFirst;
+	UINT32 m_firstSize;
+	/* A CLIPRDR_PIECE, and nothing more is asked for after a failure. */
+	int m_failure;
+	BOOL m_isTold;
 };
 typedef struct _CliprdrStream CliprdrStream;
+
+/* The interface by which the shell pastes in a thread of its own: IDataObjectAsyncCapability, formerly IAsyncOperation. Its window
+ * stays usable meanwhile, it skips a file for which there is no medium, and it says when it has finished. */
+struct _CliprdrPaste;
+typedef struct
+{
+	HRESULT(STDMETHODCALLTYPE *QueryInterface)(struct _CliprdrPaste *This, REFIID riid, void **ppvObject);
+	ULONG(STDMETHODCALLTYPE *AddRef)(struct _CliprdrPaste *This);
+	ULONG(STDMETHODCALLTYPE *Release)(struct _CliprdrPaste *This);
+	HRESULT(STDMETHODCALLTYPE *SetAsyncMode)(struct _CliprdrPaste *This, BOOL isAsync);
+	HRESULT(STDMETHODCALLTYPE *GetAsyncMode)(struct _CliprdrPaste *This, BOOL *isAsync);
+	HRESULT(STDMETHODCALLTYPE *StartOperation)(struct _CliprdrPaste *This, IBindCtx *reserved);
+	HRESULT(STDMETHODCALLTYPE *InOperation)(struct _CliprdrPaste *This, BOOL *isPasting);
+	HRESULT(STDMETHODCALLTYPE *EndOperation)(struct _CliprdrPaste *This, HRESULT result, IBindCtx *reserved, DWORD effects);
+} CliprdrPasteVtbl;
+struct _CliprdrPaste
+{
+	const CliprdrPasteVtbl *lpVtbl;
+};
+typedef struct _CliprdrPaste CliprdrPaste;
+static const IID IID_CliprdrPaste = {0x3d8b0590, 0xf691, 0x11d2, {0x8e, 0xa9, 0x00, 0x60, 0x97, 0xdf, 0x5b, 0xd4}};
 
 struct _CliprdrDataObject
 {
@@ -241,6 +270,11 @@ struct _CliprdrDataObject
 	void *m_pData;
 	DWORD m_processID;
 	UINT32 m_connID;
+	/* Another number for each offer on the clipboard. */
+	UINT32 m_offer;
+	CliprdrPaste iPaste;
+	/* How many pastes of the shell go on. */
+	LONG m_nPastes;
 };
 typedef struct _CliprdrDataObject CliprdrDataObject;
 
@@ -307,6 +341,8 @@ struct wf_clipboard
 	BOOL req_f_received;
 	/* The answer was that it is not possible. */
 	BOOL req_f_refused;
+	/* The last piece was refused, and the list was still in force. */
+	BOOL only_files_fail;
 
 	wfFileList *file_lists;
 
@@ -449,49 +485,116 @@ static ULONG STDMETHODCALLTYPE CliprdrStream_Release(IStream *This)
 	}
 }
 
-/* Whether the last piece did not come because the other computer cannot read this one file. It names the size from its
- * list, without opening the file. No answer, or a list that is no longer in force, ends the whole paste instead. */
-static BOOL cliprdr_only_this_file_fails(wfClipboard *clipboard, CliprdrStream *instance)
-{
-	BOOL is_listed;
+/* This file alone cannot be read, or the whole list is no longer in force: nobody answers, or not what was asked. */
+#define CLIPRDR_PIECE_HERE 0
+#define CLIPRDR_PIECE_REFUSED 1
+#define CLIPRDR_PIECE_LIST_GONE 2
 
-	if (!clipboard->req_f_refused)
-		return FALSE;
-	is_listed = cliprdr_send_request_filecontents(clipboard, instance->m_connID, (void *)instance, instance->m_lIndex,
-												  FILECONTENTS_SIZE, 0, 0, sizeof(LONGLONG)) == ERROR_SUCCESS &&
-				clipboard->req_fsize == sizeof(LONGLONG);
+/* The shell asks for the content before it touches an older file with the same name. */
+#define CLIPRDR_FIRST_PIECE_BYTES (1024 * 1024)
+
+/* The other computer names the size from its list, without opening the file. */
+static BOOL cliprdr_list_answers(wfClipboard *clipboard, CliprdrStream *instance)
+{
+	BOOL is_listed = cliprdr_send_request_filecontents(clipboard, instance->m_connID, (void *)instance, instance->m_lIndex,
+													   FILECONTENTS_SIZE, 0, 0, sizeof(LONGLONG)) == ERROR_SUCCESS &&
+					 clipboard->req_fsize == sizeof(LONGLONG);
+
 	wf_cliprdr_clear_file_response(clipboard);
 	return is_listed;
 }
 
-static int cliprdr_stream_read_piece(void *paste, unsigned long long offset, UINT32 length, void *room, UINT32 *taken)
+static int cliprdr_stream_fetch_piece(CliprdrStream *instance, unsigned long long offset, UINT32 length, void *room, UINT32 *taken)
 {
-	CliprdrStream *instance = (CliprdrStream *)paste;
 	wfClipboard *clipboard = (wfClipboard *)instance->m_pData;
 	ULARGE_INTEGER position;
-	int fits = FALSE;
+	int result = CLIPRDR_PIECE_LIST_GONE;
 
 	*taken = 0;
-	if (instance->m_unread)
-		return TRUE;
+	if (!cliprdr_list_is_in_force(instance->m_connID, instance->m_offer))
+		return result;
 
 	position.QuadPart = offset;
 	if (cliprdr_send_request_filecontents(clipboard, instance->m_connID, (void *)instance, instance->m_lIndex,
 										  FILECONTENTS_RANGE, position.HighPart, position.LowPart, length) == ERROR_SUCCESS)
 	{
 		*taken = clipboard->req_fsize;
-		fits = cliprdr_take_range(clipboard->req_fdata, *taken, room, length, instance->m_lSize.QuadPart - offset);
+		if (cliprdr_take_range(clipboard->req_fdata, *taken, room, length, instance->m_lSize.QuadPart - offset))
+			result = CLIPRDR_PIECE_HERE;
+		clipboard->only_files_fail = FALSE;
 	}
-	else if (cliprdr_only_this_file_fails(clipboard, instance))
+	else if (clipboard->req_f_refused)
 	{
-		/* At an error, the Explorer gives up all files that would come after this one, and does not say which it was. */
-		instance->m_unread = TRUE;
-		cliprdr_file_is_unread(instance->m_connID, instance->m_Dsc.cFileName,
-							   sizeof(instance->m_Dsc.cFileName) / sizeof(instance->m_Dsc.cFileName[0]), offset > 0);
-		fits = TRUE;
+		/* Once is enough for many such files in a row. */
+		if (clipboard->only_files_fail || cliprdr_list_answers(clipboard, instance))
+			result = CLIPRDR_PIECE_REFUSED;
+		clipboard->only_files_fail = result == CLIPRDR_PIECE_REFUSED;
 	}
 	wf_cliprdr_clear_file_response(clipboard);
-	return fits;
+	/* All that follow fail at once then, and not after half a minute each. */
+	if (result == CLIPRDR_PIECE_LIST_GONE)
+		cliprdr_list_is_gone(instance->m_connID, instance->m_offer);
+	return result;
+}
+
+static void cliprdr_stream_forget_first(CliprdrStream *instance)
+{
+	free(instance->m_pFirst);
+	instance->m_pFirst = NULL;
+	instance->m_firstSize = 0;
+}
+
+static void cliprdr_stream_tell(CliprdrStream *instance, int why)
+{
+	if (!instance->m_isPasted || instance->m_isTold)
+		return;
+	instance->m_isTold = TRUE;
+	cliprdr_file_is_missing(instance->m_connID, instance->m_Dsc.cFileName,
+							sizeof(instance->m_Dsc.cFileName) / sizeof(instance->m_Dsc.cFileName[0]), why);
+}
+
+/* The shell is about to paste this file. False: it cannot, and an older file with this name should stay. */
+static BOOL cliprdr_stream_begins(CliprdrStream *instance)
+{
+	ULARGE_INTEGER size = instance->m_lSize;
+	UINT32 length = size.QuadPart < CLIPRDR_FIRST_PIECE_BYTES ? size.LowPart : CLIPRDR_FIRST_PIECE_BYTES;
+
+	cliprdr_stream_forget_first(instance);
+	instance->m_isPasted = TRUE;
+	instance->m_isTold = FALSE;
+	instance->m_failure = CLIPRDR_PIECE_HERE;
+	instance->m_lOffset.QuadPart = 0;
+	if (length == 0 ||
+		((instance->m_Dsc.dwFlags & FD_ATTRIBUTES) && (instance->m_Dsc.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)))
+		return TRUE;
+
+	instance->m_pFirst = (BYTE *)malloc(length);
+	if (!instance->m_pFirst)
+		return TRUE;
+	instance->m_failure = cliprdr_stream_fetch_piece(instance, 0, length, instance->m_pFirst, &instance->m_firstSize);
+	if (instance->m_failure == CLIPRDR_PIECE_HERE)
+		return TRUE;
+	cliprdr_stream_forget_first(instance);
+	cliprdr_stream_tell(instance, instance->m_failure == CLIPRDR_PIECE_REFUSED ? CLIPRDR_FILE_UNREADABLE : CLIPRDR_FILE_NOT_OFFERED);
+	return FALSE;
+}
+
+static int cliprdr_stream_read_piece(void *paste, unsigned long long offset, UINT32 length, void *room, UINT32 *taken)
+{
+	CliprdrStream *instance = (CliprdrStream *)paste;
+
+	if (instance->m_pFirst && offset < instance->m_firstSize)
+	{
+		*taken = min(length, instance->m_firstSize - (UINT32)offset);
+		CopyMemory(room, instance->m_pFirst + offset, *taken);
+		/* Whoever reads it once more gets it from the other computer. */
+		if (offset + *taken == instance->m_firstSize)
+			cliprdr_stream_forget_first(instance);
+		return TRUE;
+	}
+	if (instance->m_failure == CLIPRDR_PIECE_HERE)
+		instance->m_failure = cliprdr_stream_fetch_piece(instance, offset, length, room, taken);
+	return instance->m_failure == CLIPRDR_PIECE_HERE;
 }
 
 static HRESULT STDMETHODCALLTYPE CliprdrStream_Read(IStream *This, void *pv, ULONG cb,
@@ -518,7 +621,24 @@ static HRESULT STDMETHODCALLTYPE CliprdrStream_Read(IStream *This, void *pv, ULO
 	/* Many programs take a short read for the end of the file. So only the end is short. */
 	if (!cliprdr_read_pieces(instance, cliprdr_stream_read_piece, instance->m_lOffset.QuadPart,
 							 instance->m_lSize.QuadPart - instance->m_lOffset.QuadPart, pv, cb, &received))
-		return E_FAIL;
+	{
+		if (instance->m_failure == CLIPRDR_PIECE_HERE)
+		{
+			/* It comes too slowly to be honest. */
+			instance->m_failure = CLIPRDR_PIECE_LIST_GONE;
+			cliprdr_list_is_gone(instance->m_connID, instance->m_offer);
+		}
+		if (!instance->m_isPasted)
+			return instance->m_failure == CLIPRDR_PIECE_REFUSED ? STG_E_ACCESSDENIED : E_FAIL;
+		/* At this error, the shell removes what it has of the file and goes on with the next one. At any other, it gives up all
+		 * that would come after it, and does not say which file it was. */
+		cliprdr_stream_tell(instance, CLIPRDR_FILE_BROKEN_OFF);
+		return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+	}
+
+	/* The program that pastes takes this for the whole file. */
+	if (received < cb && received < instance->m_lSize.QuadPart - instance->m_lOffset.QuadPart)
+		cliprdr_stream_tell(instance, CLIPRDR_FILE_SHORTER);
 
 	*pcbRead = received;
 	instance->m_lOffset.QuadPart += received;
@@ -674,7 +794,7 @@ static HRESULT STDMETHODCALLTYPE CliprdrStream_Clone(IStream *This, IStream **pp
 	return E_NOTIMPL;
 }
 
-static CliprdrStream *CliprdrStream_New(UINT32 connID, ULONG index, void *pData, const FILEDESCRIPTORW *dsc)
+static CliprdrStream *CliprdrStream_New(UINT32 connID, UINT32 offer, ULONG index, void *pData, const FILEDESCRIPTORW *dsc)
 {
 	IStream *iStream = NULL;
 	BOOL success = FALSE;
@@ -716,6 +836,7 @@ static CliprdrStream *CliprdrStream_New(UINT32 connID, ULONG index, void *pData,
 			instance->m_pData = pData;
 			instance->m_lOffset.QuadPart = 0;
 			instance->m_connID = connID;
+			instance->m_offer = offer;
 
 			if (instance->m_Dsc.dwFlags & FD_ATTRIBUTES)
 			{
@@ -759,6 +880,7 @@ void CliprdrStream_Delete(CliprdrStream *instance)
 	{
 		free(instance->iStream.lpVtbl);
 		instance->iStream.lpVtbl = NULL;
+		cliprdr_stream_forget_first(instance);
 		free(instance);
 	}
 }
@@ -845,6 +967,12 @@ static HRESULT STDMETHODCALLTYPE CliprdrDataObject_QueryInterface(IDataObject *T
 		*ppvObject = This;
 		return S_OK;
 	}
+	else if (IsEqualIID(riid, &IID_CliprdrPaste))
+	{
+		IDataObject_AddRef(This);
+		*ppvObject = &((CliprdrDataObject *)This)->iPaste;
+		return S_OK;
+	}
 	else
 	{
 		*ppvObject = 0;
@@ -881,6 +1009,100 @@ static ULONG STDMETHODCALLTYPE CliprdrDataObject_Release(IDataObject *This)
 		return count;
 }
 
+static CliprdrDataObject *cliprdr_object_of(CliprdrPaste *This)
+{
+	return CONTAINING_RECORD(This, CliprdrDataObject, iPaste);
+}
+
+static HRESULT STDMETHODCALLTYPE CliprdrPaste_QueryInterface(CliprdrPaste *This, REFIID riid, void **ppvObject)
+{
+	return CliprdrDataObject_QueryInterface(&cliprdr_object_of(This)->iDataObject, riid, ppvObject);
+}
+
+static ULONG STDMETHODCALLTYPE CliprdrPaste_AddRef(CliprdrPaste *This)
+{
+	return CliprdrDataObject_AddRef(&cliprdr_object_of(This)->iDataObject);
+}
+
+static ULONG STDMETHODCALLTYPE CliprdrPaste_Release(CliprdrPaste *This)
+{
+	return CliprdrDataObject_Release(&cliprdr_object_of(This)->iDataObject);
+}
+
+static HRESULT STDMETHODCALLTYPE CliprdrPaste_SetAsyncMode(CliprdrPaste *This, BOOL isAsync)
+{
+	(void)This;
+	(void)isAsync;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE CliprdrPaste_GetAsyncMode(CliprdrPaste *This, BOOL *isAsync)
+{
+	(void)This;
+	if (!isAsync)
+		return E_INVALIDARG;
+	*isAsync = TRUE;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE CliprdrPaste_StartOperation(CliprdrPaste *This, IBindCtx *reserved)
+{
+	CliprdrDataObject *instance = cliprdr_object_of(This);
+
+	(void)reserved;
+	InterlockedIncrement(&instance->m_nPastes);
+	cliprdr_paste_begins(instance->m_connID);
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE CliprdrPaste_InOperation(CliprdrPaste *This, BOOL *isPasting)
+{
+	if (!isPasting)
+		return E_INVALIDARG;
+	*isPasting = cliprdr_object_of(This)->m_nPastes > 0;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE CliprdrPaste_EndOperation(CliprdrPaste *This, HRESULT result, IBindCtx *reserved, DWORD effects)
+{
+	CliprdrDataObject *instance = cliprdr_object_of(This);
+
+	(void)result;
+	(void)reserved;
+	(void)effects;
+	if (instance->m_nPastes <= 0)
+		return E_UNEXPECTED;
+	InterlockedDecrement(&instance->m_nPastes);
+	cliprdr_paste_ends(instance->m_connID);
+	return S_OK;
+}
+
+static const CliprdrPasteVtbl cliprdr_paste_vtbl = {
+	CliprdrPaste_QueryInterface, CliprdrPaste_AddRef,		  CliprdrPaste_Release,		CliprdrPaste_SetAsyncMode,
+	CliprdrPaste_GetAsyncMode,	 CliprdrPaste_StartOperation, CliprdrPaste_InOperation, CliprdrPaste_EndOperation};
+
+/* The content of one file for the shell. It skips a file that comes without a medium. An error would end the whole paste, and
+ * the shell says nothing then. */
+static HRESULT cliprdr_paste_file(CliprdrDataObject *instance, LONG index, STGMEDIUM *pMedium)
+{
+	if (index < 0 || (ULONG)index >= instance->m_nStreams)
+		return E_INVALIDARG;
+
+	pMedium->pUnkForRelease = NULL;
+	if (cliprdr_stream_begins((CliprdrStream *)instance->m_pStream[index]))
+	{
+		pMedium->tymed = TYMED_ISTREAM;
+		pMedium->pstm = instance->m_pStream[index];
+		IStream_AddRef(pMedium->pstm);
+	}
+	else
+	{
+		pMedium->tymed = TYMED_NULL;
+		pMedium->pstm = NULL;
+	}
+	return S_OK;
+}
+
 static HRESULT cliprdr_get_data(CliprdrDataObject *instance, FORMATETC *pFormatEtc,
 								STGMEDIUM *pMedium)
 {
@@ -898,6 +1120,11 @@ static HRESULT cliprdr_get_data(CliprdrDataObject *instance, FORMATETC *pFormatE
 
 	if (!clipboard)
 		return E_INVALIDARG;
+
+	/* Also when its files are no longer on the clipboard. */
+	if (instance->m_nPastes > 0 && (pFormatEtc->tymed & TYMED_ISTREAM) &&
+		pFormatEtc->cfFormat == RegisterClipboardFormat(CFSTR_FILECONTENTS))
+		return cliprdr_paste_file(instance, pFormatEtc->lindex, pMedium);
 
 	// If `Ctrl+C` is not pressed yet, do not handle the file paste, and empty the clipboard.
 	if (!clipboard->copied) {
@@ -927,6 +1154,8 @@ static HRESULT cliprdr_get_data(CliprdrDataObject *instance, FORMATETC *pFormatE
 		SIZE_T hmem_size;
 		// DWORD remote_format_id = get_remote_format_id(clipboard, instance->m_pFormatEtc[idx].cfFormat);
 		// FIXME: origin code may be failed here???
+		cliprdr_list_is_asked(instance->m_connID, instance->m_offer);
+		clipboard->only_files_fail = FALSE;
 		if (cliprdr_send_data_request(instance->m_connID, clipboard, instance->m_pFormatEtc[idx].cfFormat) != 0)
 		{
 			return E_UNEXPECTED;
@@ -971,7 +1200,7 @@ static HRESULT cliprdr_get_data(CliprdrDataObject *instance, FORMATETC *pFormatE
 		for (i = 0; i < stream_count; i++)
 		{
 			streams[i] =
-			    (IStream *)CliprdrStream_New(instance->m_connID, i, clipboard, &dsc->fgd[i]);
+			    (IStream *)CliprdrStream_New(instance->m_connID, instance->m_offer, i, clipboard, &dsc->fgd[i]);
 			if (!streams[i])
 			{
 				return wf_cliprdr_fail_locked_file_descriptor_data(
@@ -991,6 +1220,8 @@ static HRESULT cliprdr_get_data(CliprdrDataObject *instance, FORMATETC *pFormatE
 	{
 		if ((pFormatEtc->lindex >= 0) && ((ULONG)pFormatEtc->lindex < instance->m_nStreams))
 		{
+			/* Another program than the shell, which gets the errors as they are. */
+			((CliprdrStream *)instance->m_pStream[pFormatEtc->lindex])->m_isPasted = FALSE;
 			pMedium->pstm = instance->m_pStream[pFormatEtc->lindex];
 			IDataObject_AddRef(instance->m_pStream[pFormatEtc->lindex]);
 		}
@@ -1118,6 +1349,7 @@ static HRESULT STDMETHODCALLTYPE CliprdrDataObject_EnumDAdvise(IDataObject *This
 static CliprdrDataObject *CliprdrDataObject_New(UINT32 connID, FORMATETC *fmtetc, STGMEDIUM *stgmed, ULONG count,
 												void *data)
 {
+	static LONG lastOffer = 0;
 	CliprdrDataObject *instance = NULL;
 	IDataObject *iDataObject = NULL;
 	instance = (CliprdrDataObject *)calloc(1, sizeof(CliprdrDataObject));
@@ -1154,6 +1386,8 @@ static CliprdrDataObject *CliprdrDataObject_New(UINT32 connID, FORMATETC *fmtetc
 	instance->m_pStream = NULL;
 	instance->m_processID = GetCurrentProcessId();
 	instance->m_connID = connID;
+	instance->m_offer = (UINT32)InterlockedIncrement(&lastOffer);
+	instance->iPaste.lpVtbl = &cliprdr_paste_vtbl;
 
 	if (count > 0)
 	{
@@ -1202,6 +1436,10 @@ void CliprdrDataObject_Delete(CliprdrDataObject *instance)
 {
 	if (instance)
 	{
+		/* The shell has ended in the middle. */
+		for (; instance->m_nPastes > 0; instance->m_nPastes--)
+			cliprdr_paste_ends(instance->m_connID);
+
 		free(instance->iDataObject.lpVtbl);
 		free(instance->m_pFormatEtc);
 		free(instance->m_pStgMedium);

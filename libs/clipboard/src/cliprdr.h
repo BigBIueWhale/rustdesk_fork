@@ -20,9 +20,21 @@ extern "C"
     extern int cliprdr_take_range(const void *answer, UINT32 length, void *room, UINT32 space, unsigned long long rest_of_file);
     /* Whether another piece of an answer has come from this connection since the last call (pasted_range.rs). */
     extern int cliprdr_answer_is_coming(UINT32 connID);
-    /* The other computer cannot read this file, or what is left of it. `name` ends with a zero or after `units`. The user hears of
-     * it when the paste has ended (unread_files.rs). */
-    extern void cliprdr_file_is_unread(UINT32 connID, const WCHAR *name, UINT32 units, BOOL is_begun);
+    /* What a paste by the shell cannot bring (pastes.rs, which tells the user): a file that the other computer cannot read, only the
+     * end of it, one that has become shorter, or all that it no longer offers. */
+#define CLIPRDR_FILE_UNREADABLE 0
+#define CLIPRDR_FILE_BROKEN_OFF 1
+#define CLIPRDR_FILE_SHORTER 2
+#define CLIPRDR_FILE_NOT_OFFERED 3
+    extern void cliprdr_paste_begins(UINT32 connID);
+    extern void cliprdr_paste_ends(UINT32 connID);
+    /* `name` ends with a zero or after `units`. */
+    extern void cliprdr_file_is_missing(UINT32 connID, const WCHAR *name, UINT32 units, int why);
+    /* A request for content names a file only by its place in the list that the other computer was asked for last. `offer` is the
+     * offer on our clipboard to which that list belongs. */
+    extern void cliprdr_list_is_asked(UINT32 connID, UINT32 offer);
+    extern int cliprdr_list_is_in_force(UINT32 connID, UINT32 offer);
+    extern void cliprdr_list_is_gone(UINT32 connID, UINT32 offer);
     /* Gets `length` bytes of a file from `offset` on, or fewer at its end. False: there was no fitting answer. */
     typedef int (*pcReadPiece)(void *paste, unsigned long long offset, UINT32 length, void *room, UINT32 *taken);
     /* Fills `room` with as many pieces as it needs, none longer than what a peer serves (pasted_range.rs). */

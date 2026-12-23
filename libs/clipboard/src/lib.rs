@@ -33,7 +33,7 @@ mod dropped_files;
 #[cfg(any(windows, test))]
 mod pasted_range;
 #[cfg(any(windows, test))]
-mod unread_files;
+mod pastes;
 pub mod platform;
 #[cfg(any(
     target_os = "windows",
@@ -618,7 +618,7 @@ pub struct ClipboardFileRouteLease {
 impl Drop for ClipboardFileRouteLease {
     fn drop(&mut self) {
         #[cfg(target_os = "windows")]
-        unread_files::paste_has_ended(self.conn_id);
+        pastes::connection_ends(self.conn_id);
         let mut routes = CLIPBOARD_FILE_ROUTES.write().unwrap();
         if let Some(index) = routes.iter().position(|route| {
             route.conn_id == self.conn_id && route.route_generation == self.route_generation

@@ -2430,6 +2430,7 @@ impl InvokeUiSession for FlutterHandler {
                 ("displays", &displays),
                 ("version", &pi.version),
                 ("features", &features),
+                ("no_administrator", &pi.features.no_administrator),
                 ("current_display", &pi.current_display.to_string()),
                 ("resolutions", &resolutions),
                 ("platform_additions", &pi.platform_additions),

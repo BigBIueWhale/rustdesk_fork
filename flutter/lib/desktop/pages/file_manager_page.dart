@@ -810,7 +810,7 @@ class _FileManagerViewState extends State<FileManagerView> {
                                     !_ffi.isCurrentSession(
                                         expectedSessionId)) return;
                                 setState(() {
-                                  errorText = e.toString();
+                                  errorText = fileErrorText(e);
                                 });
                                 return;
                               }
@@ -845,6 +845,7 @@ class _FileManagerViewState extends State<FileManagerView> {
                                       "Please enter the folder name",
                                     ),
                                     errorText: errorText,
+                                    errorMaxLines: 5,
                                   ),
                                   controller: name,
                                   autofocus: true,
@@ -1069,7 +1070,8 @@ class _FileManagerViewState extends State<FileManagerView> {
   }
 
   Widget menu({bool isLocal = false}) {
-    final List<MenuEntryBase<String>> items = [
+    // Made when it is opened, because only then it is known what the computer can do.
+    List<MenuEntryBase<String>> makeItems() => [
       MenuEntrySwitch<String>(
         switchType: SwitchType.scheckbox,
         text: translate("Show Hidden Files"),
@@ -1083,7 +1085,7 @@ class _FileManagerViewState extends State<FileManagerView> {
         padding: kDesktopMenuPadding,
         dismissOnClicked: true,
       ),
-      if (!isLocal && controller.options.value.isWindows)
+      if (!isLocal && _ffi.ffiModel.pi.platform == kPeerPlatformWindows)
         MenuEntrySwitch<String>(
           switchType: SwitchType.scheckbox,
           text: translate(AdministratorRights.label),
@@ -1123,7 +1125,7 @@ class _FileManagerViewState extends State<FileManagerView> {
           mod_menu.showMenu(
             context: context,
             position: popupMenuPosition(context, offset),
-            items: items
+            items: makeItems()
                 .map(
                   (e) => e.build(
                     context,

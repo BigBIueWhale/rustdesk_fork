@@ -12,6 +12,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter_hbb/common/widgets/administrator_rights.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
@@ -1594,7 +1595,15 @@ class FfiModel with ChangeNotifier {
     _pi.features.privacyMode = features['privacy_mode'] == true;
     _pi.features.fileListPieces = features['file_list_pieces'] == true;
     _pi.features.isAdministrator = features['is_administrator'] == true;
+    void tellMissingRights() {
+      final text = evt['no_administrator'] as String? ?? '';
+      if (isCache || text.isEmpty) return;
+      showMsgBox(expectedSessionId, 'custom-nook-nocancel-hasclose',
+          AdministratorRights.label, text, '', false, parent.target!.dialogManager);
+    }
+
     if (connType == ConnType.fileTransfer) {
+      tellMissingRights();
       await parent.target?.fileModel.onReady(expectedSessionId);
       if (!isCurrentDisplayTopology(
           expectedSessionId, topologyRevision)) return;
@@ -1604,6 +1613,7 @@ class FfiModel with ChangeNotifier {
       for (final model in models) {
         model.onReady();
       }
+      tellMissingRights();
     } else if (connType == ConnType.defaultConn ||
         connType == ConnType.viewCamera) {
       List<Display> newDisplays = [];

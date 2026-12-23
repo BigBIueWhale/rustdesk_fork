@@ -4084,7 +4084,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                     Some(login_response::Union::PeerInfo(pi)) => {
                         let named_display = pi.current_display;
-                        let pi = bound_peer_info(pi);
+                        let mut pi = bound_peer_info(pi);
                         let initial_display = pi.current_display;
                         self.clip_peer =
                             wire::Peer::new(pi.clipboard_parts_version, &pi.platform);
@@ -4138,6 +4138,9 @@ impl<T: InvokeUiSession> Remote<T> {
                                 return false;
                             }
                         }
+                        // The window shows it when it has taken away what it showed while connecting.
+                        let missing = self.handler.lc.read().unwrap().missing_administrator_rights(&pi);
+                        pi.features.mut_or_insert_default().no_administrator = missing.unwrap_or_default();
                         self.handler.handle_peer_info(pi);
                         if shows_nothing {
                             log::info!("The host begins with display {named_display}, which is gone");
@@ -5034,14 +5037,6 @@ impl<T: InvokeUiSession> Remote<T> {
         // Check features field for terminal support
         if let Some(features) = pi.features.as_ref() {
             self.peer_info.support_terminal = features.terminal;
-        }
-        if self.handler.lc.read().unwrap().wants_administrator() && !pi.features.is_administrator {
-            let reason = match pi.features.no_administrator.as_str() {
-                "" => "The RustDesk there is too old for that.".to_owned(),
-                reason => hbb_common::config::bound_peer_config_string(reason),
-            };
-            let text = format!("This session has ordinary rights. {reason}");
-            self.handler.msgbox("custom-nook-nocancel-hasclose", "Administrator rights", &text, "");
         }
 
         self.peer_info.is_installed = false;
@@ -6339,6 +6334,25 @@ mod tests {
             };
             assert_eq!(ends_its_own_update(&pi), expected);
         }
+    }
+
+    #[test]
+    fn a_session_says_why_it_has_only_ordinary_rights() {
+        let mut lc = LoginConfigHandler::default();
+        lc.conn_type = ConnType::TERMINAL;
+        let mut pi = PeerInfo::new();
+        assert_eq!(lc.missing_administrator_rights(&pi), None, "nobody has asked for them");
+        lc.config.options.insert("terminal-as-administrator".to_owned(), "Y".to_owned());
+        let too_old = lc.missing_administrator_rights(&pi).unwrap();
+        assert!(too_old.contains("too old"), "{too_old}");
+        pi.features.mut_or_insert_default().no_administrator = "The user has none.".to_owned();
+        let none = lc.missing_administrator_rights(&pi).unwrap();
+        assert!(none.ends_with("ordinary rights. The user has none."), "{none}");
+        pi.features.mut_or_insert_default().is_administrator = true;
+        assert_eq!(lc.missing_administrator_rights(&pi), None);
+        lc.conn_type = ConnType::DEFAULT_CONN;
+        pi.features.mut_or_insert_default().is_administrator = false;
+        assert_eq!(lc.missing_administrator_rights(&pi), None, "a desktop has no such choice");
     }
 
     #[test]

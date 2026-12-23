@@ -2820,6 +2820,18 @@ impl LoginConfigHandler {
         };
         self.get_option(option) == "Y"
     }
+
+    /// Why this session has only ordinary rights, if it has asked for others.
+    pub fn missing_administrator_rights(&self, pi: &PeerInfo) -> Option<String> {
+        if !self.wants_administrator() || pi.features.is_administrator {
+            return None;
+        }
+        let reason = match pi.features.no_administrator.as_str() {
+            "" => "The RustDesk there is too old for that.".to_owned(),
+            reason => config::bound_peer_config_string(reason),
+        };
+        Some(format!("This session has ordinary rights. {reason}"))
+    }
 }
 
 

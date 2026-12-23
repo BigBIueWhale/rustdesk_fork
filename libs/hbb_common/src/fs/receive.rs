@@ -1362,12 +1362,14 @@ mod tests {
         let dir = Dir::new();
         let target = dir.file("file");
         interrupt(&target);
-        let folder = Folder::open(&dir.0, Path::new(""), false, None).unwrap();
+        // The names of an open folder can be read only once.
+        let look = || {
+            let folder = Folder::open(&dir.0, Path::new(""), false, None).unwrap();
+            remove_leftovers(&folder, OsStr::new("other"), SystemTime::now()).unwrap();
+        };
         let looks = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|scope| {
-            let looking = scope.spawn(|| while looks.fetch_add(1, Ordering::Relaxed) < 5000 {
-                remove_leftovers(&folder, OsStr::new("other"), SystemTime::now()).unwrap();
-            });
+            let looking = scope.spawn(|| while looks.fetch_add(1, Ordering::Relaxed) < 5000 { look(); });
             while !looking.is_finished() {
                 let found = inspect(&target, &DIGEST, None).unwrap().0;
                 let resumed = Incoming::resume(&target, &DIGEST, 3);
@@ -1380,7 +1382,7 @@ mod tests {
         whole.stream(3).unwrap().write_all(b"def").unwrap();
         whole.complete(6, time()).unwrap();
         whole.crash();
-        remove_leftovers(&folder, OsStr::new("other"), SystemTime::now()).unwrap();
+        look();
         let used = || std::fs::metadata(dir.part("file")).unwrap().modified().unwrap();
         assert!(used().elapsed().unwrap() > PART_LIFETIME);
         assert_eq!(inspect(&target, &DIGEST, None).unwrap().0, 6);

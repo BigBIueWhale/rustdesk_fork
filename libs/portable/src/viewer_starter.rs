@@ -18,6 +18,8 @@ mod protection;
 mod viewer_package;
 #[cfg(windows)]
 use protection::has_reparse_point;
+#[cfg(windows)]
+use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_ICONINFORMATION, MESSAGEBOX_STYLE};
 
 #[cfg(windows)]
 static PACKAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/viewer.bin"));
@@ -25,7 +27,7 @@ static PACKAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/viewer.bin"));
 #[cfg(windows)]
 fn main() {
     let code = run().unwrap_or_else(|err| {
-        tell(&err);
+        tell(&err, MB_ICONERROR);
         1
     });
     std::process::exit(code);
@@ -54,8 +56,21 @@ fn run() -> Result<i32, String> {
         std::env::set_var("RUSTDESK_VIEWER_FILE", file);
     }
     let result = folder.run(viewer_package::PROGRAM, std::env::args_os().skip(1)).map_err(|err| explain(&err));
-    empty_clipboard();
+    let had_something = empty_clipboard();
+    // Before the message, for which nobody may be there.
+    drop(folder);
+    if had_something && !windows_is_ending() {
+        // He may just have copied it to take it along.
+        tell("What was copied on the other computer has been removed from the clipboard.", MB_ICONINFORMATION);
+    }
     result
+}
+
+/// At a log-off, a message would only be in the way.
+#[cfg(windows)]
+fn windows_is_ending() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
+    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
 }
 
 /// If the user logs off or Windows shuts down, the program ends first, and there is time to remove its folder. If the
@@ -77,9 +92,9 @@ fn end_after_the_program() {
     }
 }
 
-/// Removes what has come from the other computer. What the user has copied here stays.
+/// Removes what has come from the other computer. What the user has copied here stays. Returns whether there was something.
 #[cfg(windows)]
-fn empty_clipboard() {
+fn empty_clipboard() -> bool {
     use windows::{
         core::w,
         Win32::System::DataExchange::{
@@ -93,19 +108,17 @@ fn empty_clipboard() {
     for _ in 0..20 {
         unsafe {
             if mark == 0 || IsClipboardFormatAvailable(mark).is_err() {
-                return;
+                return false;
             }
             if OpenClipboard(None).is_ok() {
-                let is_ours = IsClipboardFormatAvailable(mark).is_ok();
-                if is_ours {
-                    EmptyClipboard().ok();
-                }
+                let is_removed = IsClipboardFormatAvailable(mark).is_ok() && EmptyClipboard().is_ok();
                 CloseClipboard().ok();
-                return;
+                return is_removed;
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    false
 }
 
 /// On the computer of a company, rules often allow only programs from certain folders.
@@ -124,11 +137,11 @@ fn explain(err: &std::io::Error) -> String {
 }
 
 #[cfg(windows)]
-fn tell(text: &str) {
+fn tell(text: &str, icon: MESSAGEBOX_STYLE) {
     use windows::{
         core::{w, PCWSTR},
-        Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK},
+        Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_OK},
     };
     let text = text.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
-    unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("RustDesk Viewer"), MB_OK | MB_ICONERROR) };
+    unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("RustDesk Viewer"), MB_OK | icon) };
 }

@@ -711,14 +711,12 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 **Works on Linux** (used; many parts tested with rendered windows): start page, sessions in tabs and windows, file manager, settings
 with errors that are shown and can be repeated, all languages, right to left as well, large texts.
 
+- On Windows, a session window that is still closing gets an error when it calls the main window after the engine of that one has ended. (read)
 - A link, or another start from the command line while a session is open, is asked about in the main window. That one comes forward for it,
   without taking the keyboard. (tested; before, it asked while it was hidden)
 
 **Open.**
 
-- On Windows, the viewer sometimes crashes when its last window is closed, after everything has ended: 6 of 14 times with a terminal that had
-  the keyboard, never with a file window. A message is sent to a window that is gone (`FlutterWindowsEngine::SendPlatformMessage`).
-  Nothing is lost, but Windows makes a report of it.
 - The start page says for a moment, or when it cannot ask the service, that no password is set. It should say that it does not know
   yet (`DirectListenerStatusWidget` in `flutter/lib/desktop/pages/connection_page.dart`).
 - With the stock Flutter engine on Linux:

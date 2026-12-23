@@ -23,6 +23,9 @@ class MultiWindowManager : public std::enable_shared_from_this<MultiWindowManage
 
   void AttachFlutterMainWindow(HWND main_view_handle, std::unique_ptr<WindowChannel> window_channel);
 
+  // Its engine ends. Another window may still be closing and call it, and gets an error then.
+  void DetachFlutterMainWindow();
+
   void Show(int64_t id);
 
   void Hide(int64_t id);

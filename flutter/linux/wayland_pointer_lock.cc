@@ -8,6 +8,7 @@
 #include <cstring>
 #include <gdk/gdkwayland.h>
 #include "wayland_global.h"
+#include "wayland_loan.h"
 #include "pointer-constraints-unstable-v1-client-protocol.h"
 #include "relative-pointer-unstable-v1-client-protocol.h"
 
@@ -44,9 +45,18 @@ void on_moved(void* data, zwp_relative_pointer_v1* /*mouse*/, uint32_t /*time_hi
 const zwp_relative_pointer_v1_listener kMouseListener = {on_moved};
 
 void let_go(PointerLock* self) {
+  wayland::settle(reinterpret_cast<void**>(&self->lock));
   g_clear_pointer(&self->lock, zwp_locked_pointer_v1_destroy);
   g_clear_pointer(&self->mouse, zwp_relative_pointer_v1_destroy);
   self->is_held = false;
+}
+
+// For good, until it is asked for again.
+void release(void* data) {
+  auto* self = static_cast<PointerLock*>(data);
+  self->is_wanted = false;
+  let_go(self);
+  fl_method_channel_invoke_method(self->channel, "onMouseReleased", nullptr, nullptr, nullptr, nullptr);
 }
 
 bool hold(PointerLock* self) {
@@ -69,6 +79,8 @@ bool hold(PointerLock* self) {
   self->lock = zwp_pointer_constraints_v1_lock_pointer(self->constraints, surface, pointer, nullptr,
                                                        ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT);
   zwp_locked_pointer_v1_add_listener(self->lock, &kLockListener, self);
+  wayland::lend(reinterpret_cast<void**>(&self->lock),
+                [](void* lock) { zwp_locked_pointer_v1_destroy(static_cast<zwp_locked_pointer_v1*>(lock)); }, release, self);
   return true;
 }
 
@@ -90,16 +102,13 @@ void on_call(FlMethodChannel* /*channel*/, FlMethodCall* call, gpointer data) {
   fl_method_call_respond(call, response, nullptr);
 }
 
-// Ctrl+Alt frees the pointer. Dart does that too, but it can hang or be busy with a session that does, and in a session the
-// desktop keeps none of its own shortcuts.
+// Ctrl+Alt frees the pointer. Dart does that too, but here nothing of a session has a say in it.
 gboolean on_key(GtkWidget* /*window*/, GdkEventKey* event, gpointer data) {
   auto* self = static_cast<PointerLock*>(data);
   const bool is_ctrl = event->keyval == GDK_KEY_Control_L || event->keyval == GDK_KEY_Control_R;
   const bool is_alt = event->keyval == GDK_KEY_Alt_L || event->keyval == GDK_KEY_Alt_R || event->keyval == GDK_KEY_Meta_L;
   if (self->is_wanted && ((is_ctrl && (event->state & GDK_MOD1_MASK)) || (is_alt && (event->state & GDK_CONTROL_MASK)))) {
-    self->is_wanted = false;
-    let_go(self);
-    fl_method_channel_invoke_method(self->channel, "onMouseReleased", nullptr, nullptr, nullptr, nullptr);
+    release(self);
   }
   // Dart has to see it too, so that no key stays down at the other computer.
   return FALSE;

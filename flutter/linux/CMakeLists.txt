@@ -99,6 +99,7 @@ add_definitions(-DAPPLICATION_ID="${APPLICATION_ID}")
 add_executable(${BINARY_NAME}
   "main.cc"
   "my_application.cc"
+  "wayland_loan.cc"
   "wayland_pointer_lock.cc"
   "wayland_raise.cc"
   "wayland_shortcuts_inhibit.cc"

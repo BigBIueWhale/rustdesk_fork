@@ -611,6 +611,7 @@ impl Owner {
         let (clipboard, manager, timestamp) = (atom("CLIPBOARD"), atom("CLIPBOARD_MANAGER"), atom("TIMESTAMP"));
         // Like every program with manners, it takes the clipboard at the time of an event.
         connection.change_property8(PropMode::REPLACE, window, AtomEnum::WM_NAME, AtomEnum::STRING, b"owner").unwrap();
+        connection.flush().unwrap();
         let now = loop {
             if let Event::PropertyNotify(event) = connection.wait_for_event().unwrap() { break event.time; }
         };

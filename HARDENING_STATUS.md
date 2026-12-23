@@ -639,6 +639,8 @@ reaches the other computer. Touch screens and viewers inside of a virtual machin
 - GNOME does not tell programs on Wayland about copies, so ours hears of them through X11. When a program ends that has copied something,
   GNOME keeps the text of it. We know that by the formats it offers then; a program that never offers more than a plain text looks as if it had
   copied that again. Never used there: a password manager.
+- On GNOME, files copied in Nautilus stay on the clipboard only while Nautilus runs. After it has ended, only their paths are left as text,
+  for a paste on that computer too, so the other computer gets the paths. While it runs, files cross both ways. (used with Windows 11)
 - Plasma never leaves the clipboard empty: it puts something from its history there. That counts as copied at an unknown time, so the
   viewer keeps it. (used)
 - A password manager that only empties the clipboard, without a mark, does not take its secret back from the other computer.

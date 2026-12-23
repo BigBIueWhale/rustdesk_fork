@@ -629,6 +629,8 @@ def build_flutter_windows(features):
         # Privacy mode covers the screens with windows of this separate small process. The MSI
         # packages every file of the dist directory, so it only has to be placed there.
         system2('cargo build --locked --release --manifest-path libs/privacy_cover/Cargo.toml --target-dir target')
+        # The package runs its steps through this one (res/msi/Package/Package.wxs).
+        system2('cargo build --locked --release --manifest-path libs/msi_guard/Cargo.toml --target-dir target')
     licences('windows', 'x64-windows-static')
     os.chdir('flutter')
     # The packages are resolved before, from the archive that the build brings. Without this, Flutter asks the network once
@@ -637,6 +639,9 @@ def build_flutter_windows(features):
     licences('check', flutter_build_dir + 'data/flutter_assets/NOTICES.Z')
     os.chdir('..')
     shutil.copy2('target/release/rustdesk-privacy-cover.exe', flutter_build_dir_2)
+    # A copy of its own: cargo links its own output twice, which the canonicalizer refuses.
+    guard = pathlib.Path('target/rustdesk-msi-guard.exe')
+    shutil.copy2('target/release/rustdesk-msi-guard.exe', guard)
     # R-B2 (Windows byte-reproducibility): canonicalize EVERY embedded PE in the flutter dist Release dir
     # NOW -- after `flutter build windows --release` finalizes it and BEFORE the WiX .msi step in
     # scripts/build-windows.ps1 reads it. The setup bootstrapper later embeds that MSI from a dedicated
@@ -650,7 +655,7 @@ def build_flutter_windows(features):
     viewer_runner = pathlib.Path('flutter/build/windows/x64/viewer/Release') / VIEWER_PROGRAM
     release_pes = sorted(
         p for p in pathlib.Path(flutter_build_dir_2).rglob('*')
-        if p.is_file() and p.suffix.lower() in ('.dll', '.exe')) + [viewer_runner]
+        if p.is_file() and p.suffix.lower() in ('.dll', '.exe')) + [viewer_runner, guard]
     if len(release_pes) < 2:
         print(f'R-B2: no PE (*.dll/*.exe) under {flutter_build_dir_2} to canonicalize -- flutter build dir empty?')
         exit(-1)

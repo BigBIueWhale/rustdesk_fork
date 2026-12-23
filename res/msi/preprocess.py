@@ -216,6 +216,8 @@ def gen_pre_vars(args, dist_dir):
             f'{indent}<?define RegKeyRoot=".$(var.ProductLower)" ?>\n',
             f'{indent}<?define RegKeyInstall="$(var.RegKeyRoot)\\Install" ?>\n',
             f'{indent}<?define BuildDir="{dist_dir}" ?>\n',
+            # build.py puts it beside the payload of setup, not into the files of the program.
+            f'{indent}<?define GuardFile="{(REPO_ROOT / "target" / "rustdesk-msi-guard.exe").as_posix()}" ?>\n',
             f'{indent}<?define BuildDate="{g_build_date}" ?>\n',
             "\n",
             f"{indent}<!-- The UpgradeCode must be consistent for each product. ! -->\n"

@@ -23,12 +23,14 @@ import sys
 TARGET_DIR = Path("/cargo-target")
 TOOLS, NATIVE = TARGET_DIR / "windows-tools", TARGET_DIR / "windows-native"
 TRIPLE = "x86_64-pc-windows-msvc"
-# What the Windows build compiles: the program, the setup program, the privacy cover, then their tests and probes. Each
-# is a cargo call of its own, because one call would unite the features of its packages and hide one that is missing.
+# What the Windows build compiles: the program, the setup program, the privacy cover, the guard of the package, then their
+# tests and probes. Each is a cargo call of its own, because one call would unite the features of its packages and hide
+# one that is missing.
 STEPS = (
     "--package rustdesk --lib --features flutter",
     "--package rustdesk-portable-packer",
     "--manifest-path libs/privacy_cover/Cargo.toml --all-targets",
+    "--manifest-path libs/msi_guard/Cargo.toml --all-targets",
     "--package rustdesk --lib --profile test --example probe_client --features flutter",
     "--package clipboard --lib --profile test",
     "--package hbb_common --lib --profile test",

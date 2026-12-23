@@ -933,6 +933,13 @@ the account of the login screen, for example `gdm-greeter`, and replaces it when
 - The service ends only when it is stopped. A server process that ends, cannot be started or whose network has not
   turned for a minute is replaced after 1 to 30 seconds. One whose sessions may still work, because only its local IPC is
   silent, gets ten minutes. If the service itself fails or its loop is stuck for five minutes, Windows starts it again.
+- Windows Installer waits for a program without an end, and the service is stopped meanwhile. So the package runs each of
+  its steps that starts RustDesk through a small program of its own (`libs/msi_guard`), which ends a step that has not ended
+  after 16 minutes, with all that it has started. An installed version that does not know how to prepare the update, or
+  hangs at it, is left behind and the update goes on. A new version that does not end its trial is a failed update, and the
+  version before comes back. (used on Windows 11 with the limit shortened to three minutes: an installed version that did
+  not know the step, for which the package before waited without end, and a new one whose trial opened its window; the
+  package with the real limit was used for an ordinary update)
 - The service holds the public port open for as long as it runs and gives every server process the same socket. A
   connection that comes while one is being replaced waits for the next, and no other program can take the port in
   between. (used)

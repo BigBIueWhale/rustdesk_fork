@@ -181,8 +181,10 @@ class DraggableMobileActions extends StatelessWidget {
       required this.position,
       required this.width,
       required this.height,
-      required this.scale});
+      required this.scale,
+      this.onThePicture});
 
+  final Widget Function(Widget child)? onThePicture;
   final double scale;
   final DraggableKeyPosition position;
   final double width;
@@ -199,7 +201,7 @@ class DraggableMobileActions extends StatelessWidget {
         width: scale * width,
         height: scale * height,
         builder: (_, onPanUpdate) {
-          return GestureDetector(
+          final Widget buttons = GestureDetector(
               onPanUpdate: onPanUpdate,
               child: Card(
                   color: Colors.transparent,
@@ -245,6 +247,7 @@ class DraggableMobileActions extends StatelessWidget {
                       ],
                     ),
                   )));
+          return onThePicture?.call(buttons) ?? buttons;
         });
   }
 }

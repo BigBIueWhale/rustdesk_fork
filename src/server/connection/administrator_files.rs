@@ -50,7 +50,7 @@ impl AdministratorFiles {
                 cm_auth_token,
                 bootstrap_complete,
                 WithoutCm::Ends,
-                true,
+                false,
             );
             let end = Connection::run_cm_ipc_until_owner_closed(owner_closed, bootstrap_completed, bridge);
             if let Some(Err(err)) = end.await {

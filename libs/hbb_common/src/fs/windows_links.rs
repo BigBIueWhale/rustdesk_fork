@@ -51,8 +51,10 @@ fn has_rights(object: &WindowsObjectSecurity, account: &str, rights: u32) -> boo
     // The built-in guest is no authenticated user.
     let authenticated = account == AUTHENTICATED_USERS
         || account.starts_with("S-1-5-21-") && !account.ends_with("-501");
+    // Windows itself puts everybody who has signed in into the group of the users.
+    let groups = [AUTHENTICATED_USERS, WindowsObjectSecurity::USERS];
     let concerns = |sid: &str| !sid.is_empty()
-        && (sid == account || sid == EVERYONE || sid == AUTHENTICATED_USERS && authenticated);
+        && (sid == account || sid == EVERYONE || authenticated && groups.contains(&sid));
     let (mut granted, mut denied) = (0, 0);
     for ace in object.aces.iter().filter(|ace| ace.flags & WindowsObjectSecurity::INHERIT_ONLY == 0) {
         // The account can be a member of any group that is denied something.
@@ -129,6 +131,8 @@ mod tests {
         assert!(follows(&link, &object(ADMIN, &[(OTHER, MODIFY)])));
         assert!(follows(&link, &shared) && follows(&link, &object(ADMIN, &[(EVERYONE, GENERIC_ALL)])));
         assert!(!follows(&link, &system) && !follows(&link, &object(USER, &[(USER, MODIFY)])));
+        let by_group = object(ADMIN, &[(WindowsObjectSecurity::USERS, MODIFY)]);
+        assert!(follows(&link, &by_group) && !follows(&object("S-1-5-21-1-2-3-501", &[]), &by_group));
         // He owns it, and could give himself the rights that it does not show.
         assert!(!follows(&object(OTHER, &[]), &system));
 

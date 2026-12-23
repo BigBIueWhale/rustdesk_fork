@@ -8784,8 +8784,23 @@ impl Connection {
         }
     }
 
+    /// The files or the terminal of this session have them.
+    fn has_administrator_rights(&self) -> bool {
+        #[cfg(windows)]
+        return self.administrator.is_ok();
+        #[cfg(not(windows))]
+        false
+    }
+
     #[inline]
     async fn send_to_cm(&mut self, data: ipc::Data) -> bool {
+        // Whoever can hold up the manager must not hold up this session.
+        if self.has_administrator_rights() {
+            if self.tx_to_cm.try_send(data).is_err() {
+                log::debug!("#{}: the connection manager misses something about this session", self.inner.id());
+            }
+            return true;
+        }
         self.queue_command(self.tx_to_cm.clone(), data).await.is_ok()
     }
 
@@ -9286,8 +9301,13 @@ impl Connection {
                     ));
                 });
             }
-            let works_with_files = self.administrator_files.is_none();
-            let without_cm = if !works_with_files {
+            #[cfg(windows)]
+            if self.wants_administrator && self.terminal {
+                let session_id = crate::platform::get_current_process_session_id().unwrap_or_default();
+                self.administrator = crate::platform::check_administrator_rights(session_id);
+            }
+            let only_shows = self.has_administrator_rights();
+            let without_cm = if self.administrator_files.is_some() {
                 WithoutCm::GoesOn(None)
             } else if self.file_transfer.is_some() {
                 WithoutCm::Ends
@@ -9318,7 +9338,7 @@ impl Connection {
                         p.cm_auth_token,
                         bootstrap_complete,
                         without_cm,
-                        works_with_files,
+                        only_shows,
                     ),
                 )
                 .await;
@@ -11108,7 +11128,7 @@ impl Connection {
         }
         use crate::platform::SessionRights;
         if self.wants_administrator {
-            let authority = crate::platform::check_administrator_rights(session_id).and_then(|_| {
+            let authority = self.administrator.clone().and_then(|_| {
                 terminal_service::windows_session_launch_authority(session_id, SessionRights::Administrator)
                     .map_err(|err| err.to_string())
             });
@@ -14232,10 +14252,10 @@ mod cm_startup_lifecycle_tests {
 
     impl Session {
         fn new(conn_id: i32, without_cm: WithoutCm) -> Self {
-            Self::with_files(conn_id, without_cm, true)
+            Self::with_manager(conn_id, without_cm, false)
         }
 
-        fn with_files(conn_id: i32, without_cm: WithoutCm, works_with_files: bool) -> Self {
+        fn with_manager(conn_id: i32, without_cm: WithoutCm, only_shows: bool) -> Self {
             let (commands, rx_to_cm) = mpsc::channel(CM_COMMAND_QUEUE_CAPACITY);
             let (terminal, cm_terminal) = oneshot::channel();
             let (tx_from_cm, events) = crate::ui_cm_interface::cm_egress_channel();
@@ -14246,7 +14266,7 @@ mod cm_startup_lifecycle_tests {
                 let token = "token".to_owned();
                 start_ipc(
                     Managers(source), rx_to_cm, cm_terminal, tx_from_cm, None, conn_id, token, bootstrap,
-                    without_cm, works_with_files,
+                    without_cm, only_shows,
                 )
                 .await
             };
@@ -14319,7 +14339,7 @@ mod cm_startup_lifecycle_tests {
     }
 
     #[tokio::test]
-    async fn a_manager_cannot_answer_for_the_process_with_administrator_rights() {
+    async fn a_manager_has_no_say_in_a_session_with_administrator_rights() {
         const ID: i32 = 6_300_010;
         let forged = |token: &str| {
             ipc::Data::CmFileResponse(ipc::CmFileResponse {
@@ -14328,18 +14348,24 @@ mod cm_startup_lifecycle_tests {
                 response: Box::new(ipc::CmFileResponseKind::ReadDone { id: 1, generation: 1, file_num: 0 }),
             })
         };
-        for works_with_files in [true, false] {
-            let mut session = Session::with_files(ID, WithoutCm::GoesOn(None), works_with_files);
+        for only_shows in [false, true] {
+            let mut session = Session::with_manager(ID, WithoutCm::GoesOn(None), only_shows);
             let mut manager = session.next_manager().await;
             session.tell(login(ID)).await;
             assert_eq!(manager.hears().await, format!("login {ID}"));
             // Whoever reaches into the manager knows this token.
             manager.0.send(&forged("token")).await.unwrap();
-            if !works_with_files {
-                session.hears_that_the_manager_is_lost().await;
-                // The session itself goes on.
-                let mut next = session.next_manager().await;
-                assert_eq!(next.hears().await, format!("login {ID}"));
+            if only_shows {
+                // As the button of the manager does, and an error that only this program itself can have.
+                for data in [ipc::Data::Close, ipc::Data::CmErr("gone".to_owned()), chat("nobody asked")] {
+                    manager.0.send(&data).await.unwrap();
+                }
+                // It is still told what happens.
+                session.tell(chat("shown")).await;
+                assert_eq!(manager.hears().await, "shown");
+                let heard = time::timeout(Duration::from_millis(300), session.events.recv()).await;
+                assert!(heard.is_err(), "{:?}", heard.map(|event| event.is_some()));
+                assert!(!session.bridge.is_finished());
                 continue;
             }
             let event = time::timeout(Duration::from_secs(5), session.events.recv()).await.unwrap();
@@ -15199,7 +15225,7 @@ async fn start_ipc<C: CmSource>(
     cm_auth_token: String,
     bootstrap_complete: oneshot::Sender<()>,
     mut without_cm: WithoutCm,
-    works_with_files: bool,
+    only_shows: bool,
 ) -> ResultType<()>
 where
     C::Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -15242,7 +15268,7 @@ where
             &cm_auth_token,
             cm_source.patience(),
             &cm.process,
-            works_with_files,
+            only_shows,
         );
         let (err, undelivered) = match end.await? {
             CmEnd::SessionOver => return Ok(()),
@@ -15279,7 +15305,7 @@ async fn serve_cm<S>(
     cm_auth_token: &str,
     patience: Duration,
     process: &Weak<CmProcessGeneration<PlatformCmProcess>>,
-    works_with_files: bool,
+    only_shows: bool,
 ) -> ResultType<CmEnd>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -15319,12 +15345,9 @@ where
                             process.note_answer();
                         }
                     }
-                    // Every program of the user can speak through the manager. It must not tell the viewer, or
-                    // write there, what another process with more rights then does with files.
-                    Ok(Some(ipc::Data::CmFileResponse(_))) if !works_with_files => {
-                        let err = anyhow!("the connection manager answers about files that it has no part in");
-                        return Ok(CmEnd::Lost(err, None));
-                    }
+                    // Every program of the user can speak through the manager. It must neither answer for the process
+                    // with administrator rights, nor end the session in which the owner can end that program.
+                    Ok(Some(_)) if only_shows => {}
                     Ok(Some(data)) => {
                         match data {
                             ipc::Data::CmFileResponse(mut envelope)

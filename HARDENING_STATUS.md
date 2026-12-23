@@ -667,11 +667,13 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   version that already has it, so it works from the second update on.
 - The file manager and the terminal can have the administrator rights of the logged-on user, if the owner chooses that in the viewer. The
   service takes them from his logon, so nobody has to answer at the computer. A process of its own gets them, never the connection manager,
-  because the other programs of the user can reach into that; what the manager says about files does not count in such a session. The
+  because the other programs of the user can reach into that. The manager only shows such a session: it can neither answer for the process nor
+  end the session, or a program there could keep the owner out for good. The
   process takes neither the variables, the PowerShell profile, the history nor the modules of the user, and behind a link of his it changes
   only what he can change himself. It gets no rights if another program may have made the drives of this logon. A user without these rights
   keeps his own, and the viewer says why. (used: a copy below `Program Files`, also with the server killed in the middle; the terminal with
   traps in the profile of the user. The last corrections are only tested)
+- After somebody at the computer has ended a session, the viewer offers to connect again. (tested)
 - The viewer deletes nothing outside of the chosen folder, whatever the list says that the other computer has sent. (tested)
 - The password can be changed by every administrator, also over Remote Desktop, SSH or in a task. (read; used at the screen)
 - The service stores the settings of the window, such as the sound input. An administrator switches the recording of incoming

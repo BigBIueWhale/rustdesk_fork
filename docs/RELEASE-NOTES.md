@@ -57,6 +57,8 @@ SSH or somebody who is there. How to compare a checksum, and with what, is in [R
 - **If the new release does not answer** within five minutes, setup brings the old one back by itself, and you come in as before. This tells you what
   happened: `Get-WinEvent -ProviderName "RustDesk Update" -MaxEvents 1 | Format-List Message`. Run setup again when the reason is gone.
 - **If the power fails** during the update, it goes on by itself as soon as Windows starts again.
+- **If another program holds a file of RustDesk,** for example a backup, setup waits up to an hour for it, and the old release goes on meanwhile.
+  It names the file in the terminal and in the event log. After an hour it gives up and has changed nothing.
 - *With hardened.5,* the service of the Windows firewall has to run, as it usually does. Otherwise Windows cannot remove that release. Setup says so
   and changes nothing.
 - Shortcuts and `rustdesk://` links of the old release can be missing after it was brought back, until setup has run again. An update from

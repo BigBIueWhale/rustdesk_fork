@@ -22,7 +22,7 @@ computers and in an emulator. Nobody has used it on real devices yet. macOS and 
 | --- | --- | --- | --- |
 | Linux, x86_64, Xorg | used | used | A Debian package. Two builds from the same source are equal. |
 | Linux, Wayland | used with GNOME 46 to 50 and Plasma 6.6 | used with Plasma 6.6, read with GNOME | In the same package. Never tried with a real graphics card. See "Linux". |
-| Windows 11, x86_64 | used | used | A setup program and an MSI, without a signature. Not built twice yet to compare. Windows 10 not tried. |
+| Windows 11, x86_64 | used | used | A setup program and an MSI, without a signature. Two builds from the same source are equal. Windows 10 not tried. |
 | Android, arm64 | used in emulators with Android 11, 14 and 16; the arm64 code itself on 11 and 14, translated | the same, arm64 on 14 | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
 | macOS | read | read | The source is kept in step. No computer to build it on. |
 | iOS | not offered | read | As macOS. |
@@ -831,19 +831,22 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   the computer, and leaves the password, recordings and logs in place when it is removed.
 - The fork refuses to install over the original RustDesk and the other way round.
 - Only the setup program replaces `hardened.1` to `.6`, not the MSI. A service of its own does the work: the new release has to answer a viewer
-  within five minutes, or the former one comes back. It goes on after a power cut and never goes to and fro. (used) After such a way back the
+  within five minutes, or the former one comes back. It goes on after a power cut and never goes to and fro. The service of RustDesk is changed
+  and not deleted, because Windows could not make it again while any program holds a handle of it. If something else has deleted it and it
+  cannot be made again for five minutes, this service restarts the computer, which nobody can reach then anyway. After such a way back the
   former release has no shortcuts and does not open `rustdesk://` links until setup has run again. An update from `hardened.2`, `.3` or `.4`,
   which were never published, was not tried.
 - After each installation, setup looks whether the program is there, the service runs and, if a password is set, somebody answers. (used)
+- Setup changes nothing as long as another program holds a file of RustDesk so that Windows cannot rename it. If one comes in between, setup says
+  that Windows has to be restarted, and no new file is deleted then.
 
 **Open.** In this order:
 
 1. Not tried yet: sound to the Windows computer, recording on it, unplugging the last monitor, Windows 10,
    and a real graphics card.
-2. Two builds from the same source, to compare them.
-3. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
+2. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
    setup.
-4. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
+3. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
 
 Known limits:
 
@@ -1074,7 +1077,7 @@ measured.
 
 **Open.**
 
-- The Windows packages are built in a virtual machine by hand, once. `scripts/build` cannot do it yet.
+- The Windows packages are built by `scripts/build-windows.ps1` in a virtual machine that is started by hand. `scripts/build` cannot do it yet.
 - No mode uses two finished programs with each other, on Linux or in the Android emulator (`scripts/build apk-x86_64`, a VM of 6 GiB).
   That is done by hand.
 - The patched Flutter engine for Linux is not built with the present Flutter version, so the package uses the stock one. Its faults

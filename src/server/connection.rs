@@ -9313,10 +9313,8 @@ impl Connection {
             });
             #[cfg(all(windows, feature = "flutter"))]
             std::thread::spawn(move || {
-                if crate::is_server() && !crate::check_process("--tray", false) {
-                    if let Err(err) = crate::platform::run_tray_user_helper() {
-                        log::error!("Failed to launch tray helper: {err}");
-                    }
+                if crate::is_server() {
+                    crate::platform::start_missing_tray();
                 }
             });
         }

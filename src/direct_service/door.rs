@@ -293,7 +293,7 @@ impl Door {
     }
 
     /// Why no port opens, unless another program has it.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn failure(&self) -> Option<&io::Error> {
         let is_failure = |err: &&io::Error| err.kind() != io::ErrorKind::AddrInUse;
         self.refused().filter(|_| self.state() == DoorState::Unavailable).filter(is_failure)

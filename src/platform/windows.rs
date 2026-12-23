@@ -154,13 +154,16 @@ mod ipc_listener;
 mod firewall;
 mod port_reservation;
 mod server_page;
+mod trial;
 mod wallpaper;
 pub use self::wallpaper::WallPaperRemover;
 pub(crate) use ipc_listener::WindowsIpcListener;
 use server_page::ServerPage;
 pub(crate) use server_page::{
-    ask_for_session, has_other_public_ports, note_login, note_network_turn, take_public_ports,
+    ask_for_session, has_other_public_ports, is_on_trial, note_login, note_network_turn, take_connection,
+    take_public_ports,
 };
+pub(crate) use trial::run as run_trial;
 
 pub const FLUTTER_RUNNER_WIN32_WINDOW_CLASS: &'static str = "FLUTTER_RUNNER_WIN32_WINDOW";
 pub const SET_FOREGROUND_WINDOW: &'static str = "SET_FOREGROUND_WINDOW";
@@ -2482,9 +2485,10 @@ fn windows_process_identity(
     })
 }
 
+/// Without a `door`, the server is on trial.
 fn launch_windows_service_server(
     session_id: DWORD,
-    door: &Door,
+    door: Option<&Door>,
 ) -> ResultType<WindowsServiceProcessTree> {
     // The child reads the configuration once, when it starts, and refuses it if others could have
     // changed it.
@@ -2498,6 +2502,9 @@ fn launch_windows_service_server(
     let supervisor_pid = supervisor_identity.pid.to_string();
     let supervisor_creation = supervisor_identity.creation_time.to_string();
     let page = ServerPage::new()?;
+    if door.is_none() {
+        page.begin_trial();
+    }
     let (page_handle, page_value) = page.lend()?;
     let launched = launch_process_in_session_with_env(
         &exe,
@@ -2534,7 +2541,9 @@ fn launch_windows_service_server(
     let process = ServiceOwnedWindowsHandle::new(launched.process, "service-owned child process")?;
     let identity = windows_process_identity(launched.process_id, process.raw())?;
     page.keep()?;
-    page.hand_over(door, identity.pid)?;
+    if let Some(door) = door {
+        page.hand_over(door, identity.pid)?;
+    }
     Ok(WindowsServiceProcessTree {
         job,
         process,
@@ -2759,7 +2768,7 @@ impl WindowsServerChild {
         if stop_latched.load(Ordering::Acquire) {
             return;
         }
-        let launched = launch_windows_service_server(session_id, &self.door);
+        let launched = launch_windows_service_server(session_id, Some(&self.door));
         let now = Instant::now();
         match launched {
             Ok(tree) => {

@@ -308,6 +308,10 @@ pub fn core_main() -> Option<Vec<String>> {
         std::process::exit(1);
     }
     #[cfg(windows)]
+    if std::env::args_os().skip(1).eq(["--trial"]) {
+        std::process::exit(crate::platform::windows::run_trial());
+    }
+    #[cfg(windows)]
     if service_supervisor_role == crate::common::ServiceSupervisorRole::Exact {
         // A SERVICE_WIN32_OWN_PROCESS image must connect its main thread to the
         // SCM before service-specific initialization. Keep only the mandatory

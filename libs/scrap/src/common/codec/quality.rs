@@ -33,3 +33,14 @@ impl Quality {
         }
     }
 }
+
+/// How much of a resting picture becomes sharp at once.
+#[derive(Clone, Copy, Debug)]
+pub struct Part {
+    /// How sharp, as `EncoderApi::set_quality`.
+    pub quality: f32,
+    /// About so many.
+    pub bytes: usize,
+    /// Nothing at all has changed on the screen for a moment.
+    pub is_still: bool,
+}

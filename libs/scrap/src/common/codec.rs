@@ -88,17 +88,6 @@ pub enum EncoderCfg {
     VPX(VpxEncoderConfig),
 }
 
-/// How much of a resting picture becomes sharp at once.
-#[derive(Clone, Copy, Debug)]
-pub struct Part {
-    /// How sharp, as `EncoderApi::set_quality`.
-    pub quality: f32,
-    /// About so many.
-    pub bytes: usize,
-    /// Nothing at all has changed on the screen for a moment.
-    pub is_still: bool,
-}
-
 pub trait EncoderApi {
     fn new(cfg: EncoderCfg, i444: bool) -> ResultType<Self>
     where
@@ -645,7 +634,7 @@ pub fn allow_d3d_render() -> bool {
 }
 
 mod quality;
-pub use self::quality::{Quality, BR_BALANCED, BR_BEST, BR_SPEED};
+pub use self::quality::{Part, Quality, BR_BALANCED, BR_BEST, BR_SPEED};
 
 pub fn base_bitrate(width: u32, height: u32) -> u32 {
     const RESOLUTION_PRESETS: &[(u32, u32, u32)] = &[

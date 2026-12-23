@@ -388,7 +388,10 @@ pub fn session_get_recording_status(session_id: SessionID) -> SyncReturn<String>
     }
 }
 
-pub fn session_reconnect(session_id: SessionID) {
+pub fn session_reconnect(session_id: SessionID, by_click: bool) {
+    if by_click {
+        LocalConfig::may_ask_proxy_again();
+    }
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
         session.reconnect();
     }
@@ -1912,9 +1915,12 @@ pub fn main_wake_computer(
     crate::client::wake::wake_computer(id, helper, password, remember)
 }
 
-/// Whether a computer takes connections now.
-pub fn main_computer_answers(id: String) -> bool {
-    crate::client::wake::answers(id)
+/// Whether a computer takes connections now. Fails if the user has to do something about the proxy first.
+pub fn main_computer_answers(id: String, by_click: bool) -> Result<bool> {
+    if by_click {
+        LocalConfig::may_ask_proxy_again();
+    }
+    Ok(crate::client::wake::answers(id)?)
 }
 
 /// The saved computers that could send the packet for `id`, as JSON: those that are probably `near` it, and

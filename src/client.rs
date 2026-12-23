@@ -246,6 +246,11 @@ fn why_unreachable(error: hbb_common::anyhow::Error) -> hbb_common::anyhow::Erro
     if error.is::<ProxyError>() { error } else { error.context(Unreachable) }
 }
 
+/// If the proxy refuses the login, the user has to change the settings or to try again. Nothing may do that by itself.
+fn needs_user(error: &hbb_common::anyhow::Error) -> bool {
+    error.downcast_ref::<ProxyError>().map_or(false, ProxyError::needs_user)
+}
+
 fn classify_connection_error(error: &hbb_common::anyhow::Error) -> ConnectionErrorPresentation {
     if let Some(keying_error) = error.downcast_ref::<ViewerKeyingError>() {
         return if keying_error.requests_credential_entry() {
@@ -561,7 +566,7 @@ impl Client {
             (stream, keyed)
         };
         let keyed = match again {
-            Some(last) => network_return::find(peer, prs, last, key).await,
+            Some(last) => network_return::find(peer, prs, last, key).await?,
             None => {
                 let connect = || async { connect_as_viewer(peer, CONNECT_TIMEOUT).await.map_err(why_unreachable) };
                 if is_proved {
@@ -5446,7 +5451,7 @@ fn connection_error_passes(error: &hbb_common::anyhow::Error) -> bool {
     match error.downcast_ref::<ViewerKeyingError>() {
         Some(ViewerKeyingError::Handshake(HandshakeError::Io | HandshakeError::Paused(_))) => true,
         Some(_) => false,
-        None => !error.is::<NotPossible>(),
+        None => !error.is::<NotPossible>() && !needs_user(error),
     }
 }
 

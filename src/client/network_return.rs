@@ -5,7 +5,7 @@
 //! half second and proves the password on it. The session then goes on there
 //! (`hbb_common::moving_session`). If the old connection speaks first, nothing has happened.
 
-use super::{silence::Silence, ViewerKeyingError, WRONG};
+use super::{needs_user, silence::Silence, ViewerKeyingError, WRONG};
 use crate::common::moving_kind;
 use hbb_common::{
     bytes::BytesMut,
@@ -320,13 +320,14 @@ pub(super) type Keyed = Result<Option<Ticket>, ViewerKeyingError>;
 type Found = Result<(Stream, Option<Ticket>), ViewerKeyingError>;
 
 /// Connects as soon as the computer can be reached, and returns the first connection on which `key`
-/// has proved `password`. `last` is where the computer was.
+/// has proved `password`. `last` is where the computer was. This fails if only the user can help, for example because the
+/// proxy refuses the login.
 pub(super) async fn find<K, F>(
     target: &str,
     password: &str,
     last: Option<SocketAddr>,
     key: K,
-) -> Found
+) -> ResultType<Found>
 where
     K: Fn(Stream) -> F,
     F: std::future::Future<Output = (Stream, Keyed)>,
@@ -357,7 +358,10 @@ where
             let stream = match address {
                 Some(address) => Stream::Tcp(FramedStream::new(address, None, limit).await.ok()?),
                 // Two more round trips, and the way of the proxy itself.
-                None => connect_as_viewer(target, 2 * limit).await.ok()?,
+                None => match connect_as_viewer(target, 2 * limit).await {
+                    Ok(stream) => stream,
+                    Err(error) => return needs_user(&error).then_some(Err(error)),
+                },
             };
             connected.fetch_add(1, Ordering::Relaxed);
             provers.news.notify_waiters();
@@ -370,7 +374,7 @@ where
             connected.fetch_sub(1, Ordering::Relaxed);
             let (stream, keyed): (Stream, Keyed) = proved?;
             let goes_on = matches!(keyed, Err(ViewerKeyingError::Handshake(HandshakeError::Io | HandshakeError::Paused(_))));
-            (!goes_on).then_some((stream, keyed))
+            (!goes_on).then_some(Ok((stream, keyed)))
         }
     };
     let next = sleep(Duration::ZERO);
@@ -381,13 +385,13 @@ where
         let news = provers.news.notified();
         let believed = provers.answers.lock().unwrap().believed_since(started);
         if let Some(refusal) = believed {
-            return Err(refusal);
+            return Ok(Err(refusal));
         }
         let begins = tokio::select! {
             found = attempts.next(), if !attempts.is_empty() => match found {
                 Some(Some(found)) => {
-                    let (stream, keyed): (Stream, Keyed) = found;
-                    return keyed.map(|ticket| (stream, ticket));
+                    let (stream, keyed): (Stream, Keyed) = found?;
+                    return Ok(keyed.map(|ticket| (stream, ticket)));
                 }
                 _ => false,
             },

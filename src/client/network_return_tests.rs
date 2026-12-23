@@ -467,28 +467,29 @@ async fn a_tunnel_delivers_every_byte_over_two_outages() {
     send_through_a_tunnel(scene, begun).await;
 }
 
+/// The choice of a proxy counts for the whole process, so such a test has one of its own. `name` is its own name.
+fn with_own_settings(name: &str, test: impl std::future::Future<Output = ()>) {
+    const ROOT: &str = "RUSTDESK_PROXY_TEST_ROOT";
+    if std::env::var_os(ROOT).is_some() {
+        return tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(test);
+    }
+    let root = std::env::temp_dir().join(format!("proxy-{}", hbb_common::uuid::Uuid::new_v4()));
+    std::fs::create_dir(&root).unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--color", "never", "--test-threads=1", "--nocapture"])
+        .env(ROOT, &root)
+        .env("XDG_CONFIG_HOME", &root)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "no test has the name {name}");
+}
+
 /// The same through a proxy. Nobody reaches the address of the computer without it.
 #[test]
 fn a_tunnel_through_a_proxy_delivers_every_byte_over_two_outages() {
-    const NAME: &str = "client::network_return::tests::a_tunnel_through_a_proxy_delivers_every_byte_over_two_outages";
-    const ROOT: &str = "RUSTDESK_PROXY_TEST_ROOT";
-    if std::env::var_os(ROOT).is_none() {
-        // The choice of a proxy counts for the whole process.
-        let root = std::env::temp_dir().join(format!("proxy-{}", hbb_common::uuid::Uuid::new_v4()));
-        std::fs::create_dir(&root).unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([NAME, "--exact", "--color", "never", "--test-threads=1", "--nocapture"])
-            .env(ROOT, &root)
-            .env("XDG_CONFIG_HOME", &root)
-            .output()
-            .unwrap();
-        std::fs::remove_dir_all(&root).unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "no test has the name {NAME}");
-        return;
-    }
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
-    runtime.block_on(async {
+    with_own_settings("client::network_return::tests::a_tunnel_through_a_proxy_delivers_every_byte_over_two_outages", async {
         Config::set_permanent_password_prs_for_runtime(&password()).unwrap();
         let begun = Instant::now();
         let mut scene = Scene::new(moving_kind::TUNNEL, Duration::from_millis(10), begun).await;
@@ -501,6 +502,61 @@ fn a_tunnel_through_a_proxy_delivers_every_byte_over_two_outages() {
         send_through_a_tunnel(scene, begun).await;
         // The first one, and at least one after each outage.
         assert!(used.load(Ordering::Relaxed) >= 3);
+    });
+}
+
+/// The password of a proxy is often the one for everything at a company, and it expires. A search that goes on would lock it.
+#[test]
+fn all_searches_end_after_one_login_that_the_proxy_refuses() {
+    with_own_settings("client::network_return::tests::all_searches_end_after_one_login_that_the_proxy_refuses", async {
+        for (scheme, answers) in [
+            ("http", vec![&b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n"[..]]),
+            ("socks5", vec![&[5, 2][..], &[1, 1]]),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let logins = Arc::new(AtomicUsize::new(0));
+            let count = logins.clone();
+            let proxy = tokio::spawn(async move {
+                loop {
+                    let (mut viewer, _) = listener.accept().await.unwrap();
+                    let (answers, count) = (answers.clone(), count.clone());
+                    tokio::spawn(async move {
+                        let (mut part, last) = ([0; 1024], answers.len() - 1);
+                        for (index, answer) in answers.into_iter().enumerate() {
+                            if viewer.read(&mut part).await? == 0 {
+                                break;
+                            }
+                            if index == last {
+                                count.fetch_add(1, Ordering::Relaxed);
+                                sleep(Duration::from_millis(1200)).await;
+                            }
+                            viewer.write_all(answer).await?;
+                        }
+                        std::io::Result::Ok(())
+                    });
+                }
+            });
+            LocalConfig::set_proxy(&format!("{scheme}://{address}"), "me", Some("expired")).unwrap();
+            let sentence = format!("The proxy {{{address}}} does not accept the user name and password.");
+            let key = |stream| async move { (stream, Ok(None)) };
+            // The sessions of several windows. They would try it twice a second.
+            let searches = (0..5).map(|_| super::find("192.0.2.7:21118", "a", None, key));
+            let searches = hbb_common::futures::future::join_all(searches);
+            for found in timeout(Duration::from_secs(5), searches).await.unwrap() {
+                let error = found.err().unwrap();
+                assert_eq!(error.to_string(), sentence);
+                assert!(!crate::client::connection_error_passes(&error), "the window would try again by itself");
+            }
+            let answers = || tokio::task::spawn_blocking(|| crate::client::wake::answers("192.0.2.7".to_owned()));
+            assert_eq!(answers().await.unwrap().err().unwrap().to_string(), sentence);
+            assert_eq!(logins.load(Ordering::Relaxed), 1, "{scheme}");
+            // Only the user himself tries it once more.
+            LocalConfig::may_ask_proxy_again();
+            assert!(answers().await.unwrap().is_err());
+            assert_eq!(logins.load(Ordering::Relaxed), 2, "{scheme}");
+            proxy.abort();
+        }
     });
 }
 
@@ -578,6 +634,15 @@ async fn send_through_a_tunnel(scene: Scene, begun: Instant) {
     println!("TUNNEL_OUTAGES numbers={sent} megabytes={} outages=2", sent / 250_000);
     drop((from_tunnel, to_tunnel));
     relay.await.unwrap().unwrap();
+}
+
+/// Without a proxy, a search always ends with an answer.
+async fn find<K, F>(target: &str, password: &str, last: Option<SocketAddr>, key: K) -> Found
+where
+    K: Fn(Stream) -> F,
+    F: std::future::Future<Output = (Stream, Keyed)>,
+{
+    super::find(target, password, last, key).await.unwrap()
 }
 
 fn wrong() -> Keyed {

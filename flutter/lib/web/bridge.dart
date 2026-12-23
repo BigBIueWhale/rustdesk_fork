@@ -411,7 +411,10 @@ class RustdeskImpl {
     return 'stopped';
   }
 
-  Future<void> sessionReconnect({required UuidValue sessionId, dynamic hint}) async {
+  Future<void> sessionReconnect(
+      {required UuidValue sessionId,
+      required bool byClick,
+      dynamic hint}) async {
     if (_keyboardSession == sessionId) {
       _releaseWebKeyboard(null);
       _keyboardRound = const Uuid().v4();
@@ -1545,7 +1548,8 @@ class RustdeskImpl {
     throw UnimplementedError("mainWakeComputer");
   }
 
-  Future<bool> mainComputerAnswers({required String id, dynamic hint}) {
+  Future<bool> mainComputerAnswers(
+      {required String id, required bool byClick, dynamic hint}) {
     throw UnimplementedError("mainComputerAnswers");
   }
 

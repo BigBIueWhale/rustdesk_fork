@@ -1,9 +1,12 @@
 use super::*;
+#[cfg(target_os = "linux")]
+use crate::config::option_tests::in_private_process;
+use crate::{config::LocalConfig, socket_client::connect_as_viewer};
 use bytes::Bytes;
 use std::{
     net::{Ipv4Addr, SocketAddr},
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc,
     },
 };
@@ -108,6 +111,8 @@ async fn the_login_goes_to_a_proxy_that_wants_it() {
 
     for (proxy, answers) in [
         (login(SOCKS5), vec![vec![5, 2], vec![1, 1]]),
+        // It hangs up instead.
+        (login(SOCKS5), vec![vec![5, 2], vec![]]),
         (login(SOCKS5), vec![vec![5, 0xff]]),
         (proxy(SOCKS5), vec![vec![5, 0xff]]),
         (login(HTTP), vec![b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n".to_vec()]),
@@ -129,13 +134,15 @@ async fn a_refusal_says_whose_fault_it_is() {
         let answers = vec![format!("HTTP/1.1 {status}\r\nX: y\r\n\r\n").into_bytes()];
         assert_eq!(asked(proxy(HTTP), "192.0.2.7", answers).await.0, Err(failure), "{status}");
     }
-    // The zone means a network of this computer, and such a name nothing at all.
+    // The zone means a network of this computer, and such a name nothing at all. No proxy learns of them.
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
     for host in ["fe80::1%eth0", "a b", "a\r\nX: y", "ä.example"] {
-        for kind in [SOCKS5, HTTP] {
-            let (result, said, _) = asked(proxy(kind), host, vec![]).await;
-            assert_eq!((result, said.len()), (Err(Failure::ComputerNotReached), 0));
+        for scheme in ["socks5", "http"] {
+            assert!(proxy(&format!("{scheme}://{address}")).connect(host, 5000).await.is_err());
         }
     }
+    assert!(tokio::time::timeout(Duration::from_millis(100), listener.accept()).await.is_err());
 }
 
 /// Cut off anywhere, changed anywhere, or without an end: it returns, and never says that all is well without reason.
@@ -241,4 +248,124 @@ async fn a_proxy_that_does_not_help_is_named_and_nothing_goes_around_it() {
         assert!(started.elapsed() < Duration::from_secs(3));
     }
     assert!(tokio::time::timeout(Duration::from_millis(100), host.accept()).await.is_err());
+}
+
+/// What a proxy says about the login after a while, for each connection anew. Counts them, and the most at a time.
+struct Judge {
+    address: SocketAddr,
+    is_right: Arc<AtomicBool>,
+    asked: Arc<AtomicUsize>,
+    most: Arc<AtomicUsize>,
+}
+
+impl Judge {
+    async fn new(kind: Kind, pause: Duration) -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let judge = Self {
+            address: listener.local_addr().unwrap(),
+            is_right: Default::default(),
+            asked: Default::default(),
+            most: Default::default(),
+        };
+        let (is_right, asked, most) = (judge.is_right.clone(), judge.asked.clone(), judge.most.clone());
+        tokio::spawn(async move {
+            let now = Arc::new(AtomicUsize::new(0));
+            while let Ok((mut viewer, _)) = listener.accept().await {
+                let (is_right, asked, most, now) = (is_right.clone(), asked.clone(), most.clone(), now.clone());
+                tokio::spawn(async move {
+                    let mut part = [0; 1024];
+                    if kind == Kind::Socks5 {
+                        viewer.read(&mut part).await?;
+                        viewer.write_all(&[5, 2]).await?;
+                    }
+                    // Nobody has sent a login if the connection ends here.
+                    if viewer.read(&mut part).await? == 0 {
+                        return Ok(());
+                    }
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    tokio::time::sleep(pause).await;
+                    let is_right = is_right.load(Ordering::SeqCst);
+                    now.fetch_sub(1, Ordering::SeqCst);
+                    match kind {
+                        Kind::Socks5 => {
+                            viewer.write_all(&[1, u8::from(!is_right)]).await?;
+                            viewer.read(&mut part).await?;
+                            viewer.write_all(&BOUND).await?;
+                        }
+                        Kind::Http if is_right => viewer.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await?,
+                        Kind::Http => viewer.write_all(b"HTTP/1.1 407 No\r\n\r\n").await?,
+                    }
+                    viewer.read(&mut part).await.map(|_| ())
+                });
+            }
+        });
+        judge
+    }
+
+    fn choose(&self, scheme: &str, password: &str) {
+        LocalConfig::set_proxy(&format!("{scheme}://{}", self.address), "me", Some(password)).unwrap();
+    }
+
+    /// So many logins have come since the last time, and so many at once.
+    fn count(&self) -> (usize, usize) {
+        (self.asked.swap(0, Ordering::SeqCst), self.most.swap(0, Ordering::SeqCst))
+    }
+}
+
+/// How many of so many connections at once succeed. The others all have the sentence about the login.
+async fn connections(number: usize) -> usize {
+    let all = (0..number).map(|_| connect_as_viewer("home.example", 10_000));
+    let all = futures::future::join_all(all).await;
+    for error in all.iter().filter_map(|connection| connection.as_ref().err()) {
+        assert!(error.downcast_ref::<ProxyError>().unwrap().needs_user());
+        assert!(error.to_string().ends_with("} does not accept the user name and password."), "{error}");
+    }
+    all.iter().filter(|connection| connection.is_ok()).count()
+}
+
+/// The account of the user at his company must not be locked because its password has expired.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_login_that_is_refused_is_sent_once_until_the_user_does_something() {
+    in_private_process("proxy::tests::a_login_that_is_refused_is_sent_once_until_the_user_does_something", |_| {
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            for (kind, scheme) in [(Kind::Socks5, "socks5"), (Kind::Http, "http")] {
+                let judge = Judge::new(kind, Duration::from_millis(300)).await;
+                judge.choose(scheme, "expired");
+                assert_eq!((connections(20).await, judge.count()), (0, (1, 1)), "{scheme}");
+                assert_eq!((connections(20).await, judge.count()), (0, (0, 0)), "{scheme}");
+                // He clicks, and it is still wrong.
+                LocalConfig::may_ask_proxy_again();
+                assert_eq!((connections(20).await, judge.count()), (0, (1, 1)), "{scheme}");
+                judge.choose(scheme, "wrong");
+                assert_eq!((connections(20).await, judge.count()), (0, (1, 1)), "{scheme}");
+
+                // The first one proves that it is right, and then nobody waits for another.
+                judge.is_right.store(true, Ordering::SeqCst);
+                judge.choose(scheme, "right");
+                assert_eq!((connections(20).await, judge.count().0), (20, 20), "{scheme}");
+                let started = Instant::now();
+                assert_eq!((connections(20).await, judge.count().0), (20, 20), "{scheme}");
+                assert!(started.elapsed() < Duration::from_millis(1500), "{:?}", started.elapsed());
+
+                // Now it expires.
+                judge.is_right.store(false, Ordering::SeqCst);
+                assert_eq!((connections(1).await, judge.count().0), (0, 1), "{scheme}");
+                assert_eq!((connections(20).await, judge.count().0), (0, 0), "{scheme}");
+            }
+
+            // A proxy that says nothing does not keep the others waiting for long.
+            let judge = Judge::new(Kind::Http, Duration::from_secs(8)).await;
+            judge.choose("http", "right");
+            judge.is_right.store(true, Ordering::SeqCst);
+            let slow = tokio::spawn(connect_as_viewer("away.example", 6_000));
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let started = Instant::now();
+            assert!(connect_as_viewer("home.example", 18_000).await.is_ok());
+            assert!(started.elapsed() < Duration::from_secs(12), "{:?}", started.elapsed());
+            assert!(slow.await.unwrap().is_err());
+        });
+    });
 }

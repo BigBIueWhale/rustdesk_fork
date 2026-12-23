@@ -62,10 +62,13 @@ pub(crate) async fn wake_computer(
     }
 }
 
-/// Whether the computer takes connections now.
+/// Whether the computer takes connections now. Fails if only the user can help.
 #[tokio::main(flavor = "current_thread")]
-pub(crate) async fn answers(id: String) -> bool {
-    connect_as_viewer(&id, 3000).await.is_ok()
+pub(crate) async fn answers(id: String) -> ResultType<bool> {
+    match connect_as_viewer(&id, 3000).await {
+        Err(err) if super::needs_user(&err) => Err(err),
+        result => Ok(result.is_ok()),
+    }
 }
 
 /// The saved computers that could send the packet for `id`: those that are probably in the same network,

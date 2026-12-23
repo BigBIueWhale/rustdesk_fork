@@ -2458,7 +2458,7 @@ fn patch(path: PathBuf) -> PathBuf {
 #[cfg(all(test, target_os = "linux"))]
 mod host_settings_tests;
 #[cfg(all(test, target_os = "linux"))]
-mod option_tests;
+pub(crate) mod option_tests;
 
 impl Config2 {
     fn load() -> Config2 {

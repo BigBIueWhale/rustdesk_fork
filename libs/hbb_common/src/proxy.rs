@@ -18,12 +18,22 @@ use sodiumoxide::base64;
 use std::{
     fmt, io,
     net::IpAddr,
+    sync::Mutex,
     time::{Duration, Instant},
 };
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
+    sync::Semaphore,
+    time::timeout,
+};
 
 /// More than any proxy says before it lets the data through.
 const LONGEST_ANSWER: usize = 8 * 1024;
+/// So long a login that the proxy has accepted counts as right, and the connections do not wait for each other.
+const TRUSTED: Duration = Duration::from_secs(60);
+/// So long the others wait for the answer to one that may be wrong. An HTTP proxy that looks for a computer which is away can be
+/// silent for minutes.
+const PATIENCE: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {
@@ -82,7 +92,54 @@ impl fmt::Display for ProxyError {
 
 impl std::error::Error for ProxyError {}
 
+/// What the proxy has said about a login. In a company this is often the one of the user for everything there, and a few
+/// wrong attempts lock it. So all connections of the program share this: a login that was refused is not sent again until
+/// the user changes the settings or tries again himself.
+struct Login {
+    refused: Option<Proxy>,
+    accepted: Option<(Proxy, Instant)>,
+}
+
+static LOGIN: Mutex<Login> = Mutex::new(Login { refused: None, accepted: None });
+/// While nobody knows whether a login is right, one connection tries it.
+static TURN: Semaphore = Semaphore::const_new(1);
+
+impl Login {
+    fn is_refused(proxy: &Proxy) -> bool {
+        LOGIN.lock().unwrap().refused.as_ref() == Some(proxy)
+    }
+
+    fn may_be_wrong(proxy: &Proxy) -> bool {
+        let login = LOGIN.lock().unwrap();
+        let is_accepted = login.accepted.as_ref().map_or(false, |(accepted, at)| accepted == proxy && at.elapsed() < TRUSTED);
+        proxy.login.is_some() && !is_accepted
+    }
+
+    fn learn(proxy: &Proxy, answer: &Result<(), Failure>) {
+        let mut login = LOGIN.lock().unwrap();
+        match answer {
+            Err(Failure::LoginNeeded) => {
+                login.refused = Some(proxy.clone());
+                login.accepted = None;
+            }
+            // It has looked for the computer.
+            Ok(()) | Err(Failure::ComputerNotReached) => login.accepted = Some((proxy.clone(), Instant::now())),
+            Err(_) => {}
+        }
+    }
+}
+
+/// The user has changed the settings, or wants to try them once more.
+pub(crate) fn may_log_in_again() {
+    LOGIN.lock().unwrap().refused = None;
+}
+
 impl ProxyError {
+    /// It does not pass by itself: the user has to change the settings, or to try again.
+    pub fn needs_user(&self) -> bool {
+        matches!(self.failure, Failure::LoginNeeded | Failure::PasswordUnreadable | Failure::Unusable)
+    }
+
     pub(crate) fn password_unreadable(proxy: &str) -> Self {
         Self { proxy: proxy.to_owned(), failure: Failure::PasswordUnreadable }
     }
@@ -128,6 +185,14 @@ impl Proxy {
     pub async fn connect(&self, target: &str, ms_timeout: u64) -> ResultType<Stream> {
         let target = DirectAddress::parse(target).ok_or_else(|| anyhow!("{target} is no address"))?;
         let port = target.port.unwrap_or(DIRECT_PORT as u16);
+        // The zone of a link-local address means a network of this computer.
+        let host = &target.host;
+        if host.len() > 255 || !host.bytes().all(|byte| byte.is_ascii_graphic()) || host.contains('%') {
+            return Err(self.error(Failure::ComputerNotReached));
+        }
+        if Login::is_refused(self) {
+            return Err(self.error(Failure::LoginNeeded));
+        }
         let started = Instant::now();
         let limit = Duration::from_millis(ms_timeout);
         let mut socket = connect_socket_to(&self.name(), ms_timeout)
@@ -137,13 +202,43 @@ impl Proxy {
                 self.error(Failure::NotReached)
             })?;
         let left = limit.saturating_sub(started.elapsed());
-        tokio::time::timeout(left, self.ask(&mut socket, &target.host, port))
+        timeout(left, self.ask_in_turn(&mut socket, host, port))
             .await
             .unwrap_or(Err(Failure::NoAnswer))
             .map_err(|failure| self.error(failure))?;
         // Its other end is the proxy. Nobody may look there for the computer.
         let local = socket.local_addr()?;
         Ok(Stream::Tcp(FramedStream::from(socket, local)))
+    }
+
+    async fn ask_in_turn(
+        &self,
+        proxy: &mut (impl AsyncRead + AsyncWrite + Unpin),
+        host: &str,
+        port: u16,
+    ) -> Result<(), Failure> {
+        let mut turn = None;
+        if Login::may_be_wrong(self) {
+            turn = TURN.acquire().await.ok();
+            // Somebody else may have learned it meanwhile.
+            if Login::is_refused(self) {
+                return Err(Failure::LoginNeeded);
+            }
+            turn = turn.filter(|_| Login::may_be_wrong(self));
+        }
+        let answer = self.ask(proxy, host, port);
+        tokio::pin!(answer);
+        let answer = match timeout(PATIENCE, &mut answer).await {
+            Ok(answer) => answer,
+            Err(_) => {
+                turn = None;
+                answer.await
+            }
+        };
+        // Before the next one has its turn.
+        Login::learn(self, &answer);
+        drop(turn);
+        answer
     }
 
     /// Asks for `host`. When this returns, the next byte is the first one of the other computer.
@@ -153,10 +248,6 @@ impl Proxy {
         host: &str,
         port: u16,
     ) -> Result<(), Failure> {
-        // The zone of a link-local address means a network of this computer.
-        if host.len() > 255 || !host.bytes().all(|byte| byte.is_ascii_graphic()) || host.contains('%') {
-            return Err(Failure::ComputerNotReached);
-        }
         match self.kind {
             Kind::Socks5 => self.ask_socks5(proxy, host, port).await,
             Kind::Http => self.ask_http(proxy, host, port).await,
@@ -181,9 +272,11 @@ impl Proxy {
             ([VERSION, WITH_LOGIN], Some((user, password))) => {
                 let sized = |text: &str| [&[text.len() as u8], text.as_bytes()].concat();
                 proxy.write_all(&[vec![1], sized(user), sized(password)].concat()).await?;
-                let [_, status] = read(proxy).await?;
-                if status != 0 {
-                    return Err(Failure::LoginNeeded);
+                // Some only hang up.
+                match read(proxy).await {
+                    Ok([_, 0]) => {}
+                    Err(err) if err.kind() != io::ErrorKind::UnexpectedEof => return Err(err.into()),
+                    _ => return Err(Failure::LoginNeeded),
                 }
             }
             // It wants a login, and there is none.

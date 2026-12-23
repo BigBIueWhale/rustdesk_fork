@@ -215,6 +215,10 @@ directions.
   search after an outage, tunnels and waking. None is taken from the system. If it cannot be used, there is no connection, and the message names it and the
   reason. Its answer is read byte by byte, 8 KiB at most and within the 18 seconds, so what comes behind it reaches the session whole. It looks names up
   itself. A packet that wakes a computer stays in the own network then. (tested with proxies that cut off, change or never end their answer, and with a tunnel over two outages; never with a real proxy of a company)
+- A login that the proxy refuses is sent once, whatever the program has open: every session, search, tunnel and the wait for a computer that wakes ends
+  with the sentence that names the proxy, and asks again only after a click or new settings. A few wrong ones would lock the account of the user at his
+  company. While nobody knows whether a login is right, one connection tries it and the others wait, for up to three seconds each. A program that runs twice
+  sends it twice, and an HTTP proxy that needs more than six seconds to refuse it is asked again by a search. (tested)
 - A false computer learns no more from a forgotten window than a stranger from a host: some 2,900 guesses a day, and some
   5,800 if it sits on the line and lets the right computer answer now and then. A window has a store of 20 proofs of the
   password that may lead to nothing, and gets one more every 30 seconds. A right proof gives back only itself, and fills the

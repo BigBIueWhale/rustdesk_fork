@@ -1,9 +1,9 @@
 //! The proxy that the user has chosen for the connections of the viewer. What it does is in `crate::proxy`.
 
-use super::{LocalConfig, LOCAL_CONFIG, PASSWORD_ENC_VERSION};
+use super::{read_config_view, Config, LocalConfig, LOCAL_CONFIG, PASSWORD_ENC_VERSION};
 use crate::{
     password_security::{decrypt_str_or_original, encrypt_str_or_original},
-    proxy::{Proxy, ProxyError},
+    proxy::{may_log_in_again, Proxy, ProxyError},
 };
 use anyhow::bail;
 use serde_derive::{Deserialize, Serialize};
@@ -88,14 +88,27 @@ impl LocalConfig {
             }
             settings.opened()?;
         }
-        Self::update(|candidate| candidate.proxy = settings.clone())
+        Self::update(|candidate| candidate.proxy = settings.clone())?;
+        may_log_in_again();
+        Ok(())
+    }
+
+    /// The user himself connects or tries again. After a login that was refused, nothing else asks the proxy.
+    pub fn may_ask_proxy_again() {
+        // A window that runs on its own does not learn of new settings otherwise. If there is no proxy in them, this one
+        // still does not connect directly.
+        match read_config_view::<Self>(&Config::file_("_local")) {
+            Ok(saved) if !saved.proxy.is_direct() => LOCAL_CONFIG.write().unwrap().proxy = saved.proxy,
+            _ => {}
+        }
+        may_log_in_again();
     }
 }
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-    use crate::config::{option_tests::in_private_process, Config};
+    use crate::config::option_tests::in_private_process;
     use std::fs;
 
     #[test]
@@ -142,6 +155,24 @@ mod tests {
             LocalConfig::set_proxy("", "me", None).unwrap();
             assert!(chosen_proxy().unwrap().is_none() && !is_behind_proxy());
             assert!(!fs::read_to_string(Config::file_("_local")).unwrap().contains("proxy"));
+        });
+    }
+
+    /// Another window, which is a process of its own, has saved new settings.
+    #[test]
+    fn a_click_takes_the_settings_of_another_window_but_never_none() {
+        in_private_process("config::proxy_settings::tests::a_click_takes_the_settings_of_another_window_but_never_none", |_| {
+            let file = Config::file_("_local");
+            LocalConfig::set_proxy("socks5://new.example:1", "me", Some("new")).unwrap();
+            let new = fs::read(&file).unwrap();
+            LocalConfig::set_proxy("socks5://old.example:1", "me", Some("old")).unwrap();
+            fs::write(&file, new).unwrap();
+            assert_eq!(LocalConfig::get_proxy().address, "socks5://old.example:1");
+            LocalConfig::may_ask_proxy_again();
+            assert!(chosen_proxy().unwrap() == Proxy::new("socks5://new.example:1", "me", "new"));
+            fs::remove_file(&file).unwrap();
+            LocalConfig::may_ask_proxy_again();
+            assert!(chosen_proxy().unwrap() == Proxy::new("socks5://new.example:1", "me", "new"));
         });
     }
 }

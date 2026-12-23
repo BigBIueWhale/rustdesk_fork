@@ -1325,7 +1325,8 @@ class FfiModel with ChangeNotifier {
         .replaceAutomaticRetry(requested: hasRetry);
 
     void retry(
-        OverlayDialogManager retryDialogManager, SessionID retrySessionId) {
+        OverlayDialogManager retryDialogManager, SessionID retrySessionId,
+        {bool byClick = true}) {
       if (retrySessionId != sessionId ||
           !_isCurrentSession(sessionId) ||
           retryGeneration == null ||
@@ -1334,7 +1335,7 @@ class FfiModel with ChangeNotifier {
       }
       _timer?.cancel();
       _timer = null;
-      _performReconnect(retryDialogManager, retrySessionId);
+      _performReconnect(retryDialogManager, retrySessionId, byClick);
     }
 
     // R-SV/R-G4: the audit note-at-close prompt is removed (the audit GUID is never
@@ -1355,7 +1356,7 @@ class FfiModel with ChangeNotifier {
         reconnectTimeout: retryGeneration == null ? null : _reconnects);
     if (retryGeneration != null) {
       _timer = Timer(Duration(seconds: _reconnects), () {
-        retry(dialogManager, sessionId);
+        retry(dialogManager, sessionId, byClick: false);
       });
       // Keep automatic recovery available during a prolonged outage.
       _reconnects = min(_reconnects * 2, 30);
@@ -1374,17 +1375,17 @@ class FfiModel with ChangeNotifier {
     _timer?.cancel();
     _timer = null;
     _reconnectScheduleAuthority.replaceAutomaticRetry(requested: false);
-    _performReconnect(owner.dialogManager, sessionId);
+    _performReconnect(owner.dialogManager, sessionId, true);
   }
 
-  void _performReconnect(
-      OverlayDialogManager dialogManager, SessionID sessionId) {
+  void _performReconnect(OverlayDialogManager dialogManager,
+      SessionID sessionId, bool byClick) {
     if (!_isCurrentSession(sessionId)) return;
     final closeView = parent.target!.viewCloseCallback(sessionId);
     // Disable relative mouse mode before reconnecting to ensure cursor is released.
     parent.target?.inputModel.setRelativeMouseMode(false);
     parent.target?.inputModel.suspendKeyboardInput();
-    bind.sessionReconnect(sessionId: sessionId);
+    bind.sessionReconnect(sessionId: sessionId, byClick: byClick);
     clearPermissions();
     dialogManager.dismissAll();
     dialogManager.showLoading(translate('Connecting...'),

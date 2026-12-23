@@ -93,6 +93,9 @@ struct Handler {
     stream: Option<ipc::ConnectionTmpl<parity_tokio_ipc::ConnectionClient>>,
     #[cfg(target_os = "windows")]
     rt: Option<Runtime>,
+    /// Since when a copy could not be read, because there is no connection manager.
+    #[cfg(target_os = "windows")]
+    unread_since: Option<Instant>,
 }
 
 pub fn new(name: String) -> GenericService {
@@ -135,6 +138,8 @@ fn follow_clipboard(sp: &EmptyExtraFieldService) -> ResultType<()> {
         stream: None,
         #[cfg(target_os = "windows")]
         rt: None,
+        #[cfg(target_os = "windows")]
+        unread_since: None,
     };
 
     if sp.name() == NAME {
@@ -162,7 +167,14 @@ fn follow_clipboard(sp: &EmptyExtraFieldService) -> ResultType<()> {
             Some(CallbackResult::StopWithError(err)) => {
                 bail!("Clipboard listener stopped with error: {}", err);
             }
-            None => {}
+            None => {
+                #[cfg(target_os = "windows")]
+                if sp.name() == NAME && handler.unread_since.is_some() {
+                    if let Some(msg) = handler.get_clipboard_msg(sp) {
+                        sp.send(msg);
+                    }
+                }
+            }
         }
     }
 
@@ -264,10 +276,21 @@ impl Handler {
         let _ = sp;
 
         #[cfg(target_os = "windows")]
-        return self.read_clip_for(sp, |_| true).unwrap_or_else(|error| {
-            log::error!("Failed to read clipboard from cm: {error}");
-            None
-        });
+        return match self.read_clip_for(sp, |_| true) {
+            Ok(clip) => {
+                self.unread_since = None;
+                clip
+            }
+            Err(error) => {
+                // It is starting, or another one takes the place of a lost one. The clip is still there then.
+                let since = *self.unread_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= MANAGER_STARTS {
+                    log::error!("Failed to read clipboard from cm: {error}");
+                    self.unread_since = None;
+                }
+                None
+            }
+        };
 
         #[cfg(target_os = "linux")]
         {

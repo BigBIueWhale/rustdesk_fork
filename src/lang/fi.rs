@@ -480,7 +480,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "Poista taustakuva saapuvien istuntojen ajaksi"),
         ("Test", "Testaa"),
         ("display_is_plugged_out_msg", "Näyttö on irrotettu"),
-        ("No displays", "Ei näyttöjä"),
         ("Open in new window", "Avaa uudessa ikkunassa"),
         ("Show displays as individual windows", "Näytä näytöt erillisinä ikkunoina"),
         ("Use all my displays for the remote session", "Käytä kaikkia näyttöjä etäistunnossa"),

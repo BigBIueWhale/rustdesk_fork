@@ -480,7 +480,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "הסר רקע שולחן עבודה במהלך הפעלות נכנסות"),
         ("Test", "בדיקה"),
         ("display_is_plugged_out_msg", "המסך הופסק, החלף למסך הראשון."),
-        ("No displays", "אין מסכים"),
         ("Open in new window", "פתח בחלון חדש"),
         ("Show displays as individual windows", "הצג מסכים כחלונות נפרדים"),
         ("Use all my displays for the remote session", "השתמש בכל המסכים שלי עבור ההפעלה המרוחקת"),
@@ -656,5 +655,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Each line runs as soon as it is pasted.", "כל שורה מופעלת מיד עם ההדבקה."),
         ("Lines: {}", "שורות: {}"),
         ("The other computer asked for administrator rights. Only it can end this session.", "המחשב השני ביקש הרשאות מנהל. רק הוא יכול לסיים את ההפעלה הזאת."),
+        ("The other computer has no screen, so there is no picture. Files and the terminal work. A monitor or a dummy plug at its graphics card gives it a screen.", "למחשב השני אין מסך, ולכן אין תמונה. הקבצים והמסוף פועלים. צג או תקע דמה בכרטיס המסך שלו ייתנו לו מסך."),
     ].iter().cloned().collect();
 }

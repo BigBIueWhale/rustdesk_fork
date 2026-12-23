@@ -2413,21 +2413,11 @@ impl<T: InvokeUiSession> Interface for Session<T> {
                 return;
             }
         } else if !self.is_port_forward() && !self.is_terminal() {
-            if pi.displays.is_empty() {
-                self.lc.write().unwrap().handle_peer_info(&pi);
-                self.update_privacy_mode();
-                let msg = if self.is_view_camera() {
-                    "No cameras"
-                } else {
-                    "No displays"
-                };
-                self.msgbox("error", "Error", msg, "");
-                return;
-            }
+            // Without a display the login has already ended.
+            let Some(current) = pi.displays.get(pi.current_display as usize) else { return };
             self.try_change_init_resolution(pi.current_display);
             // R-S18: auto-typing a STORED os-password on connect is removed (the persisted
             // os-password option is deleted). The manual input_os_password path is unaffected.
-            let current = &pi.displays[pi.current_display as usize];
             self.set_display(
                 current.x,
                 current.y,

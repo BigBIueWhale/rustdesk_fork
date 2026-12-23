@@ -480,7 +480,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "Eemalda taustapilt sissetulevate seansside ajal"),
         ("Test", "Test"),
         ("display_is_plugged_out_msg", "See kuvar on välja lülitatud, lülita esmasele kuvarile."),
-        ("No displays", "Kuvarid puuduvad"),
         ("Open in new window", "Ava uues aknas"),
         ("Show displays as individual windows", "Kuva kuvarid eraldi akendena"),
         ("Use all my displays for the remote session", "Kasuta kõiki minu kuvarid kaugseansi jaoks"),

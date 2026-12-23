@@ -326,8 +326,6 @@ control only. (tested on Linux; read elsewhere)
   connection has broken.
 - What waits for a new connection stays readable in the memory of the program for up to 5 minutes.
 - For ten minutes after a change of the password, 100 terminals of the former one can keep a new terminal out.
-- A host that lists no display at all, as Windows can for a moment, ends the login of a viewer with "Failed to establish the initial
-  display owner" instead of "No displays" (`bind_initial_display_owner` in `src/flutter.rs`). (read)
 
 ## Picture
 
@@ -991,7 +989,7 @@ if it does not make the program much larger or easier to attack.
 
 | Function | Decision |
 | --- | --- |
-| A Windows computer without a monitor shows nothing | Back: ship the signed driver and use it only when there is no display. |
+| A Windows computer without a monitor shows nothing | The viewer says so and names the way out: a dummy plug. No driver of others is shipped. Every account can change the settings of the Virtual Display Driver through its pipe and crash it, and that of Amyuni requires that the user accepts advertisements. One of our own would be a small one from the source of the first (MIT, IddCx), without its pipe and its settings file, and needs a signature that Windows accepts without a question. |
 | Video coding by the graphics hardware | Back: encoding first, decoding with the system's own decoders later. AV1 stays out. |
 | Using it on Windows without installation | Back as a portable viewer. |
 | Sending a stored system password by a click | Later. Only by a click, never by itself. |

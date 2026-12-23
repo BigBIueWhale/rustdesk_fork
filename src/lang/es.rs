@@ -480,7 +480,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "Quitar el fondo de pantalla durante sesiones entrantes"),
         ("Test", "Probar"),
         ("display_is_plugged_out_msg", "La pantalla está desconectada, cambia a la principal."),
-        ("No displays", "No hay pantallas"),
         ("Open in new window", "Abrir en una nueva ventana"),
         ("Show displays as individual windows", "Mostrar pantallas como ventanas individuales"),
         ("Use all my displays for the remote session", "Usar todas mis pantallas para la sesión remota"),
@@ -656,5 +655,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Each line runs as soon as it is pasted.", "Cada línea se ejecuta en cuanto se pega."),
         ("Lines: {}", "Líneas: {}"),
         ("The other computer asked for administrator rights. Only it can end this session.", "El otro equipo ha pedido derechos de administrador. Solo él puede terminar esta sesión."),
+        ("The other computer has no screen, so there is no picture. Files and the terminal work. A monitor or a dummy plug at its graphics card gives it a screen.", "El otro equipo no tiene pantalla, por eso no hay imagen. Los archivos y el terminal funcionan. Un monitor o un conector ficticio en su tarjeta gráfica le da una."),
     ].iter().cloned().collect();
 }

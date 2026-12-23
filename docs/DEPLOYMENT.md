@@ -40,6 +40,13 @@ the window of the program.
 - `rustdesk-setup.exe --silent-install` asks nothing and returns 0 for success, 3010 if Windows has to be restarted to finish, and
   another number for a failure. It never restarts Windows itself.
 
+### Without a monitor
+
+If no monitor is connected, Windows has no desktop that could be shown. The viewer then says that the other computer has no screen. Files and
+the terminal work all the same. For a picture put a **dummy plug** into a video output of the computer, HDMI or DisplayPort as it has them. It costs
+a few euros, and Windows takes it for a monitor. A monitor that is only switched off is often enough too, but some of them disappear for
+Windows when they are off.
+
 ## Make it reachable
 
 The program listens on **TCP port 21118**, IPv4 and IPv6, and on nothing else.

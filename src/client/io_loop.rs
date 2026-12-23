@@ -4104,6 +4104,13 @@ impl<T: InvokeUiSession> Remote<T> {
                                 return false;
                             }
                         };
+                        if shows_pictures && pi.displays.is_empty() {
+                            let reason = if self.handler.is_view_camera() { "No cameras" } else { client::NO_SCREEN };
+                            log::warn!("{reason}");
+                            // Windows can be without a screen for a moment, and this box offers to connect again.
+                            self.handler.connection_error(reason, false);
+                            return false;
+                        }
                         if let Err(error) = self
                             .handler
                             .bind_initial_display_owner(initial_display, pi.displays.len())

@@ -480,7 +480,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "수신 세션 동안 배경화면 제거"),
         ("Test", "테스트"),
         ("display_is_plugged_out_msg", "디스플레이가 분리되어 있으면 첫 번째 디스플레이로 전환합니다."),
-        ("No displays", "디스플레이 없음"),
         ("Open in new window", "새 창에서 열기"),
         ("Show displays as individual windows", "디스플레이를 개별 창으로 표시"),
         ("Use all my displays for the remote session", "원격 세션에 내 모든 디스플레이 사용"),

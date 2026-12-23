@@ -2205,14 +2205,19 @@ pub enum Data {
     #[cfg(target_os = "windows")]
     ClipboardAnswerComes,
     ClipboardFileEnabled(bool),
-    /// The viewer wants the files that were copied before it came. Without any, the answer is `NoCopiedFiles`.
+    /// The viewer wants the files that were copied before it came.
     #[cfg(target_os = "windows")]
     AnnounceCopiedFiles,
-    /// What was copied are no files, or the session may not have them. Perhaps nothing is there at all.
+    /// An answer to that: the list of the files comes next.
+    #[cfg(target_os = "windows")]
+    CopiedFilesFollow,
+    /// The other answer: what was copied are no files, or the session may not have them. Perhaps nothing is there at all.
     #[cfg(target_os = "windows")]
     NoCopiedFiles { is_empty: bool },
     #[cfg(target_os = "windows")]
     AuthorizedClipboardNonFile {
+        /// Also what a viewer has brought.
+        also_brought: bool,
         id: i32,
         conn_type: CmAuthConnType,
         cm_auth_token: String,

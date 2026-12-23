@@ -80,6 +80,26 @@ async fn a_question_waits_until_the_services_have_begun() {
     assert!(next_message(&mut peer).await.is_none());
 }
 
+/// An earlier clip can still be on its way, and the age of that one does not hold for new files.
+#[tokio::test]
+async fn new_files_are_announced_and_an_answer_is_not() {
+    let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
+    let id = 6_300_004;
+    let (mut conn, mut peer) = session(id).await;
+    conn.enable_file_transfer = true;
+    let files = crate::clipboard_file::unix_file_clip::get_format_list();
+    crate::server::clipboard_service::files_answer(id);
+    for is_answer in [true, false] {
+        conn.handle_file_clip(files.clone()).await;
+        let mut message = next_message(&mut peer).await.unwrap();
+        if !is_answer {
+            assert!(wire::age_of_copy(&message).unwrap().is_none());
+            message = next_message(&mut peer).await.unwrap();
+        }
+        assert!(wire::brings_copy(&message), "{message:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_clip_is_as_old_as_its_announcement_however_long_it_takes() {
     let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();

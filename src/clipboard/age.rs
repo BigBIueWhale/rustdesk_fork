@@ -52,7 +52,7 @@ impl Copied {
     }
 
     /// For another program of ours on this computer, which finds the clip when it begins.
-    pub(super) fn mark(&self) -> Vec<u8> {
+    fn mark(&self) -> Vec<u8> {
         let times = [Some(self.latest), self.earliest].map(|time| time.map_or(i64::MAX, |time| time.max(LONG_AGO)));
         times.iter().flat_map(|time| time.to_le_bytes()).collect()
     }
@@ -92,7 +92,7 @@ pub(crate) enum Change {
     /// We have put there what `brings` was about.
     Brought,
     /// Something that keeps clips has it now. It may be an earlier one from its history.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     TakenOver,
     /// Its program has ended, or has cleared the clipboard.
     Gone,
@@ -136,7 +136,11 @@ impl Watch {
             // On Windows all programs of ours have the same mark, so another one can have put it there.
             Change::Brought => Clip::There(self.brought.take().unwrap_or(Copied::at(now))),
             // Perhaps it is not that one but a new copy, so it can be this young.
-            Change::Marked(copied) => Clip::There(copied),
+            Change::Marked(copied) => {
+                // It can also be a password of ours, which only has the mark.
+                self.brought = self.brought.filter(|brought| *brought != copied);
+                Clip::There(copied)
+            }
             _ if is_kept => {
                 Clip::There(Copied { earliest: last.and_then(|copied| copied.earliest), latest: now })
             }
@@ -401,6 +405,23 @@ mod tests {
             assert!(!takes(&copied(HOUR), &there(nothing), now, 200));
             assert!(!takes(&there(nothing), &there(nothing), now, 200));
         }
+    }
+
+    /// Our window for passwords marks what it copies, but not as brought.
+    #[test]
+    fn a_password_of_ours_is_new_at_once_and_gone_when_it_is_cleared() {
+        let mut watch = copied(HOUR);
+        let password = Copied::at(3 * HOUR);
+        watch.brings(password);
+        assert_eq!(watch.clip(), Clip::There(password));
+        watch.changed(Change::Marked(password), 3 * HOUR + 1);
+        assert_eq!(watch.clip(), Clip::There(password));
+        watch.changed(Change::Gone, 3 * HOUR + 2);
+        assert!(matches!(watch.clip(), Clip::Nothing(_)));
+        // Something that another program of ours has marked says nothing about what comes here.
+        watch.brings(password);
+        watch.changed(Change::Marked(Copied::at(HOUR)), 3 * HOUR + 3);
+        assert_eq!(watch.clip(), Clip::There(password));
     }
 
     #[test]

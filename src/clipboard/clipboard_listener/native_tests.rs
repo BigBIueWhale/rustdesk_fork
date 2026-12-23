@@ -766,6 +766,7 @@ fn the_age_of_a_clip_is_known_whoever_has_it() {
     // A password that is copied here after that is new, also for another program of ours.
     age::brings(age::announced(Some(&hour_ago)));
     crate::clipboard::copy_secret("a password".to_owned()).unwrap();
+    assert!(age::of_clip().unwrap().at_most.unwrap() < 5_000, "before the listener has seen it");
     let listener = subscribe("ages".to_owned()).unwrap();
     age_becomes("a secret of ours", |age| age.map_or(false, |age| age.at_most.map_or(false, |most| most < 5_000)));
     drop(listener);

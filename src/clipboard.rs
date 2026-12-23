@@ -619,10 +619,27 @@ mod native_clipboard_limit_tests {
         }
     }
 
+    /// Only one test at a time can use the clipboard of Windows.
+    #[cfg(target_os = "windows")]
+    static REAL_CLIPBOARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Two viewers of one host: what the first one has brought is the newest copy for the second one, if it asks.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_viewer_that_asks_gets_what_another_one_has_brought() {
+        let _turn = REAL_CLIPBOARD.lock().unwrap();
+        let text = vec![super::ClipboardData::Text("of the first viewer".to_owned())];
+        super::set_native_clipboard_data(text, super::ClipboardSide::Host).unwrap();
+        assert!(super::check_clipboard_cm(false).unwrap().clipboards.is_empty(), "nobody has copied anything here");
+        let clips = super::check_clipboard_cm(true).unwrap().clipboards;
+        assert!(matches!(&clips[..], [clip] if clip.format.enum_value() == Ok(ClipboardFormat::Text)), "{clips:?}");
+    }
+
     /// The window belongs to this program. Nobody else gets the clipboard meanwhile, because it stays open.
     #[cfg(target_os = "windows")]
     #[test]
     fn files_of_another_computer_are_known_by_the_window_that_offers_them() {
+        let _turn = REAL_CLIPBOARD.lock().unwrap();
         use std::ptr::null_mut;
         use winapi::um::winuser::*;
         let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
@@ -640,6 +657,8 @@ mod native_clipboard_limit_tests {
             begin(window);
             SetClipboardData(files, null_mut());
             assert!(super::are_files_by_us());
+            // A viewer beside this program has brought them. They are not older than the clip before, and perhaps not new.
+            assert_eq!(super::clipboard_listener::change_by_somebody(|_| None), super::age::Change::TakenOver);
             // Copied from a field of our window.
             SetClipboardData(CF_UNICODETEXT, null_mut());
             assert!(!super::are_files_by_us());
@@ -938,8 +957,9 @@ pub fn try_empty_clipboard_files(side: ClipboardSide, conn_id: i32) {
     });
 }
 
+/// What a viewer has brought here counts only if `also_brought` is set.
 #[cfg(target_os = "windows")]
-pub fn check_clipboard_cm() -> ResultType<MultiClipboards> {
+pub fn check_clipboard_cm(also_brought: bool) -> ResultType<MultiClipboards> {
     let mut ctx = CLIPBOARD_CTX.lock().unwrap();
     if ctx.is_none() {
         match ClipboardContext::new() {
@@ -952,7 +972,7 @@ pub fn check_clipboard_cm() -> ResultType<MultiClipboards> {
         }
     }
     if let Some(ctx) = ctx.as_mut() {
-        let content = ctx.get(ClipboardSide::Host, false)?;
+        let content = ctx.get(ClipboardSide::Host, also_brought)?;
         let clipboards = proto::create_multi_clipboards(content)?;
         Ok(clipboards)
     } else {
@@ -1058,6 +1078,7 @@ fn drop_empty_text(data: &mut Vec<ClipboardData>) {
 /// Copies a password of ours, and asks clipboard histories and the cloud not to keep it.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn copy_secret(text: String) -> ResultType<()> {
+    age::brings(age::just_now());
     let data = secret_of_ours(text);
     let mut ctx = CLIPBOARD_CTX.lock().unwrap();
     let _lock = ARBOARD_MTX.lock().unwrap();
@@ -1076,7 +1097,7 @@ pub(crate) fn copy_secret(text: String) -> ResultType<()> {
 fn secret_of_ours(text: String) -> Vec<ClipboardData> {
     let mut data = vec![ClipboardData::Text(text)];
     mark_as_sensitive(&mut data);
-    data.push(ClipboardData::Special((COPIED_FORMAT.to_owned(), age::just_now().mark())));
+    data.push(ClipboardData::Special((COPIED_FORMAT.to_owned(), age::mark())));
     data
 }
 
@@ -2631,16 +2652,15 @@ pub mod clipboard_listener {
 
     /// Who has put a clip there that has just come to the clipboard: this program, another one of ours on this
     /// computer, or somebody who has copied something.
-    fn change_by_somebody(read_mark: impl FnOnce(&mut Option<crate::clipboard::ClipboardContext>) -> Option<Vec<u8>>) -> Change {
+    pub(super) fn change_by_somebody(read_mark: impl FnOnce(&mut Option<crate::clipboard::ClipboardContext>) -> Option<Vec<u8>>) -> Change {
         let mut ctx = CTX.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if age::is_coming() {
-            #[cfg(target_os = "windows")]
-            if crate::clipboard::are_files_by_us() {
-                return Change::Brought;
-            }
-            if crate::clipboard::is_set_by_us(&mut ctx) {
-                return Change::Brought;
-            }
+        #[cfg(target_os = "windows")]
+        if crate::clipboard::are_files_by_us() {
+            // Otherwise a viewer on the same computer has brought them. It takes only what is newer than the clip before.
+            return if age::is_coming() { Change::Brought } else { Change::TakenOver };
+        }
+        if age::is_coming() && crate::clipboard::is_set_by_us(&mut ctx) {
+            return Change::Brought;
         }
         read_mark(&mut ctx).and_then(|mark| age::of_mark(&mark)).map_or(Change::Copied, Change::Marked)
     }

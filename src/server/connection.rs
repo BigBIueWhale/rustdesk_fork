@@ -6983,6 +6983,8 @@ impl Connection {
                         }
                         #[cfg(target_os = "windows")]
                         ipc::Data::NoCopiedFiles { is_empty } => conn.on_no_copied_files(is_empty).await,
+                        #[cfg(target_os = "windows")]
+                        ipc::Data::CopiedFilesFollow => conn.on_copied_files_follow(),
                         // R-X9 (slices 2-4): the CM `DataPortableService::RequestStart` ->
                         // start_portable_service handler is excised — the portable SYSTEM
                         // helper is gone. Such a message now falls through to the catch-all
@@ -8689,11 +8691,32 @@ impl Connection {
     /// The connection manager has looked for files.
     #[cfg(target_os = "windows")]
     async fn on_no_copied_files(&mut self, is_empty: bool) {
-        if std::mem::take(&mut self.wants_clip) && !is_empty {
+        let is_asked = std::mem::take(&mut self.wants_clip);
+        if is_empty {
+            self.send(wire::news(clipboard_news::Kind::Nothing)).await;
+        } else if is_asked {
             super::clipboard_service::answer_with_clip(self.inner.id(), false);
         } else {
-            self.send(wire::news(clipboard_news::Kind::Nothing)).await;
+            // It can be the second answer, and the clip itself is on its way because of the first one.
+            self.send(wire::nothing_to_give(super::clipboard_service::age_of_clip())).await;
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn on_copied_files_follow(&mut self) {
+        self.wants_clip = false;
+        super::clipboard_service::files_answer(self.inner.id());
+    }
+
+    /// Sends a list of copied files. The viewer first hears if they were copied just now, as with a clip.
+    #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+    async fn send_file_message(&mut self, clip: clipboard::ClipboardFile) -> ResultType<()> {
+        if matches!(clip, clipboard::ClipboardFile::FormatList { .. })
+            && !super::clipboard_service::takes_files_as_answer(self.inner.id())
+        {
+            self.stream.send(&wire::news(clipboard_news::Kind::Copied)).await?;
+        }
+        self.send_clip(clip_2_msg(clip)).await
     }
 
     /// Copying files was switched on. What was copied here during the session comes now. The viewer hears how old
@@ -11964,16 +11987,12 @@ impl Connection {
         if let Some(list) = self.viewer_files.manager_says(&clip) {
             self.send_to_cm(ipc::Data::ClipboardFile(list)).await;
         }
-        if matches!(clip, clipboard::ClipboardFile::FormatList { .. }) {
-            // This answers the question of the viewer, too.
-            self.wants_clip = false;
-        }
         match clip {
             // Files announcement: consumed without forwarding (upstream
             // intercepted it here to audit-only); the egress is removed.
             clipboard::ClipboardFile::Files { .. } => {}
             _ => {
-                allow_err!(self.send_clip(clip_2_msg(clip)).await);
+                allow_err!(self.send_file_message(clip).await);
             }
         }
     }
@@ -13930,7 +13949,7 @@ impl Connection {
         }
         // Maybe we should end the connection, because copy&paste files causes everything to wait.
         allow_err!(
-            self.send_clip(crate::clipboard_file::clip_2_msg(clip))
+            self.send_file_message(clip)
                 .await
         );
     }

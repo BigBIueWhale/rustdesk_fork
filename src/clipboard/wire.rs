@@ -190,10 +190,13 @@ pub(crate) fn nothing_to_give(age: Option<ClipAge>) -> Message {
     message
 }
 
-/// Whether the peer has a clip that it cannot send.
+/// How old the clip is that the peer has but cannot send.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) fn keeps_clip(message: &Message) -> bool {
-    is_nothing(message) && matches!(&message.union, Some(message::Union::ClipboardNews(news)) if news.age.is_some())
+pub(crate) fn age_of_kept_clip(message: &Message) -> Option<ClipAge> {
+    match &message.union {
+        Some(message::Union::ClipboardNews(news)) if is_nothing(message) => news.age.as_ref().cloned(),
+        _ => None,
+    }
 }
 
 /// Whether the peer has nothing to send.

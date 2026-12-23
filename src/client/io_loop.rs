@@ -4112,8 +4112,9 @@ impl<T: InvokeUiSession> Remote<T> {
         };
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if wire::is_nothing(&msg_in) {
-            self.told_clip = None;
-            if wire::keeps_clip(&msg_in) {
+            // It can also mean that no files are there, and the answer to an earlier question is still on its way.
+            self.told_clip = wire::age_of_kept_clip(&msg_in).map(|age| HostClip::told(&age));
+            if self.told_clip.is_some() {
                 self.leave_newer_clip();
             }
             self.give_up_asked_clip();

@@ -286,8 +286,9 @@ async fn the_manager_looks_for_files_before_the_viewer_gets_a_clip() {
     assert!(next_message(&mut peer).await.is_none());
     assert!(crate::server::clipboard_service::is_asked_by(6_400_011));
     // The files were offered without a question. There are none any more.
-    conn.on_no_copied_files(false).await;
-    assert!(wire::is_nothing(&next_message(&mut peer).await.unwrap()));
+    conn.on_no_copied_files(true).await;
+    let answer = next_message(&mut peer).await.unwrap();
+    assert!(wire::is_nothing(&answer) && wire::age_of_kept_clip(&answer).is_none());
     // Files that the viewer may have from now on take no question away.
     while queue.try_recv().is_ok() {}
     assert!(conn.on_message(wire::news(clipboard_news::Kind::Wanted)).await);
@@ -300,16 +301,32 @@ async fn the_manager_looks_for_files_before_the_viewer_gets_a_clip() {
     assert!(matches!(queue.try_recv(), Ok(ipc::Data::AnnounceCopiedFiles)));
     conn.on_no_copied_files(false).await;
     assert!(crate::server::clipboard_service::is_asked_by(6_400_011));
-    // A manager that is lost takes the question with it, but only as long as it has not answered.
+    // The manager was asked twice. Its second answer comes while the clip may still be on its way, and does not make the
+    // viewer send its older one.
     while next_message(&mut peer).await.is_some() {}
+    conn.on_no_copied_files(false).await;
+    assert!(!crate::server::clipboard_service::is_asked_by(6_400_011));
+    assert!(wire::age_of_kept_clip(&next_message(&mut peer).await.unwrap()).is_some());
+    // A manager that is lost takes the question with it, but only as long as it has not answered.
     while queue.try_recv().is_ok() {}
     assert!(conn.on_message(wire::news(clipboard_news::Kind::Wanted)).await);
     assert!(matches!(queue.try_recv(), Ok(ipc::Data::AnnounceCopiedFiles)));
     conn.on_cm_lost().await;
     assert!(matches!(queue.try_recv(), Ok(ipc::Data::AnnounceCopiedFiles)));
-    conn.on_cm_clip(clipboard::ClipboardFile::FormatList { format_list: vec![(1, "FileGroupDescriptorW".to_owned())] }).await;
+    conn.on_copied_files_follow();
     conn.on_cm_lost().await;
     assert!(queue.try_recv().is_err());
+    // The list that follows is the answer. The next one is a new copy, and the viewer hears that first.
+    while next_message(&mut peer).await.is_some() {}
+    for is_answer in [true, false] {
+        conn.on_cm_clip(clipboard::ClipboardFile::FormatList { format_list: vec![(1, "FileGroupDescriptorW".to_owned())] }).await;
+        let mut message = next_message(&mut peer).await.unwrap();
+        if !is_answer {
+            assert!(wire::age_of_copy(&message).unwrap().is_none());
+            message = next_message(&mut peer).await.unwrap();
+        }
+        assert!(wire::brings_copy(&message), "{message:?}");
+    }
 }
 
 /// The files that a viewer copies while there is no connection manager wait in the session, because it alone

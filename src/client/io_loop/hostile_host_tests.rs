@@ -1328,6 +1328,28 @@ async fn only_a_host_with_nothing_gets_the_older_clip() {
     assert!(remote.asked_clip.is_none() && own_clip(&mut remote).await.is_some());
 }
 
+/// A large clip of the host is on its way when the user copies something here, and then something else there.
+#[tokio::test(flavor = "current_thread")]
+async fn a_new_copy_of_the_host_is_not_as_old_as_the_one_before() {
+    use crate::clipboard::age::{self as ages, testing};
+    let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
+    let files = clip(crate::clipboard_file::unix_file_clip::get_format_list());
+    for (copy, is_announced) in [(host_clip(), true), (files, true), (host_clip(), false)] {
+        testing::copied(120 * MINUTE as i64);
+        let (mut remote, mut viewer, mut host, asked) = begun_with(age(40 * MINUTE, 40 * MINUTE), |_| {}).await;
+        assert!(asked);
+        let told = wire::news_of_copy(age(40 * MINUTE, 40 * MINUTE).unwrap());
+        let _ = exchange(&mut remote, &mut viewer, &mut host, &told).await;
+        testing::copied(10_000);
+        if is_announced {
+            let _ = exchange(&mut remote, &mut viewer, &mut host, &wire::news(clipboard_news::Kind::Copied)).await;
+        }
+        let _ = exchange(&mut remote, &mut viewer, &mut host, &copy).await;
+        // Without the announcement it is the earlier one.
+        assert_eq!(ages::of_clip().unwrap().at_most.unwrap() < 5_000, is_announced);
+    }
+}
+
 /// Something else can have been copied at the host since it has named the age of its clip.
 #[tokio::test(flavor = "current_thread")]
 async fn what_the_host_has_said_last_counts() {
@@ -1371,6 +1393,11 @@ async fn a_newer_clip_that_the_host_cannot_send_stays_there() {
         assert!(remote.asked_clip.is_none() && own_clip(&mut remote).await.is_none());
         // Only the files that were copied before that are given up.
         assert_eq!(remote.unannounced_files.is_some(), copied_meanwhile);
+        // The host has only said that no files are there, and the answer to an earlier question still comes.
+        let _ = exchange(&mut remote, &mut viewer, &mut host, &host_clip()).await;
+        let here = crate::clipboard::age::of_clip().unwrap().at_most.unwrap();
+        let expected = if copied_meanwhile { 0 } else { 40 * MINUTE };
+        assert!((expected..expected + MINUTE).contains(&here), "{here}");
     }
 }
 

@@ -26,6 +26,9 @@ enum Wanted {
 
 /// The viewers that get it, and since when they wait.
 static WANTED: Mutex<Vec<(i32, Wanted, Instant)>> = Mutex::new(Vec::new());
+/// The viewers for which the next list of files is an answer, and no new copy.
+#[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+static ANSWERED_WITH_FILES: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 /// Wakes the thread that answers them.
 static ANSWERER: Mutex<Option<clipboard_listener::Waker>> = Mutex::new(None);
 /// After a start of the system the first connection manager needs a few seconds, and after the loss of one the next one
@@ -51,6 +54,30 @@ pub(super) fn is_asked_by(conn_id: i32) -> bool {
 /// In a function of its own, because the head of a loop would hold the lock until the end of the loop.
 fn take_wanted() -> Vec<(i32, Wanted, Instant)> {
     std::mem::take(&mut *WANTED.lock().unwrap())
+}
+
+/// The files that follow on the way of their own were there before the viewer asked.
+#[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+pub(super) fn files_answer(conn_id: i32) {
+    let mut answered = ANSWERED_WITH_FILES.lock().unwrap();
+    answered.retain(|id| *id != conn_id);
+    answered.push(conn_id);
+}
+
+/// Whether the list of files that goes to a viewer now is such an answer.
+#[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+pub(super) fn takes_files_as_answer(conn_id: i32) -> bool {
+    let mut answered = ANSWERED_WITH_FILES.lock().unwrap();
+    let before = answered.len();
+    answered.retain(|id| *id != conn_id);
+    answered.len() < before
+}
+
+/// Something was copied here just now. The viewer hears that first: an earlier clip can still be on its way, and what
+/// is said of that one does not hold for this one.
+fn send_copy(sp: &GenericService, clip: Message) {
+    sp.send(wire::news(clipboard_news::Kind::Copied));
+    sp.send(clip);
 }
 
 /// `answer` gets a viewer, what it wants, and whether this is the last time. It returns whether the viewer has its
@@ -158,7 +185,7 @@ fn follow_clipboard(sp: &EmptyExtraFieldService) -> ResultType<()> {
                     continue;
                 }
                 if let Some(msg) = handler.get_clipboard_msg(sp) {
-                    sp.send(msg);
+                    send_copy(sp, msg);
                 }
             }
             Some(CallbackResult::Stop) => {
@@ -172,7 +199,7 @@ fn follow_clipboard(sp: &EmptyExtraFieldService) -> ResultType<()> {
                 #[cfg(target_os = "windows")]
                 if sp.name() == NAME && handler.unread_since.is_some() {
                     if let Some(msg) = handler.get_clipboard_msg(sp) {
-                        sp.send(msg);
+                        send_copy(sp, msg);
                     }
                 }
             }
@@ -199,7 +226,8 @@ impl Handler {
             return true;
         }
         if wanted == Wanted::Files {
-            sp.send_to(wire::news(clipboard_news::Kind::Nothing), conn_id);
+            // What is there are no files. The viewer may have asked for it before, and it can still be on its way.
+            sp.send_to(wire::nothing_to_give(age_of_clip()), conn_id);
             return true;
         }
         #[cfg(not(target_os = "windows"))]
@@ -209,7 +237,7 @@ impl Handler {
             crate::clipboard::read_for_viewer(&mut self.ctx)
         };
         #[cfg(target_os = "windows")]
-        let clip = match self.read_clip_for(sp, |id| id == conn_id) {
+        let clip = match self.read_clip_for(sp, |id| id == conn_id, true) {
             Ok(clip) => clip,
             Err(_) if !is_last_time => return false,
             Err(error) => {
@@ -235,7 +263,10 @@ impl Handler {
             return false;
         }
         match clipboard::platform::unix::serv_files::list_local_files(&urls) {
-            Ok(files) => clipboard::announce_files(conn_id, files, unix_file_clip::get_format_list()),
+            Ok(files) => {
+                files_answer(conn_id);
+                clipboard::announce_files(conn_id, files, unix_file_clip::get_format_list());
+            }
             Err(error) => {
                 log::error!("the files that a viewer wants cannot be listed: {error}");
                 return false;
@@ -276,7 +307,7 @@ impl Handler {
         let _ = sp;
 
         #[cfg(target_os = "windows")]
-        return match self.read_clip_for(sp, |_| true) {
+        return match self.read_clip_for(sp, |_| true, false) {
             Ok(clip) => {
                 self.unread_since = None;
                 clip
@@ -309,15 +340,21 @@ impl Handler {
         None
     }
 
-    /// Reads the clip with the rights of one of the connections for which `is_reader` holds.
+    /// Reads the clip with the rights of one of the connections for which `is_reader` holds. What a viewer has brought
+    /// here counts only if `also_brought` is set.
     #[cfg(target_os = "windows")]
-    fn read_clip_for(&mut self, sp: &GenericService, is_reader: impl Fn(i32) -> bool) -> ResultType<Option<Message>> {
+    fn read_clip_for(
+        &mut self,
+        sp: &GenericService,
+        is_reader: impl Fn(i32) -> bool,
+        also_brought: bool,
+    ) -> ResultType<Option<Message>> {
         if crate::common::is_server() && crate::platform::is_root() {
             let Some(authority) = sp.cm_clipboard_authorities().into_iter().find(|authority| is_reader(authority.id)) else {
                 bail!("No subscribed CM clipboard authority available");
             };
             let changes = clipboard_listener::changes();
-            let clipboards = self.read_clipboard_from_cm_ipc(authority)?;
+            let clipboards = self.read_clipboard_from_cm_ipc(authority, also_brought)?;
             // If something else was copied since, the listener comes again.
             if clipboards.is_empty() || clipboard_listener::changes() != changes {
                 return Ok(None);
@@ -326,13 +363,14 @@ impl Handler {
             msg.set_multi_clipboards(MultiClipboards { clipboards, ..Default::default() });
             return Ok(Some(msg));
         }
-        Ok(crate::clipboard::check_clipboard(&mut self.ctx, ClipboardSide::Host, false))
+        Ok(crate::clipboard::check_clipboard(&mut self.ctx, ClipboardSide::Host, also_brought))
     }
 
     #[cfg(windows)]
     fn read_clipboard_from_cm_ipc(
         &mut self,
         authority: ipc::CmClipboardAuthority,
+        also_brought: bool,
     ) -> ResultType<Vec<Clipboard>> {
         if self.rt.is_none() {
             self.rt = Some(Runtime::new()?);
@@ -351,7 +389,7 @@ impl Handler {
                     bail!("failed to get CM clipboard stream");
                 };
                 stream.set_max_packet_length(ClipboardNonFile::METADATA_FRAME_BYTES);
-                stream.send(&authorized_clipboard_non_file_request(&authority)).await?;
+                stream.send(&authorized_clipboard_non_file_request(&authority, also_brought)).await?;
                 let mut monitor_ready_seen = false;
                 loop {
                     match stream.next().await? {
@@ -389,8 +427,9 @@ impl Handler {
 }
 
 #[cfg(windows)]
-fn authorized_clipboard_non_file_request(authority: &ipc::CmClipboardAuthority) -> Data {
+fn authorized_clipboard_non_file_request(authority: &ipc::CmClipboardAuthority, also_brought: bool) -> Data {
     Data::AuthorizedClipboardNonFile {
+        also_brought,
         id: authority.id,
         conn_type: authority.conn_type,
         cm_auth_token: authority.cm_auth_token.clone(),
@@ -424,10 +463,44 @@ mod tests {
             let mut sent = |index: usize| receivers[index].recv().now_or_never().flatten();
             assert!(sent(0).is_none());
             assert!(matches!(sent(1), Some(ControlEgressItem::Message(answer))
-                if wire::is_nothing(&answer) && wire::keeps_clip(&answer) == keeps_clip));
+                if wire::is_nothing(&answer) && wire::age_of_kept_clip(&answer).is_some() == keeps_clip));
             assert!(sent(1).is_none());
             assert!(WANTED.lock().unwrap().is_empty());
         }
+    }
+
+    /// An earlier clip can still be on its way to the viewer, and that one may be older than what is there.
+    #[test]
+    fn a_new_copy_is_announced_before_it_comes() {
+        let service = EmptyExtraFieldService::new(NAME.to_owned(), false);
+        let (sender, mut receiver) = crate::server::connection::control_egress_channel();
+        service.on_subscribe(ConnInner::new(33, Some(sender), None));
+        let mut clip = Message::new();
+        clip.set_multi_clipboards(MultiClipboards { clipboards: vec![Default::default()], ..Default::default() });
+        service.snapshot(|_| Ok(())).unwrap();
+        send_copy(&service, clip);
+        let mut sent = || match receiver.recv().now_or_never().flatten() {
+            Some(ControlEgressItem::Message(message)) => message,
+            _ => panic!("nothing is sent"),
+        };
+        assert!(wire::age_of_copy(&sent()).unwrap().is_none());
+        assert!(wire::is_clip(&sent()));
+    }
+
+    /// The viewer may have files now, but a text is there. It can have asked for that before, and what "nothing" says
+    /// must not make it send its older clip.
+    #[test]
+    fn a_question_for_files_says_that_something_else_is_there() {
+        #[cfg(feature = "unix-file-copy-paste")]
+        let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
+        std::env::set_var("DISPLAY", ":nowhere");
+        let service = EmptyExtraFieldService::new(NAME.to_owned(), false);
+        let (sender, mut receiver) = crate::server::connection::control_egress_channel();
+        service.on_subscribe(ConnInner::new(34, Some(sender), None));
+        age::testing::copied(3_600_000);
+        assert!(Handler { ctx: None }.answer(&service, 34, Wanted::Files, false));
+        assert!(matches!(receiver.recv().now_or_never().flatten(), Some(ControlEgressItem::Message(answer))
+            if wire::age_of_kept_clip(&answer).is_some_and(|age| age.at_least >= 3_600_000)));
     }
 
     /// On Windows the connection manager may still be starting, and then the question has to wait. Reading a clip can

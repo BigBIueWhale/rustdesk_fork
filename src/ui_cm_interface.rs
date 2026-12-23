@@ -164,7 +164,7 @@ fn is_cm_egress_data(data: &Data) -> bool {
         | Data::FileTransferLog(_)
         | Data::VoiceCallCommand(_) => true,
         #[cfg(target_os = "windows")]
-        Data::ClipboardFile(_) | Data::NoCopiedFiles { .. } => true,
+        Data::ClipboardFile(_) | Data::CopiedFilesFollow | Data::NoCopiedFiles { .. } => true,
         _ => false,
     }
 }
@@ -1861,12 +1861,15 @@ where
                                 }
                                 #[cfg(target_os = "windows")]
                                 Data::AnnounceCopiedFiles => {
-                                    if !self.announce_copied_files() {
-                                        let is_empty = crate::clipboard::has_nothing();
-                                        if let Err(error) = self.send_response(Data::NoCopiedFiles { is_empty }, None).await {
-                                            log::error!("the host does not learn that there are no files: {error}");
-                                            break;
-                                        }
+                                    // The list itself comes back through this loop, so it follows the answer.
+                                    let answer = if self.announce_copied_files() {
+                                        Data::CopiedFilesFollow
+                                    } else {
+                                        Data::NoCopiedFiles { is_empty: crate::clipboard::has_nothing() }
+                                    };
+                                    if let Err(error) = self.send_response(answer, None).await {
+                                        log::error!("the host does not learn whether there are files: {error}");
+                                        break;
                                     }
                                 }
                                 Data::VoiceCallEvent(event) => {
@@ -1880,7 +1883,7 @@ where
                                     }
                                 }
                                 #[cfg(target_os = "windows")]
-                                Data::AuthorizedClipboardNonFile { id, conn_type, cm_auth_token } => {
+                                Data::AuthorizedClipboardNonFile { also_brought, id, conn_type, cm_auth_token } => {
                                     let connection_authority = match validate_connection_authority(
                                         id,
                                         conn_type,
@@ -1920,7 +1923,7 @@ where
                                         }
                                         continue;
                                     }
-                                    let contents = crate::clipboard::check_clipboard_cm()
+                                    let contents = crate::clipboard::check_clipboard_cm(also_brought)
                                         .and_then(|multi| {
                                             ClipboardNonFile::prepare_contents(multi.clipboards)
                                                 .map_err(Into::into)

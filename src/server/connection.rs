@@ -4881,7 +4881,7 @@ pub struct Connection {
     moving: Option<(hbb_common::tcp::moving::Kind, hbb_common::tcp::moving::Signals)>,
     network_delay: u32,
     /// `VideoDelivery::beside_other_data`
-    beside_other_data: (Option<Instant>, u32),
+    beside_other_data: (Option<Instant>, crate::server::video_qos::BesideOtherData),
     /// Since the last latency probe.
     picture_was_overtaken: bool,
     lock_after_session_end: bool,
@@ -6508,7 +6508,7 @@ impl Connection {
             latency_probe: LatencyProbe::new(Instant::now()),
             moving: None,
             network_delay: 0,
-            beside_other_data: (None, 0),
+            beside_other_data: Default::default(),
             picture_was_overtaken: false,
             lock_after_session_end: false,
             show_remote_cursor: false,
@@ -9523,12 +9523,12 @@ impl Connection {
                     }
                     let new_delay = elapsed.as_millis().min(u128::from(u32::MAX)) as u32;
                     if let Some(video) = self.video_peer() {
-                        let (last, went) = self.beside_other_data;
+                        let (last, beside) = self.beside_other_data;
                         let was_alone = last.map_or(true, |last| last + elapsed < Instant::now());
                         let was_overtaken = self.picture_was_overtaken;
                         video.update_qos(|qos, id| match was_alone {
                             true => qos.user_network_delay(id, new_delay),
-                            false => qos.user_delay_beside_other_data(id, went, was_overtaken),
+                            false => qos.user_delay_beside_other_data(id, beside, was_overtaken),
                         });
                     }
                     self.picture_was_overtaken = false;

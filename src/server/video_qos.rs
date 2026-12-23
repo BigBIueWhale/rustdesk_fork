@@ -45,6 +45,15 @@ const ADJUST_RATIO_INTERVAL: usize = 3; // Adjust quality ratio every 3 seconds
 const DYNAMIC_SCREEN_THRESHOLD: usize = 2; // Allow increase quality ratio if encode more than 2 times in one second
 const DELAY_THRESHOLD_150MS: u32 = 150; // 150ms is the threshold for good network condition
 
+/// What a viewer's `FramePacer` tells while a clip or a file is on the line as well.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct BesideOtherData {
+    /// For how much of the last second a picture could have been made and had to wait.
+    pub(super) held_back: f32,
+    /// How many pictures of a display can go in a second, if that is known.
+    pub(super) rate: Option<f32>,
+}
+
 #[derive(Default, Debug, Clone)]
 struct UserDelay {
     pending_delay: Option<u32>,
@@ -54,9 +63,8 @@ struct UserDelay {
     /// How much of the line the pictures would take. Above one, it cannot carry them. `FramePacer` tells it, and lets no delay
     /// arise that could be measured.
     line_load: f32,
-    /// The last probe was on the line together with a clip or a file of ours, and so many pictures went in that second. Then the
-    /// delays above are from before that.
-    beside_other_data: Option<u32>,
+    /// The last probe was on the line together with a clip or a file of ours. Then the delays above are from before that.
+    beside_other_data: Option<BesideOtherData>,
     quick_increase_fps_count: usize,
     increase_fps_count: usize,
 }
@@ -164,6 +172,8 @@ pub struct VideoQoS {
     fps: u32,
     rate_changed: Arc<Condvar>,
     ratio: f32,
+    /// Before a paste began beside the pictures of a viewer.
+    ratio_before: Option<f32>,
     users: HashMap<i32, UserData>,
     // One current choice per live viewer, ordered by its latest request.
     qualities: Vec<(i32, Quality)>,
@@ -180,6 +190,7 @@ impl Default for VideoQoS {
             fps: FPS,
             rate_changed: Arc::new(Condvar::new()),
             ratio: BR_BALANCED,
+            ratio_before: None,
             users: Default::default(),
             qualities: Default::default(),
             displays: Default::default(),
@@ -281,6 +292,22 @@ impl VideoQoS {
 // User session management
 impl VideoQoS {
     /// With these viewers, which have been there for a while, at this round trip.
+    #[cfg(test)]
+    /// One display, whose encoder follows the quality.
+    pub(super) fn with_a_display(mut self) -> Self {
+        let generation = self.new_display("monitor".to_owned());
+        assert!(self.set_support_changing_quality("monitor", &generation, true));
+        assert!(self.set_display_bitrate("monitor", &generation, 2_500));
+        self
+    }
+
+    /// What happens every three seconds.
+    #[cfg(test)]
+    pub(super) fn adjusted_quality(&mut self, pictures: usize) -> f32 {
+        self.adjust_ratio(pictures >= ADJUST_RATIO_INTERVAL * DYNAMIC_SCREEN_THRESHOLD);
+        self.ratio
+    }
+
     #[cfg(test)]
     pub(super) fn settled(ids: impl Iterator<Item = i32>, round_trip_ms: u32) -> Self {
         let mut qos = Self::default();
@@ -403,7 +430,8 @@ impl VideoQoS {
     /// says nothing about it.
     pub fn user_moved(&mut self, id: i32) {
         if let Some(user) = self.users.get_mut(&id) {
-            user.delay = UserDelay { fps: user.delay.fps, ..Default::default() };
+            // The paste goes on, too.
+            user.delay = UserDelay { fps: user.delay.fps, beside_other_data: user.delay.beside_other_data, ..Default::default() };
         }
     }
 
@@ -514,24 +542,35 @@ impl VideoQoS {
     }
 
     /// The answer to a probe had to wait for a clip or a file of ours, so its delay says nothing about the network. How many pictures
-    /// go beside that is decided by how fast they arrive (`FramePacer`), so a rate that was low before may rise. `went` is how many
-    /// did in the last second.
+    /// go beside that is decided by how fast they arrive (`FramePacer`), so a rate that was low before may rise.
     ///
     /// All viewers get the same pictures. If one was made before the last one could go to this viewer (`was_overtaken`), it needs a
-    /// key frame, and that goes to everybody. So with others the rate follows what goes to this one.
-    pub fn user_delay_beside_other_data(&mut self, id: i32, went: u32, was_overtaken: bool) {
+    /// key frame, and that goes to everybody. So with others the rate is no higher than what can go to this one.
+    pub(super) fn user_delay_beside_other_data(&mut self, id: i32, beside: BesideOtherData, was_overtaken: bool) {
         let sending_fps = self.fps.min(self.highest_fps());
         let has_others = self.pacing_users().count() > 1;
         if let Some(user) = self.users.get_mut(&id) {
             user.delay.pending_delay = None;
-            user.delay.beside_other_data = Some(went);
+            user.delay.beside_other_data = Some(beside);
             let previous = user.delay.fps.unwrap_or(INIT_FPS);
-            let fps = match () {
-                _ if has_others && was_overtaken => previous.min(went),
+            let fps = match beside.rate {
+                // The previous rate was too high in any case. If only few pictures went, they came fast, and this one says far too much.
+                Some(rate) if has_others && was_overtaken => match rate as u32 {
+                    rate if rate > previous * 5 / 4 => previous * 3 / 4,
+                    rate => rate.min(previous.saturating_sub(1)),
+                },
+                // It waits for its first key frame after a move, and that says nothing about the line.
+                None if has_others && was_overtaken => previous,
                 _ if sending_fps < previous => previous,
                 _ => previous + 1,
             };
-            user.delay.fps = Some(fps.clamp(MIN_FPS, user.requested_fps().clamp(MIN_FPS, MAX_FPS)));
+            let fps = fps.clamp(MIN_FPS, user.requested_fps().clamp(MIN_FPS, MAX_FPS));
+            user.delay.fps = Some(fps);
+            hbb_common::log::debug!(
+                target: "rustdesk::video_qos",
+                "probe_beside id={id} held_back={} rate={:?} overtaken={was_overtaken} previous_fps={previous} user_fps={fps} quality={:.3}",
+                beside.held_back, beside.rate, self.ratio
+            );
             self.adjust_fps();
         }
     }
@@ -687,16 +726,18 @@ impl VideoQoS {
         if !self.in_vbr_state() {
             return;
         }
-        let max_delay = self.pacing_users().map(|user| user.delay.avg_delay()).max();
-        let Some(mut max_delay) = max_delay else {
-            return;
+        // Beside a paste nobody knows how much the network could carry, so the quality does not rise above what it was. It falls if
+        // pictures have to wait, because smaller ones wait less, and as ever if the network of another viewer is bad.
+        let held_back = self.pacing_users().filter_map(|user| user.delay.beside_other_data).map(|beside| beside.held_back).reduce(f32::max);
+        let alone = self.pacing_users().filter(|user| user.delay.beside_other_data.is_none());
+        let max_delay = match (alone.map(|user| user.delay.avg_delay()).max(), held_back) {
+            (None, None) => return,
+            (delay, Some(share)) if share > 0.5 => delay.unwrap_or(0).max(DELAY_THRESHOLD_150MS),
+            (delay, _) => delay.unwrap_or(0),
         };
-        // Beside a paste nobody knows how much the network could carry, so the quality stays. Only if far fewer pictures go than
-        // could, smaller ones are better.
-        let went = self.pacing_users().filter_map(|user| user.delay.beside_other_data).min();
-        let is_held_back = dynamic_screen && went.map_or(false, |went| went * 2 < self.fps);
-        if is_held_back {
-            max_delay = max_delay.max(DELAY_THRESHOLD_150MS);
+        match held_back {
+            Some(_) => self.ratio_before = self.ratio_before.or(Some(self.ratio)),
+            None => self.ratio_before = None,
         }
 
         let target_quality = self.latest_quality();
@@ -761,8 +802,10 @@ impl VideoQoS {
         let mut v = current_ratio;
 
         // Adjust ratio based on network delay thresholds
-        if went.is_some() && !is_held_back {
-            // As it is.
+        if let (Some(before), true) = (self.ratio_before, max_delay < DELAY_THRESHOLD_150MS) {
+            if dynamic_screen && held_back < Some(0.25) {
+                v = (current_ratio * 1.05).min(before.max(current_ratio));
+            }
         } else if max_delay < 50 {
             if dynamic_screen {
                 v = current_ratio * 1.15;
@@ -1906,59 +1949,75 @@ mod tests {
             "a changed bitrate floor cannot increase quality during continued congestion");
     }
 
+    fn beside(held_back: f32, rate: f32) -> BesideOtherData { BesideOtherData { held_back, rate: Some(rate) } }
+
     /// The delays are from before the paste, or there are none, after a move. Before, the quality followed them all the time.
     #[test]
-    fn the_quality_stays_beside_a_paste_unless_hardly_any_picture_goes() {
+    fn beside_a_paste_the_quality_falls_only_if_pictures_wait_and_comes_back() {
         for has_moved in [false, true] {
-            let mut qos = healthy_controller();
-            qos.new_display("monitor".to_owned());
-            qos.set_test_support("monitor", true);
+            let mut qos = healthy_controller().with_a_display();
             let quality = qos.ratio();
+            qos.user_delay_beside_other_data(7, beside(0.0, 12.0), false);
             if has_moved {
                 qos.user_moved(7);
             }
-            for _ in 0..10 {
-                qos.user_delay_beside_other_data(7, 18, false);
-                qos.adjust_ratio(true);
+            // Somebody types, or nothing changes, or much does and most of it goes.
+            for pictures in [15, 0, 45].repeat(10) {
+                qos.user_delay_beside_other_data(7, beside(0.4, 12.0), false);
+                assert_eq!(qos.adjusted_quality(pictures), quality, "{has_moved}");
             }
-            assert_eq!(qos.ratio(), quality, "{has_moved}");
-            // A screen on which little moves.
-            for _ in 0..10 {
-                qos.user_delay_beside_other_data(7, 1, false);
-                qos.adjust_ratio(false);
-            }
-            assert_eq!(qos.ratio(), quality, "{has_moved}");
-            for _ in 0..10 {
-                qos.user_delay_beside_other_data(7, 4, false);
-                qos.adjust_ratio(true);
+            for _ in 0..6 {
+                qos.user_delay_beside_other_data(7, beside(0.7, 12.0), false);
+                qos.adjusted_quality(20);
             }
             let small = qos.ratio();
             assert!(small < quality * 0.8, "{has_moved}: {small} of {quality}");
-            // After the paste it follows the network again.
             for _ in 0..20 {
-                qos.user_network_delay(7, 20);
-                qos.adjust_ratio(true);
+                qos.user_delay_beside_other_data(7, beside(0.1, 12.0), false);
+                qos.adjusted_quality(20);
             }
-            assert!(qos.ratio() >= quality, "{has_moved}: {} of {quality}", qos.ratio());
+            assert_eq!(qos.ratio(), quality, "{has_moved}: no higher than before");
         }
     }
 
     #[test]
-    fn only_with_others_the_rate_follows_what_goes_beside_a_paste() {
+    fn a_paste_of_one_viewer_does_not_hide_the_bad_network_of_another() {
+        let mut qos = healthy_controller().with_a_display();
+        qos.on_connection_open(8);
+        let quality = qos.ratio();
+        for _ in 0..5 {
+            qos.user_network_delay(8, 20);
+        }
+        for _ in 0..5 {
+            qos.user_delay_beside_other_data(7, beside(0.0, 30.0), false);
+            qos.user_network_delay(8, 600);
+            qos.adjusted_quality(20);
+        }
+        assert!(qos.ratio() < quality * 0.8, "{} of {quality}", qos.ratio());
+    }
+
+    #[test]
+    fn only_with_others_the_rate_follows_what_can_go_beside_a_paste() {
         let mut qos = healthy_controller();
-        qos.user_delay_beside_other_data(7, 12, true);
+        qos.user_delay_beside_other_data(7, beside(0.6, 12.4), true);
         assert_eq!(qos.fps(), FPS, "nobody else gets a key frame for it");
         qos.on_connection_open(8);
         qos.new_user_instant = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
         for _ in 0..60 {
             qos.user_network_delay(8, 20);
         }
-        qos.user_delay_beside_other_data(7, 12, false);
+        qos.user_delay_beside_other_data(7, beside(0.6, 12.4), false);
         assert_eq!(qos.fps(), FPS);
-        qos.user_delay_beside_other_data(7, 12, true);
+        // After a move it waits for a key frame, and nobody knows yet what can go.
+        qos.user_delay_beside_other_data(7, BesideOtherData::default(), true);
+        assert_eq!(qos.fps(), FPS);
+        qos.user_delay_beside_other_data(7, beside(0.6, 12.4), true);
         assert_eq!(qos.fps(), 12);
-        qos.user_delay_beside_other_data(7, 12, false);
+        qos.user_delay_beside_other_data(7, beside(0.6, 12.4), false);
         assert_eq!(qos.fps(), 13);
+        // Few pictures went, and those came fast.
+        qos.user_delay_beside_other_data(7, beside(0.0, 60.0), true);
+        assert_eq!(qos.fps(), 9);
         qos.on_connection_close(7);
         qos.user_network_delay(8, 20);
         assert_eq!(qos.fps(), FPS);
@@ -1969,7 +2028,7 @@ mod tests {
     fn a_probe_beside_a_paste_does_not_lower_the_rate() {
         let mut qos = healthy_controller();
         for _ in 0..20 {
-            qos.user_delay_beside_other_data(7, 18, true);
+            qos.user_delay_beside_other_data(7, beside(0.6, 18.0), true);
         }
         assert_eq!(qos.fps(), FPS);
         // The network itself becomes slow, and then the paste begins.
@@ -1979,7 +2038,7 @@ mod tests {
         let low = qos.fps();
         assert!(low < 12, "{low}");
         for _ in 0..FPS {
-            qos.user_delay_beside_other_data(7, 18, true);
+            qos.user_delay_beside_other_data(7, beside(0.6, 18.0), true);
         }
         assert_eq!(qos.fps(), FPS, "the pacer lets no more go than arrive in time");
         // After the paste it judges again.

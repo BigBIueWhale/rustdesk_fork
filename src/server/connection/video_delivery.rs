@@ -1,7 +1,10 @@
 //! The pictures of one session on their way from the mailbox to the viewer. When a picture may go, `FramePacer` decides.
 
 use super::*;
-use crate::server::frame_pacer::{FramePacer, Opening};
+use crate::server::{
+    frame_pacer::{FramePacer, Opening},
+    video_qos::BesideOtherData,
+};
 
 /// Other messages up to this size between two looks are keys, probes, sound and the like.
 const SMALL: u64 = 4096;
@@ -54,6 +57,7 @@ impl VideoDelivery {
         let mut next = mailbox.opens(now, |display| pacer.opening(display, interval, now));
         captures.retain(|picture| match pacer.opening(picture.display, interval, now) {
             Opening::Now => {
+                pacer.lets_go(picture.display, now);
                 video_service::notify_video_frame_fetched(
                     picture.source,
                     picture.display,
@@ -64,10 +68,14 @@ impl VideoDelivery {
                 false
             }
             Opening::At(time) => {
+                pacer.holds_back(picture.display, interval, now);
                 next = Some(next.map_or(time, |next| next.min(time)));
                 true
             }
-            Opening::Later => true,
+            Opening::Later => {
+                pacer.holds_back(picture.display, interval, now);
+                true
+            }
         });
         next
     }
@@ -152,11 +160,12 @@ impl VideoDelivery {
         !answer.from_client && self.pacer.answer(answer.time, Instant::now())
     }
 
-    /// When something else that takes long was on the line for the last time, such as a part of a clip, and how many pictures of a
-    /// display went in the last second.
-    pub(super) fn beside_other_data(&self) -> (Option<Instant>, u32) {
+    /// When something else that takes long was on the line for the last time, such as a part of a clip, and what the rate control has
+    /// to know about the pictures beside it.
+    pub(super) fn beside_other_data(&self) -> (Option<Instant>, BesideOtherData) {
         let now = Instant::now();
-        (self.pacer.last_other_data(now), self.pacer.went(now))
+        let beside = BesideOtherData { held_back: self.pacer.held_back(now), rate: self.pacer.rate_beside_other_data() };
+        (self.pacer.last_other_data(now), beside)
     }
 
     /// How much of the line the pictures take, see `FramePacer`. It takes the interval from the caller, who holds the lock of

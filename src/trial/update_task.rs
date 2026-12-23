@@ -8,8 +8,12 @@ const ACCESS: &str = "O:SYG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)";
 /// of the two `products`, of which Windows knows one at least. `/fp` only brings back files that are missing, and there are
 /// none then, so it needs no package.
 ///
-/// `expires` is for a task that nobody has deleted.
-pub(crate) fn definition(msiexec: &str, products: &[&str], expires: &str) -> Option<String> {
+/// Windows Installer has the file `OPEN` until an installation is over. Without it, the task does nothing: a repair would
+/// start the service, which the owner may have stopped. It deletes itself then, and Windows does that when it `expires`.
+///
+/// `system` is the folder System32.
+pub(crate) fn definition(system: &str, products: &[&str], expires: &str) -> Option<String> {
+    const OPEN: &str = r#""%SystemRoot%\Installer\inprogressinstallinfo.ipi""#;
     let is_code = |product: &&str| {
         let inner = product.strip_prefix('{').and_then(|product| product.strip_suffix('}'));
         inner.is_some_and(|inner| inner.len() == 36 && inner.chars().all(|c| c.is_ascii_hexdigit() || c == '-'))
@@ -17,9 +21,11 @@ pub(crate) fn definition(msiexec: &str, products: &[&str], expires: &str) -> Opt
     if products.is_empty() || !products.iter().all(is_code) {
         return None;
     }
+    let step = |arguments: String| format!("<Exec><Command>{system}\\cmd.exe</Command><Arguments>/d /c {arguments}</Arguments></Exec>");
     let steps = products.iter().map(|product| {
-        format!("<Exec><Command>{msiexec}</Command><Arguments>/fp {product} /qn REBOOT=ReallySuppress</Arguments></Exec>")
+        step(format!(r#"if exist {OPEN} start "" /wait "{system}\msiexec.exe" /fp {product} /qn REBOOT=ReallySuppress"#))
     });
+    let last = step(format!(r#"if not exist {OPEN} "{system}\schtasks.exe" /delete /tn {NAME} /f"#));
     Some(format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -38,7 +44,7 @@ pub(crate) fn definition(msiexec: &str, products: &[&str], expires: &str) -> Opt
   <Actions Context="Author">{}</Actions>
 </Task>
 "#,
-        steps.collect::<String>()
+        steps.chain([last]).collect::<String>()
     ))
 }
 
@@ -70,14 +76,19 @@ mod tests {
 
     #[test]
     fn the_task_asks_for_both_products_and_takes_nothing_else() {
-        let task = definition(r"C:\Windows\System32\msiexec.exe", &[FORMER, NEW], "2027-01-22T12:00:00").unwrap();
-        let (former, new) = (task.find(&format!("/fp {FORMER} ")).unwrap(), task.find(&format!("/fp {NEW} ")).unwrap());
-        assert!(former < new);
-        assert_eq!(task.matches("<Exec>").count(), 2);
-        for wrong in ["", "{}", "{6706E91E-18E9-5020-BD79-FC75B68D6E40} /x", "{6706E91E-18E9-5020-BD79-FC75B68D6E4<}"] {
-            assert!(definition("msiexec.exe", &[FORMER, wrong], "").is_none(), "{wrong}");
+        let task = definition(r"C:\Windows\System32", &[FORMER, NEW], "2027-01-22T12:00:00").unwrap();
+        let steps: Vec<_> = task.split("<Exec>").skip(1).collect();
+        assert_eq!(steps.len(), 3);
+        for (step, product) in steps.iter().zip([FORMER, NEW]) {
+            assert!(step.contains("/c if exist ") && step.contains(&format!("/fp {product} ")), "{step}");
         }
-        assert!(definition("msiexec.exe", &[], "").is_none());
+        assert!(steps[2].contains("/c if not exist ") && steps[2].contains("/delete"));
+        // Nothing in it may end the text of the file.
+        assert!(!steps.iter().any(|step| step.contains('&')));
+        for wrong in ["", "{}", "{6706E91E-18E9-5020-BD79-FC75B68D6E40} /x", "{6706E91E-18E9-5020-BD79-FC75B68D6E4<}"] {
+            assert!(definition("", &[FORMER, wrong], "").is_none(), "{wrong}");
+        }
+        assert!(definition("", &[], "").is_none());
     }
 
     #[test]

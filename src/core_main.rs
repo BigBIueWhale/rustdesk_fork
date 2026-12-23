@@ -314,7 +314,7 @@ pub fn core_main() -> Option<Vec<String>> {
         let arguments: Vec<_> = arguments.iter().map(|argument| argument.to_str().unwrap_or_default()).collect();
         // Windows Installer calls these during an update.
         let code = match arguments[..] {
-            ["--trial", "prepare", new_product] => Some(trial::prepare_update(new_product)),
+            ["--trial", "prepare", new_product, new_version] => Some(trial::prepare_update(new_product, new_version)),
             ["--trial"] => Some(trial::run()),
             ["--trial", "service"] => Some(trial::watch_service()),
             _ => None,

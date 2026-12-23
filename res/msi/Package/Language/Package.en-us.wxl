@@ -46,8 +46,8 @@ This file contains the declaration of all the localizable strings.
 	<String Id="NotThisFork" Value="The installed [ProductName] cannot be replaced, because it is not recognized as a release of this fork. Uninstall it, then run this installation again." />
 	<String Id="Trial" Value="Trying to log in to the new version. If that does not work, the version before comes back after five minutes." />
 	<String Id="Watch" Value="The new version runs. Looking whether it stays." />
-	<!-- What Windows Installer says when a program that it has started fails. The only one is the trial, see Package.wxs. -->
-	<String Id="Error1722" Value="Nobody could log in to the new version, so the version before stays. The event log of Windows says why, under Application, source RustDesk." />
+	<!-- What Windows Installer says when a program that it has started fails. These are the steps of the trial, see Package.wxs. -->
+	<String Id="Error1722" Value="The update did not work, so the version before stays. The event log of Windows says why, under Application, source RustDesk." />
 	<String Id="SelfInstalled" Value="The installed [ProductName] was not installed by Windows Installer, so this package cannot replace it. rustdesk-setup.exe can, if it is a release of this fork. Uninstall any other RustDesk first." />
 
 	<!-- User Interfaces -->

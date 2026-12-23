@@ -44,6 +44,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::Win32::{
+    Foundation::WAIT_OBJECT_0 as WIN32_WAIT_OBJECT_0,
     Security::{
         IsValidSecurityDescriptor, DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
         PSECURITY_DESCRIPTOR,
@@ -52,7 +53,9 @@ use windows::Win32::{
         Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
         },
-        Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+        Threading::{
+            GetExitCodeProcess, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        },
     },
 };
 use windows_service::{
@@ -67,6 +70,8 @@ const SETTINGS: [&str; 3] = ["RustDesk.toml", "RustDesk_password.toml", "RustDes
 const SLOW_DISK: Duration = Duration::from_secs(15 * 60);
 /// For a program that has our files open before the update begins.
 const FILES_PATIENCE: Duration = Duration::from_secs(5 * 60);
+/// Beside the program, for the moment until Windows Installer has seen it.
+const REFUSED: &str = "update-refused";
 
 /// Returns the exit code for Windows Installer.
 pub(crate) fn run() -> i32 {
@@ -169,8 +174,9 @@ fn state_of_own_trial() -> Option<String> {
 }
 
 /// The version before gets ready for its own return, while it still runs. `new_product` is what Windows Installer is about to
-/// install. If this fails, the update goes on.
-pub(crate) fn prepare_update(new_product: &str) -> i32 {
+/// install, and `new_version` its number. A version that cannot do this must not stand in the way of the one that repairs it.
+/// So only the file `REFUSED` ends the update, and not a failure here (`Refused` in Package.wxs).
+pub(crate) fn prepare_update(new_product: &str, new_version: &str) -> i32 {
     if !super::is_root() {
         eprintln!("Only Windows Installer prepares an update.");
         return 1;
@@ -178,10 +184,18 @@ pub(crate) fn prepare_update(new_product: &str) -> i32 {
     let _alarm = Alarm::begin(SLOW_DISK, || Config::report_windows_event("The preparation of an update hangs"));
     crate::common::global_init();
     crate::load_custom_client();
-    // Otherwise the new version refuses the update later, when the service has been stopped already.
-    let files = program_folder().map(|folder| pending::wait_until_files_are_free(&folder, FILES_PATIENCE));
-    if let Some(Err(err)) = files {
-        Config::report_windows_event(&format!("The update of RustDesk will not work: {err}"));
+    // Later it would have to be refused, too, but then the service has been stopped already.
+    if let Some(folder) = program_folder() {
+        fs::remove_file(folder.join(REFUSED)).ok();
+        if let Err(err) = pending::wait_until_files_are_free(&folder, FILES_PATIENCE) {
+            let reason = format!("{err}. Close it, or restart Windows, and repeat the update");
+            Config::report_windows_event(&format!("RustDesk was not updated to {new_version}: {reason}"));
+            write_note(new_version, &format!("failed: {reason}"));
+            if let Err(err) = fs::write(folder.join(REFUSED), "") {
+                log::warn!("The update goes on, because nothing can be written: {err}");
+            }
+            return 1;
+        }
     }
     if let Err(err) = leave_task(new_product) {
         Config::report_windows_event(&format!("If the power fails during this update, nothing brings {VERSION} back: {err}"));
@@ -192,9 +206,9 @@ pub(crate) fn prepare_update(new_product: &str) -> i32 {
 
 fn leave_task(new_product: &str) -> ResultType<()> {
     let own_product = super::current_package_registry_value("HardenedProductCode")?;
-    let msiexec = super::trusted_system_tool_path("msiexec.exe")?;
+    let system = super::trusted_system_dir()?;
     let expires = (chrono::Local::now() + chrono::Duration::days(30)).format("%Y-%m-%dT%H:%M:%S").to_string();
-    let task = update_task::definition(&msiexec.to_string_lossy(), &[&own_product, new_product], &expires)
+    let task = update_task::definition(&system.to_string_lossy(), &[&own_product, new_product], &expires)
         .ok_or_else(|| anyhow!("{own_product} or {new_product} is no code of a product"))?;
     // It lies where only administrators can write. An existing task would keep its access rights.
     let file = program_folder().ok_or_else(|| anyhow!("the program has no folder"))?.join("task.unfinished");
@@ -258,9 +272,11 @@ fn store_registry() {
     }
 }
 
-/// "Stop service" in the settings leaves this value, and the package does not start the service then.
+/// Whether the owner has stopped the service in the settings. The package starts it all the same, and it ends by itself.
 fn is_stopped_by_owner() -> bool {
-    super::current_package_registry_value("service_stopped").is_ok_and(|value| value == "true")
+    let key = format!("SOFTWARE\\{} Service", crate::get_app_name());
+    let key = winreg::RegKey::predef(super::HKEY_LOCAL_MACHINE).open_subkey(key);
+    key.and_then(|key| key.get_value::<String, _>("stopped")).is_ok()
 }
 
 /// If another program held one of our files, Windows may plan to delete it at the next start, although the new one has the
@@ -384,7 +400,7 @@ fn problem_of_service() -> Option<&'static str> {
             }
         };
         if watched.is_none() {
-            let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process) };
+            let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false, process) };
             watched = Some((process, handle.ok().and_then(|handle| WinHandleGuard::new(handle).ok())));
         }
         for (server, its_session) in servers_of(process).unwrap_or_default() {
@@ -403,10 +419,16 @@ fn problem_of_service() -> Option<&'static str> {
     None
 }
 
-/// The service ends without an error if somebody stops it.
+/// The service ends without an error if somebody stops it. Its process still lives for a moment after it has said so.
 fn has_ended_as_asked(process: &WinHandleGuard) -> bool {
+    const PATIENCE_MS: u32 = 10_000;
     let mut code = 0;
-    unsafe { GetExitCodeProcess(process.get(), &mut code) }.is_ok() && code == 0
+    unsafe {
+        // One that is still there has not crashed.
+        WaitForSingleObject(process.get(), PATIENCE_MS) != WIN32_WAIT_OBJECT_0
+            || GetExitCodeProcess(process.get(), &mut code).is_err()
+            || code == 0
+    }
 }
 
 /// In the service: when a version crashes in the second step, Windows starts it once more, while Windows Installer is

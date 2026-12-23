@@ -31,6 +31,7 @@
 			<!-- The installed version leaves a task that brings it back if the power fails before the end. This needs no service, and the
 				computer can still be reached. See src/platform/windows/trial.rs. -->
 			<Custom Action="Safeguard" After="InstallInitialize" Condition="WIX_UPGRADE_DETECTED AND NOT Installed AND NOT REMOVE" />
+			<Custom Action="Refused" After="Safeguard" Condition="WIX_UPGRADE_DETECTED AND NOT Installed AND NOT REMOVE" />
 			<!-- The new version logs in to itself, like a viewer. If that does not work within five minutes, Windows goes back to the
 				version before. Without one, there is nothing to go back to. See src/platform/windows/trial.rs. -->
 			<Custom Action="Trial" Before="StartServices" Condition="WIX_UPGRADE_DETECTED AND NOT Installed AND NOT REMOVE" />
@@ -47,7 +48,10 @@
 
 		</InstallExecuteSequence>
 
-		<CustomAction Id="Safeguard" Directory="App.InstallFolder" ExeCommand="&quot;[App.InstallFolder]$(var.Product).exe&quot; --trial prepare [ProductCode]" Execute="deferred" Impersonate="no" Return="ignore" />
+		<CustomAction Id="Safeguard" Directory="App.InstallFolder" ExeCommand="&quot;[App.InstallFolder]$(var.Product).exe&quot; --trial prepare [ProductCode] $(var.ForkVersion)" Execute="deferred" Impersonate="no" Return="ignore" />
+		<!-- Any failure of the installed version is ignored, because this update may be what repairs it. It refuses an update by a
+			file, and only while it still runs. -->
+		<CustomAction Id="Refused" Directory="App.InstallFolder" ExeCommand="&quot;[System64Folder]cmd.exe&quot; /d /c if exist &quot;[App.InstallFolder]update-refused&quot; (del &quot;[App.InstallFolder]update-refused&quot; &amp; exit 1)" Execute="deferred" Impersonate="no" Return="check" />
 		<CustomAction Id="Trial" FileRef="App.exe" ExeCommand="--trial" Execute="deferred" Impersonate="no" Return="check" />
 		<CustomAction Id="Watch" FileRef="App.exe" ExeCommand="--trial service" Execute="deferred" Impersonate="no" Return="check" />
 		<UI>

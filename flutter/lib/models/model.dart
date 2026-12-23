@@ -23,6 +23,7 @@ import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/models/desktop_render_texture.dart';
+import 'package:flutter_hbb/models/taken_rgba.dart';
 import 'package:flutter_hbb/models/terminal_model.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
@@ -419,6 +420,9 @@ class FfiModel with ChangeNotifier {
 
   /// For how many seconds the remote computer has not answered, or 0.
   final silentSeconds = 0.obs;
+
+  /// Why these displays get no new picture.
+  final pictureNotes = <int, String>{}.obs;
   bool isRefreshing = false;
 
   Timer? timerScreenshot;
@@ -449,6 +453,14 @@ class FfiModel with ChangeNotifier {
   bool get isPeerLinux => _pi.platform == kPeerPlatformLinux;
 
   bool get viewOnly => _viewOnly;
+
+  /// Whether what is typed and clicked here goes to the remote computer. It is
+  /// not sent while that does not answer, see [SilenceNotice].
+  bool takesInput() =>
+      silentSeconds.value == 0 &&
+      parent.target?.connType == ConnType.defaultConn &&
+      keyboard &&
+      !viewOnly;
   bool get showMyCursor => _showMyCursor;
 
   set inputBlocked(v) {
@@ -594,6 +606,7 @@ class FfiModel with ChangeNotifier {
     waitForImageDialogShow.value = true;
     waitForFirstImage.value = true;
     silentSeconds.value = 0;
+    pictureNotes.clear();
     isRefreshing = false;
     timerScreenshot?.cancel();
     timerScreenshot = null;
@@ -831,6 +844,14 @@ class FfiModel with ChangeNotifier {
       await updatePrivacyMode(evt, sessionId, peerId);
     } else if (name == 'silence') {
       silentSeconds.value = int.parse(evt['seconds']);
+    } else if (name == 'picture_note') {
+      final display = int.parse(evt['display']);
+      final String note = evt['text'];
+      if (note.isEmpty) {
+        pictureNotes.remove(display);
+      } else if (pictureNotes[display] != note) {
+        pictureNotes[display] = note;
+      }
     } else if (name == 'cancel_msgbox') {
       cancelMsgBox(evt, sessionId);
     } else if (name == 'on_url_scheme_received') {
@@ -4894,7 +4915,7 @@ class RgbaPresenter<Owner> {
     required this.sessionId,
     required this.clientOwnerId,
     required SessionEventQueue<Owner> sessionEvents,
-    required Uint8List? Function(int display, int publication) takeLatest,
+    required TakenRgba? Function(int display, int publication) takeLatest,
     required Future<void> Function() requestFrame,
   })  : _ffi = ffi,
         _sessionEvents = sessionEvents,
@@ -4909,7 +4930,7 @@ class RgbaPresenter<Owner> {
   final SessionID clientOwnerId;
   final FFI _ffi;
   final SessionEventQueue<Owner> _sessionEvents;
-  final Uint8List? Function(int display, int publication) _takeLatest;
+  final TakenRgba? Function(int display, int publication) _takeLatest;
   final Future<void> Function() _requestFrame;
   int _replacements = 0;
   int _requests = 0;
@@ -4928,9 +4949,24 @@ class RgbaPresenter<Owner> {
     final handlerEntryUs = stageClock?.elapsedMicroseconds;
     _traceSoftwareRgbaStage(
         'dart-drain-started', sessionId, display, publication, stageClock);
-    final bytes = _takeLatest(display, publication);
+    final taken = _takeLatest(display, publication);
     // The mailbox was re-armed, replaced or retired since this announcement.
-    if (bytes == null) return;
+    if (taken == null) return;
+    try {
+      await _presentTaken(display, publication, taken.bytes,
+          ownsLane: ownsLane,
+          stageClock: stageClock,
+          handlerEntryUs: handlerEntryUs);
+    } finally {
+      // The engine has a copy of its own by now, or nobody wants the picture.
+      taken.release();
+    }
+  }
+
+  Future<void> _presentTaken(int display, int publication, Uint8List bytes,
+      {required bool Function() ownsLane,
+      required Stopwatch? stageClock,
+      required int? handlerEntryUs}) async {
     _traceSoftwareRgbaStage(
         'native-mailbox-taken', sessionId, display, publication, stageClock);
     final takeCompleteUs = stageClock?.elapsedMicroseconds;

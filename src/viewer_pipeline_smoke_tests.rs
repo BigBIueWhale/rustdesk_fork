@@ -125,6 +125,9 @@ pub(crate) struct ViewerPipelineUi {
     file_manifest: Option<Arc<Vec<(String, u64)>>>,
     expect_file_refusal: bool,
     expected_display_count: Option<usize>,
+    /// Whether its window has not taken the last picture yet.
+    pub(crate) picture_waits: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) picture_notes: Arc<Mutex<std::collections::BTreeMap<usize, String>>>,
 }
 
 impl ViewerPipelineUi {
@@ -432,6 +435,18 @@ impl InvokeUiSession for ViewerPipelineUi {
     fn job_progress(&self, _id: i32, _file_num: i32, _speed: f64, _finished_size: f64) {}
 
     fn adapt_size(&self) {}
+
+    fn picture_note(&self, display: usize, note: Option<&str>) {
+        let mut notes = self.picture_notes.lock().unwrap();
+        match note {
+            Some(note) => notes.insert(display, note.to_owned()),
+            None => notes.remove(&display),
+        };
+    }
+
+    fn picture_waits(&self, _display: usize) -> bool {
+        self.picture_waits.load(std::sync::atomic::Ordering::Relaxed)
+    }
 
     fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb) -> scrap::Result<()> {
         let digest: [u8; 32] = Sha256::digest(&rgba.raw).into();

@@ -63,8 +63,11 @@ mod connection;
 pub mod display_service;
 // R-X9 (slices 2-4): `pub mod portable_service;` is excised — the portable SYSTEM run-mode
 // is removed; the installed LocalSystem service is the sole controlled entry.
+mod frame_pacer;
 mod service;
 mod video_qos;
+mod capture_health;
+mod capture_memory;
 pub mod video_service;
 pub mod incoming_recording;
 

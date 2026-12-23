@@ -124,7 +124,7 @@ fn is_small(data: &Data) -> bool {
 /// questions and answers about files that only the lost one knew.
 fn is_about_copied_files(_data: &Data) -> bool {
     #[cfg(target_os = "windows")]
-    if let Data::ClipboardFile(_) = _data {
+    if let Data::ClipboardFile(_) | Data::ClipboardAnswerComes = _data {
         return true;
     }
     false

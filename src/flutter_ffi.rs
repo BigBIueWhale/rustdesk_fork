@@ -2203,16 +2203,27 @@ pub fn translate(name: String, locale: String) -> SyncReturn<String> {
     SyncReturn(crate::client::translate_locale(name, &locale))
 }
 
+/// The number of the picture (`flutter::taken_frames`), or zero. Dart has to release it.
 pub fn session_take_latest_rgba(
     session_id: SessionID,
     display: usize,
     publication: u64,
-) -> SyncReturn<Option<Vec<u8>>> {
-    SyncReturn(super::flutter::session_take_latest_rgba(
-        session_id,
-        display,
-        publication,
-    ))
+) -> SyncReturn<usize> {
+    let frame = super::flutter::session_take_latest_rgba(session_id, display, publication);
+    SyncReturn(frame.map_or(0, super::flutter::taken_frames::keep))
+}
+
+pub fn taken_rgba_address(number: usize) -> SyncReturn<usize> {
+    SyncReturn(super::flutter::taken_frames::address(number))
+}
+
+pub fn taken_rgba_length(number: usize) -> SyncReturn<usize> {
+    SyncReturn(super::flutter::taken_frames::length(number))
+}
+
+/// The native function that releases a picture by its number.
+pub fn taken_rgba_release() -> SyncReturn<usize> {
+    SyncReturn(super::flutter::taken_frames::release as usize)
 }
 
 pub fn session_take_cursor_position(

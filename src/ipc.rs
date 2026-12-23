@@ -2201,6 +2201,9 @@ pub enum Data {
     },
     #[cfg(target_os = "windows")]
     ClipboardFile(ClipboardFile),
+    /// The viewer sends an answer for a paste in pieces, and another one has come.
+    #[cfg(target_os = "windows")]
+    ClipboardAnswerComes,
     ClipboardFileEnabled(bool),
     /// The viewer wants the files that were copied before it came. Without any, the answer is `NoCopiedFiles`.
     #[cfg(target_os = "windows")]

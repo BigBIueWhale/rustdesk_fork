@@ -228,6 +228,7 @@ pub struct FramedStream {
     reset: Reset,
     /// A session that can go on with another connection, from its login on.
     moving: Option<Box<moving::Moving>>,
+    sent_bytes: u64,
 }
 
 /// The keying-state machine of a [`FramedStream`] (R-T3, §20).
@@ -661,6 +662,7 @@ impl FramedStream {
             remote_addr: None,
             reset: Reset::default(),
             moving: None,
+            sent_bytes: 0,
         }
     }
 
@@ -730,6 +732,11 @@ impl FramedStream {
             }
             StreamState::Gone => {}
         }
+    }
+
+    /// How many bytes this side has given to be sent with the session keys, on all connections of the session.
+    pub fn sent_bytes(&self) -> u64 {
+        self.sent_bytes
     }
 
     pub fn is_secured(&self) -> bool {
@@ -813,7 +820,9 @@ impl FramedStream {
 
         let result: ResultType<()> = async {
             if self.moving.is_some() {
-                return self.send_moving(encode()?, worth, completion);
+                let bytes = encode()?;
+                self.sent_bytes += bytes.len() as u64;
+                return self.send_moving(bytes, worth, completion);
             }
             match &mut self.state {
                 StreamState::Unkeyed(framed) => {
@@ -834,6 +843,7 @@ impl FramedStream {
                     })?;
                     let plaintext_bytes = measure()?;
                     let reservation = k.writer_admission.reserve_plaintext(plaintext_bytes)?;
+                    self.sent_bytes += plaintext_bytes as u64;
                     let bytes = encode()?;
                     if bytes.len() != plaintext_bytes {
                         bail!("R-T18: encoded plaintext length disagrees with declared size");

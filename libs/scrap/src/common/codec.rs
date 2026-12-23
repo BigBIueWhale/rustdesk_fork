@@ -113,6 +113,11 @@ pub trait EncoderApi {
     /// A successful encode may produce no packet, for example during rate-control dropping.
     fn encode_to_message(&mut self, frame: EncodeInput, ms: i64) -> ResultType<Option<VideoFrame>>;
 
+    /// The next packet does not depend on the ones before it. False if only a new encoder can do that.
+    fn force_key_frame(&mut self) -> bool {
+        false
+    }
+
     fn yuvfmt(&self) -> EncodeYuvFormat;
 
     #[cfg(feature = "vram")]
@@ -547,6 +552,18 @@ impl Encoder {
     }
 
     pub fn use_i444(config: &EncoderCfg) -> bool {
+        matches!(config, EncoderCfg::VPX(vpx) if vpx.codec == VpxVideoCodecId::VP9) && Self::vp9_uses_i444()
+    }
+
+    /// Whether every viewer that gets pictures could show this codec.
+    pub fn all_decode(format: CodecFormat) -> bool {
+        let peers = PEER_DECODINGS.lock().unwrap();
+        let mut served = peers.iter().filter(|peer| peer.served).peekable();
+        served.peek().is_some() && served.all(|peer| can_decode(&peer.decoding, format))
+    }
+
+    /// Whether VP9 would carry all colours for the viewers that there are now.
+    pub fn vp9_uses_i444() -> bool {
         let peers = PEER_DECODINGS.lock().unwrap();
         // Only VP9 carries I444, so a peer that cannot decode VP9 has no say in it.
         let viewers: Vec<_> = peers
@@ -557,17 +574,7 @@ impl Encoder {
         let prefer_i444 = viewers
             .iter()
             .all(|d| d.prefer_chroma == Chroma::I444.into());
-        let i444_useable = match config {
-            EncoderCfg::VPX(vpx) => match vpx.codec {
-                VpxVideoCodecId::VP8 => false,
-                VpxVideoCodecId::VP9 => viewers.iter().all(|d| d.i444.vp9),
-            },
-            #[cfg(feature = "hwcodec")]
-            EncoderCfg::HWRAM(_) => false,
-            #[cfg(feature = "vram")]
-            EncoderCfg::VRAM(_) => false,
-        };
-        prefer_i444 && i444_useable && !viewers.is_empty()
+        prefer_i444 && viewers.iter().all(|d| d.i444.vp9) && !viewers.is_empty()
     }
 }
 

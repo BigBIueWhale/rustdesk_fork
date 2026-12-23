@@ -78,6 +78,11 @@ async fn exchange(
             .handle_msg_from_peer(&bytes, std::time::Instant::now(), viewer, None)
             .await
     );
+    // As the loop does between other messages.
+    while !remote.clips_out.is_empty() {
+        let part = remote.clips_out.next(&viewer.signals()).await.unwrap();
+        remote.clips_out.send(&part, viewer).await.unwrap();
+    }
     let mut barrier = Message::new();
     barrier.set_test_delay(TestDelay {
         time: 371,
@@ -448,6 +453,71 @@ async fn the_pictures_of_an_old_host_are_shown_and_confirmed_as_it_knows_it() {
     }
 }
 
+/// The host lets no more pictures wait for a slow decoder than it takes in a round trip, so it has to know what waits.
+#[tokio::test(flavor = "current_thread")]
+async fn the_host_learns_which_pictures_wait_for_the_decoder() {
+    use crate::viewer_pipeline_smoke_tests::ViewerPipelineUi;
+
+    let (mut viewer, mut host) = keyed_pair().await;
+    let mut handler = Session::<ViewerPipelineUi>::default();
+    handler.ui_handler = ViewerPipelineUi::with_display_count(16);
+    handler.lc.write().unwrap().conn_type = ConnType::DEFAULT_CONN;
+    let (sender, receiver) = client::viewer_command_channel();
+    let (_, refresh) = viewer_video_refresh_channel();
+    let mut remote = Remote::new(handler, receiver, sender, refresh);
+    let now = std::time::Instant::now();
+    let login = login(1).write_to_bytes().unwrap();
+    assert!(remote.handle_msg_from_peer(&login, now, &mut viewer, None).await);
+    // This decoder takes a picture whenever the test says so.
+    assert!(remote.new_video_thread(1, &mut viewer).await);
+    let (video_sender, pictures) = client::video_mailbox();
+    video_sender.tell_progress_to(remote.decoder_progress.clone());
+    let (take, may_take) = std::sync::mpsc::channel::<()>();
+    let decoder = std::thread::spawn(move || {
+        while may_take.recv().is_ok() && pictures.recv().is_some() {}
+    });
+    remote.video_threads.get_mut(&1).unwrap().media_thread = OwnedVideoThread::new("test", video_sender, decoder);
+
+    let (picture, _) = client::video_handler_tests::visible_and_hidden_frames();
+    let frame = |display, generation| {
+        let mut message = Message::new();
+        message.set_video_frame(VideoFrame { display, generation, ..picture.clone() });
+        message.write_to_bytes().unwrap()
+    };
+    async fn told(host: &mut Stream) -> Vec<(i32, u64, u64)> {
+        let mut told = Vec::new();
+        while let Ok(Some(Ok(bytes))) = time::timeout(Duration::from_millis(200), host.next()).await {
+            let message = Message::parse_from_bytes(&bytes).unwrap();
+            if message.has_video_frame_receipt() {
+                let receipt = message.video_frame_receipt();
+                told.push((receipt.display, receipt.generation, receipt.taken));
+            }
+        }
+        told
+    }
+    // Each is a key frame, so the next one replaces it, and the decoder has done with it.
+    for (generation, expected) in [(3, vec![(1, 3, 2)]), (4, vec![(1, 4, 2), (1, 0, 3)])] {
+        assert!(remote.handle_msg_from_peer(&frame(1, generation), now, &mut viewer, None).await);
+        assert_eq!(told(&mut host).await, expected);
+    }
+    // The decoder takes the last one, and waits for the next.
+    take.send(()).unwrap();
+    take.send(()).unwrap();
+    let mut news = Vec::new();
+    while news.is_empty() {
+        remote.decoder_progress.notified().await;
+        assert!(remote.tell_what_decoders_took(&mut viewer).await);
+        news = told(&mut host).await;
+    }
+    assert_eq!(news, [(1, 0, 4)]);
+    assert!(remote.handle_msg_from_peer(&frame(1, 5), now, &mut viewer, None).await);
+    assert_eq!(told(&mut host).await, [(1, 5, 5)], "one message is enough");
+    // Nobody looks at this display.
+    assert!(remote.handle_msg_from_peer(&frame(2, 9), now, &mut viewer, None).await);
+    assert_eq!(told(&mut host).await, [(2, 9, 9)]);
+    drop(take);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn only_the_displays_that_the_viewer_wants_get_a_decoder() {
     use crate::viewer_pipeline_smoke_tests::ViewerPipelineUi;
@@ -564,20 +634,178 @@ async fn a_display_without_memory_is_asked_for_again_when_there_is_enough() {
         Some(PeerInfo { displays: vec![DisplayInfo::default()], ..Default::default() });
     // Its decoder gets no picture, so only this test changes what it waits for.
     assert!(remote.new_video_thread(0, &mut viewer).await);
-    // Other pictures hold at least this much.
-    let mut others = scrap::picture_memory::Held::default();
-    others.resize(1).unwrap();
-    for (next_try, asks) in [(0, false), (1, false), (usize::MAX, true)] {
-        remote.video_threads[&0].next_try.store(next_try, Ordering::Relaxed);
-        remote.show_what_fits_again();
+    let begun = std::time::Instant::now();
+    // More than there is, and then others give memory back. The one byte is always there. A try that fails makes the next pause longer.
+    for (seconds, needs, asks) in [
+        (0, 0, false),
+        (1, usize::MAX, false),
+        (2, 1, true),
+        (3, 1, false),
+        (4, 1, true),
+        (7, 1, false),
+        (8, 1, true),
+        (15, 1, false),
+        (16, 1, true),
+        (18, 0, false),
+        (19, 1, true),
+    ] {
+        remote.video_threads[&0].picture.needs.store(needs, Ordering::Relaxed);
+        remote.show_what_fits_again(begun + Duration::from_secs(seconds));
         // Without the feature `flutter`, a request is always one for all displays.
         let display = if cfg!(feature = "flutter") {
-            ViewerVideoRefreshRequest::Display(0)
+            ViewerVideoRefreshRequest::KeyFrame(0)
         } else {
             ViewerVideoRefreshRequest::All
         };
-        assert_eq!(requested.try_recv(), asks.then_some(display));
+        assert_eq!(requested.try_recv(), asks.then_some(display), "after {seconds} s");
     }
+
+    // The pause has grown. If other pictures give something back meanwhile, the next try does not wait for its end.
+    let mut others = scrap::picture_memory::Held::default();
+    others.resize(5 << 20).unwrap();
+    let again = begun + Duration::from_secs(1_000);
+    remote.show_what_fits_again(again);
+    while requested.try_recv().is_some() {}
+    remote.show_what_fits_again(again + Duration::from_secs(1));
+    assert_eq!(requested.try_recv(), None);
+    drop(others);
+    remote.show_what_fits_again(again + Duration::from_secs(2));
+    assert!(requested.try_recv().is_some());
+
+    // The new try is no picture yet. If this fails as well, the pause before the next one has to be longer.
+    let picture = remote.video_threads[&0].picture.clone();
+    remote.want_displays(&[0]);
+    assert!(remote.handle_video_refresh(ViewerVideoRefreshRequest::Display(0), &mut viewer).await);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(picture.needs.load(Ordering::Relaxed), 1);
+    // A display that nobody watches needs nothing.
+    remote.want_displays(&[]);
+    for _ in 0..100 {
+        if picture.needs.load(Ordering::Relaxed) == 0 { return; }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the decoder thread did not let go of the display");
+}
+
+/// The host begins its capture anew for the user, and for a decoder only if it is too old to know better.
+#[tokio::test(flavor = "current_thread")]
+async fn a_decoder_asks_for_a_key_frame_and_the_user_for_a_new_capture() {
+    let (mut viewer, mut host) = keyed_pair().await;
+    let mut remote = remote(ConnType::DEFAULT_CONN);
+    let (requests, requested) = viewer_video_refresh_channel();
+    for (request, receipts, is_anew) in [
+        (ViewerVideoRefreshRequest::KeyFrame(1), Some(VideoReceipts::Exact), false),
+        (ViewerVideoRefreshRequest::KeyFrame(1), Some(VideoReceipts::Plain), true),
+        (ViewerVideoRefreshRequest::Display(1), Some(VideoReceipts::Exact), true),
+    ] {
+        requests.request(request).unwrap();
+        remote.video_receipts = receipts;
+        assert!(remote.handle_video_refresh(requested.try_recv().unwrap(), &mut viewer).await);
+        let sent = Message::parse_from_bytes(&host.next().await.unwrap().unwrap()).unwrap();
+        let expected = if is_anew { misc::Union::RefreshVideoDisplay(1) } else { misc::Union::NeedsKeyFrame(1) };
+        assert_eq!(sent.misc().union, Some(expected));
+    }
+    // Both at once are one new capture.
+    use ViewerVideoRefreshRequest::{All, Display, KeyFrame};
+    for (asked, sent) in [
+        (vec![KeyFrame(1), Display(1), KeyFrame(1)], vec![Display(1)]),
+        (vec![KeyFrame(1), KeyFrame(0), KeyFrame(1), Display(2)], vec![Display(2), KeyFrame(1), KeyFrame(0)]),
+        (vec![KeyFrame(1), Display(2), All, KeyFrame(0)], vec![All]),
+    ] {
+        for request in asked { requests.request(request).unwrap(); }
+        assert_eq!(std::iter::from_fn(|| requested.try_recv()).collect::<Vec<_>>(), sent);
+    }
+}
+
+/// An old picture that stands still looks alive.
+#[tokio::test(flavor = "current_thread")]
+async fn a_display_without_a_new_picture_says_so_until_it_has_one() {
+    let (mut viewer, mut host) = keyed_pair().await;
+    let mut remote = remote(ConnType::DEFAULT_CONN);
+    let (requests, mut requested) = viewer_video_refresh_channel();
+    *remote.handler.video_refresh_sender.write().unwrap() = Some(requests);
+    let displays = PeerInfo { displays: vec![DisplayInfo { width: 64, height: 64, ..Default::default() }; 2], ..Default::default() };
+    remote.peer_info.display_count = 2;
+    remote.peer_info.announced_displays = 2;
+    remote.handler.lc.write().unwrap().peer_info = Some(displays);
+    let notes = remote.handler.ui_handler.picture_notes.clone();
+    let noted = || notes.lock().unwrap().clone().into_iter().map(|(display, note)| (display, note.chars().take(20).collect::<String>())).collect::<Vec<_>>();
+    let shows = |remote: &TestRemote, display: usize| {
+        let picture = &remote.video_threads[&display].picture;
+        picture.is_fresh.store(true, Ordering::Relaxed);
+        *picture.last_shown.lock().unwrap() = Some(std::time::Instant::now());
+    };
+    let general = || "There is no new pict".to_owned();
+    let begun = std::time::Instant::now();
+    let after = |seconds: u64| begun + Duration::from_secs(seconds);
+    remote.want_displays(&[0, 1]);
+    // Until the first picture of the session the window waits with a dialog.
+    remote.tell_missing_pictures(after(0));
+    remote.tell_missing_pictures(after(10));
+    assert!(noted().is_empty());
+
+    // Display 0 has a picture. The other one never gets a decoder, because the host sends nothing.
+    assert!(remote.new_video_thread(0, &mut viewer).await);
+    remote.video_threads[&0].media_thread.admit_received_frame(VideoFrame::default(), true, begun);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    shows(&remote, 0);
+    while requested.try_recv().is_some() {}
+    remote.tell_missing_pictures(after(11));
+    assert_eq!(noted(), [(1, general())]);
+    // The request for it can be lost, and then a screen that rests would stay covered. So it is asked for again.
+    let mut asked = Vec::new();
+    for second in 11..200 {
+        remote.tell_missing_pictures(after(second));
+        while let Some(request) = requested.try_recv() {
+            asked.push((second, request));
+        }
+    }
+    // Two questions without an answer: once the host has to begin its capture anew, whatever it thinks of it.
+    use ViewerVideoRefreshRequest::{Display, KeyFrame};
+    let expected = [(11, KeyFrame(1)), (16, KeyFrame(1)), (26, Display(1)), (46, KeyFrame(1)), (86, KeyFrame(1)), (146, KeyFrame(1))];
+    assert_eq!(asked, expected);
+
+    // The host says why, also for a display whose last picture was fine. That is a line on it and no dialog.
+    let says = |display: u32, text: &str| {
+        let mut message = Message::new();
+        message.set_message_box(MessageBox {
+            msgtype: "custom-nook-nocancel-hasclose".into(), title: "No picture".into(), text: text.into(), display, ..Default::default()
+        });
+        message
+    };
+    exchange(&mut remote, &mut viewer, &mut host, &says(2, "There is not enough memory")).await;
+    exchange(&mut remote, &mut viewer, &mut host, &says(1, "The screen cannot be read")).await;
+    assert_eq!(noted(), [(0, "The screen cannot be".to_owned()), (1, "There is not enough ".to_owned())]);
+    assert_eq!(remote.handler.ui_handler.message_boxes(), 0);
+    // One that came before the message and took long to decode says nothing against it.
+    *remote.video_threads[&0].picture.last_shown.lock().unwrap() = Some(begun);
+    remote.tell_missing_pictures(after(12));
+    assert_eq!(noted().len(), 2);
+    // A new picture is the better answer.
+    shows(&remote, 0);
+    remote.tell_missing_pictures(after(12));
+    assert_eq!(noted(), [(1, "There is not enough ".to_owned())]);
+
+    // This computer has no memory for it, and later it has.
+    *remote.video_threads[&0].picture.reason.lock().unwrap() = Some("Not enough of it here".to_owned());
+    remote.tell_missing_pictures(after(13));
+    assert_eq!(noted()[0], (0, "Not enough of it her".to_owned()));
+    *remote.video_threads[&0].picture.reason.lock().unwrap() = None;
+    remote.tell_missing_pictures(after(14));
+    assert_eq!(noted().len(), 1);
+    // Nobody watches the other one any more. And a screen that rests for an hour is no old picture.
+    remote.want_displays(&[0]);
+    remote.tell_missing_pictures(after(3_600));
+    assert!(noted().is_empty());
+
+    // An older host, or a message about all displays.
+    exchange(&mut remote, &mut viewer, &mut host, &says(0, "No format that this")).await;
+    assert_eq!(noted().len(), 1);
+    // A display that does not exist gets nothing.
+    shows(&remote, 0);
+    remote.tell_missing_pictures(after(3_601));
+    exchange(&mut remote, &mut viewer, &mut host, &says(u32::MAX, "x")).await;
+    assert!(remote.no_picture_because.keys().all(|display| matches!(display, None | Some(0 | 1))));
 }
 
 #[tokio::test(flavor = "current_thread")]

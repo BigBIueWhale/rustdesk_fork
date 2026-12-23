@@ -24,6 +24,7 @@ static FlValue* fl_value_lookup_string(FlValue* value, const char* key) {
 }
 static const char* fl_value_get_string(FlValue* value) { return value->text.c_str(); }
 static double fl_value_get_float(FlValue* value) { return value->number; }
+static int64_t fl_value_get_int(FlValue* value) { return value->number; }
 static const uint8_t* fl_value_get_uint8_list(FlValue* value) { return value->bytes.data(); }
 static size_t fl_value_get_length(FlValue* value) { return value->bytes.size(); }
 struct FlutterCustomCursorPlugin {
@@ -33,8 +34,8 @@ struct FlutterCustomCursorPlugin {
 
 struct ImageObservation { GdkPixbuf* image; bool finalized = false; };
 static vector<unique_ptr<ImageObservation>> observations;
-static GdkPixbuf* observed_copy(const GdkPixbuf* source) {
-  GdkPixbuf* image = gdk_pixbuf_copy(source);
+static GdkPixbuf* observed_image(GBytes* pixels, GdkColorspace space, gboolean alpha, int bits, int width, int height, int row) {
+  GdkPixbuf* image = gdk_pixbuf_new_from_bytes(pixels, space, alpha, bits, width, height, row);
   g_assert_nonnull(image);
   auto item = make_unique<ImageObservation>();
   item->image = image;
@@ -45,9 +46,9 @@ static GdkPixbuf* observed_copy(const GdkPixbuf* source) {
   return image;
 }
 
-#define gdk_pixbuf_copy observed_copy
+#define gdk_pixbuf_new_from_bytes observed_image
 #include "cursor-plugin-functions.inc"
-#undef gdk_pixbuf_copy
+#undef gdk_pixbuf_new_from_bytes
 
 static bool cursor_matches(GdkDisplay* display, unsigned int width,
                            unsigned int height, unsigned int color) {
@@ -94,9 +95,9 @@ int main() {
   g_assert_true(gdk_display_supports_cursor_color(display));
 
   // Observer controls: retain a real object, then observe its exact finalization.
-  g_autoptr(GdkPixbuf) input = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, 32, 24);
-  g_assert_nonnull(input);
-  GdkPixbuf* control = observed_copy(input);
+  vector<uint8_t> input(32 * 24 * 4);
+  g_autoptr(GBytes) bytes = g_bytes_new(input.data(), input.size());
+  GdkPixbuf* control = observed_image(bytes, GDK_COLORSPACE_RGB, TRUE, 8, 32, 24, 32 * 4);
   g_assert_false(observations.back()->finalized);
   g_object_unref(control);
   g_assert_true(observations.back()->finalized);
@@ -122,21 +123,22 @@ int main() {
   unsigned int released = 0, visible = 0;
   constexpr unsigned int kRegistrations = 128;
   for (unsigned int i = 0; i < kRegistrations; ++i) {
-    // Repeated valid shapes traverse real PNG decoding and the native cursor API.
     const unsigned int argb = (i & 1) ? 0xff38b062U : 0xffc04d29U;
-    gdk_pixbuf_fill(input, ((argb & 0x00ffffffU) << 8) | 0xffU);
-    gchar* png = nullptr;
-    gsize size = 0;
-    g_autoptr(GError) error = nullptr;
-    g_assert_true(gdk_pixbuf_save_to_buffer(input, &png, &size, "png", &error, nullptr));
-    g_assert_no_error(error);
-    g_assert_cmpuint(size, >, 0);
+    for (size_t at = 0; at < input.size(); at += 4) {
+      input[at] = argb >> 16; input[at + 1] = argb >> 8; input[at + 2] = argb; input[at + 3] = argb >> 24;
+    }
     FlValue args;
     args.fields["name"].text = "cursor-" + to_string(i);
     args.fields["hotX"].number = 3;
     args.fields["hotY"].number = 5;
-    args.fields["buffer"].bytes.assign(png, png + size);
-    g_free(png);
+    args.fields["width"].number = 32;
+    args.fields["height"].number = 24;
+    // Every size that does not belong to the pixels is refused.
+    for (size_t wrong : {size_t(0), input.size() - 4, input.size() + 4}) {
+      args.fields["buffer"].bytes.assign(wrong, 0xff);
+      g_assert_true(create_custom_cursor(&plugin, &args).empty() && plugin.cache->empty());
+    }
+    args.fields["buffer"].bytes = input;
     g_assert_true(create_custom_cursor(&plugin, &args) == args.fields["name"].text);
     g_assert_cmpuint(plugin.cache->size(), ==, 1);
     GdkCursor* cursor = plugin.cache->at(args.fields["name"].text);

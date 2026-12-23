@@ -663,6 +663,9 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - If another program had the port before, the service keeps trying, and the main window says so.
 - The service puts the protection of its folder in `ProgramData` right at each start and does not trust a password file that
   another account could have put there. Its pipes are below a prefix that only administrators can create.
+- `hardened.1` also put the password into the settings of the user who had set it, where each of his programs can read it. As soon as the
+  service has the password, the programs of RustDesk that this user runs remove it there, and from what is left of damaged settings. For
+  another account that happens at its next logon. (tested) Whoever has read it before still knows it; only a new password helps against that.
 - Whether a local program is ours is decided by the names that the kernel gives, without opening its file.
 - An update that the owner starts in the RustDesk terminal goes on when the terminal ends with the service. (used) This needs a
   version that already has it, so it works from the second update on.

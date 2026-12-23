@@ -104,6 +104,8 @@ These limits come from the former releases, and end when that computer is update
   viewer logs in again.
 - **Passwords.** A new one that is easy to guess is refused; the one that you have keeps working. A changed password ends every open session of the
   former one, tunnels included.
+- **Windows, coming from `hardened.1`:** that release also left the password in the settings of the user who had set it, where every program of his
+  could read it. This one removes it there. If you do not trust all programs that have run on that computer, set a new password.
 - **Windows: setting the password** opens a small window that asks for administrator rights. `rustdesk --password` needs them too.
 - **Windows: `rustdesk-setup.exe` installs.** The former one also ran the program without installing it when you just opened it. That is gone for now.
 - **Linux without a desktop and without a login screen,** for example after a failed update of a graphics driver: after 30 seconds the terminal and

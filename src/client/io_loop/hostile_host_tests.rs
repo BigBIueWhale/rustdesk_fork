@@ -1011,3 +1011,37 @@ async fn an_upload_uses_names_that_the_host_can_store() {
     remote.handle_job_status(1, 0, None);
     assert!(remote.changed_names.is_empty(), "the user is told once");
 }
+
+#[tokio::test]
+async fn a_host_names_its_network_cards_once_and_only_a_few_count() {
+    let mut remote = remote(ConnType::DEFAULT_CONN);
+    let (mut viewer, mut host) = keyed_pair().await;
+    let cards = |first: u8, count: u8| {
+        let mut cards = NetworkCards::new();
+        for last in first..first + count {
+            cards.cards.push(NetworkCard {
+                address: vec![2, 0, 0, 0, 0, last].into(),
+                ..Default::default()
+            });
+        }
+        // The address of a group, and one that is as long as a message can be.
+        cards.cards.insert(0, NetworkCard { address: vec![0xff; 6].into(), ..Default::default() });
+        cards.cards.insert(0, NetworkCard { address: vec![2; 60_000].into(), ..Default::default() });
+        let mut misc = Misc::new();
+        misc.set_network_cards(cards);
+        let mut message = Message::new();
+        message.set_misc(misc);
+        message
+    };
+    let known = |remote: &TestRemote| -> Vec<String> {
+        let lc = remote.handler.lc.read().unwrap();
+        lc.network_cards.iter().map(|card| card.address.clone()).collect()
+    };
+    let sent = exchange(&mut remote, &mut viewer, &mut host, &cards(1, 200)).await;
+    assert!(sent.is_empty());
+    let first = known(&remote);
+    assert_eq!((first.len(), first[0].as_str()), (8, "02:00:00:00:00:01"));
+    // Each time it could write a file of the viewer, so it has one word for each connection.
+    exchange(&mut remote, &mut viewer, &mut host, &cards(100, 3)).await;
+    assert_eq!(known(&remote), first);
+}

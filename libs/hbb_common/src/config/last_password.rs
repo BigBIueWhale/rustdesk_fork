@@ -100,15 +100,14 @@ fn read() -> Option<Needed> {
 }
 
 /// What this release and older ones have made of damaged settings, and what a crash has left of unfinished ones.
+/// The name of the latter does not say which settings they are, and a program may be writing them right now. So only
+/// whoever looks into them gets all of those, the others get those that nobody has written for a minute.
 #[cfg(any(windows, target_os = "linux", test))]
-fn former_copies(settings: &Path) -> Vec<PathBuf> {
+fn former_copies(settings: &Path, looks_into_them: bool) -> Vec<PathBuf> {
     let (Some(folder), Some(name)) = (settings.parent(), settings.file_name().and_then(|name| name.to_str())) else {
         return Vec::new();
     };
     let mut begins = vec![format!("{name}.corrupt."), format!(".{name}.tmp.")];
-    // Of any settings file, so only for somebody who looks into it.
-    #[cfg(target_os = "linux")]
-    begins.push(".config.tmp.".to_owned());
     begins.extend(super::config_recovery_file_name(settings, 0).ok().and_then(|name| {
         Some(name.strip_suffix('0')?.to_owned())
     }));
@@ -116,13 +115,12 @@ fn former_copies(settings: &Path) -> Vec<PathBuf> {
     let is_copy = |entry: &std::fs::DirEntry| {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { return false };
-        // This name does not say which settings they are, and a program may be writing them right now.
         let is_abandoned = || {
             let changed = entry.metadata().and_then(|found| found.modified()).ok()?;
             Some(changed.elapsed().ok()? > std::time::Duration::from_secs(60))
         };
         begins.iter().any(|begin| name.starts_with(begin.as_str()))
-            || name.starts_with(".config.tmp.") && is_abandoned() == Some(true)
+            || name.starts_with(".config.tmp.") && (looks_into_them || is_abandoned() == Some(true))
     };
     entries.filter(is_copy).map(|entry| entry.path()).collect()
 }
@@ -273,7 +271,7 @@ impl Config {
         is_kept(&CONFIG.read().unwrap())
             || is_kept(&read_config_view::<Config>(&Self::file()).unwrap_or_default())
             || file().exists()
-            || !former_copies(&Self::file()).is_empty()
+            || !former_copies(&Self::file(), false).is_empty()
     }
 
     /// Removes the password from the settings of this account, for the case that the service of the computer has
@@ -290,7 +288,7 @@ impl Config {
         drop(config);
         advance_permanent_password_credential_generation(&mut generation);
         Self::publish_permanent_password_state(&generation);
-        for copy in former_copies(&Self::file()) {
+        for copy in former_copies(&Self::file(), false) {
             std::fs::remove_file(&copy).map_err(|err| anyhow!("'{}' stays: {err}", copy.display()))?;
         }
         Ok(())
@@ -321,7 +319,7 @@ impl Config {
         };
         let settings = Self::file();
         let remove_copies = || -> Result<()> {
-            for copy in std::iter::once(file()).chain(former_copies(&settings)) {
+            for copy in std::iter::once(file()).chain(former_copies(&settings, true)) {
                 if is_of_this_machine(&copy) {
                     std::fs::remove_file(&copy).map_err(|err| anyhow!("'{}' stays: {err}", copy.display()))?;
                 }
@@ -639,7 +637,7 @@ pub(super) mod tests {
                 files.map(|entry| fs::read_to_string(entry.path()).unwrap_or_default()).collect::<String>()
             };
             // Other tests damage these settings.
-            for copy in former_copies(settings) {
+            for copy in former_copies(settings, true) {
                 fs::remove_file(copy).unwrap();
             }
             assert!(!Config::keeps_password());

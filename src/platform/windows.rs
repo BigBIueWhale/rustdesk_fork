@@ -3752,7 +3752,18 @@ where
     })
 }
 
-pub(crate) fn run_tray_user_helper() -> ResultType<Option<std::process::Child>> {
+/// Starts the tray icon of the user who is logged on, unless there is one. It ends together with the server, but not if
+/// Windows started it when the user logged on.
+pub(crate) fn start_missing_tray() {
+    if is_prelogin() || crate::check_process("--tray", false) {
+        return;
+    }
+    if let Err(err) = run_tray_user_helper() {
+        log::error!("Failed to start the tray icon: {err}");
+    }
+}
+
+fn run_tray_user_helper() -> ResultType<Option<std::process::Child>> {
     let arg = vec!["--tray"];
     if is_root() {
         return run_current_exe_in_current_session_with_env(

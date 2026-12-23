@@ -578,7 +578,6 @@ impl Update {
             former.folder.join("RuntimeBroker_rustdesk.exe"),
             former.folder.join("Uninstall RustDesk.lnk"),
             programs.join(r"RustDesk\Uninstall RustDesk.lnk"),
-            programs.join(r"Startup\RustDesk Tray.lnk"),
         ] {
             fs::remove_file(file).ok();
         }

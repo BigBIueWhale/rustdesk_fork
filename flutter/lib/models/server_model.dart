@@ -880,12 +880,13 @@ class ServerModel with ChangeNotifier {
           _askAboutVoiceCalls();
         } else if (current.incomingVoiceCall &&
             (!wasIncoming || previousCallId != current.voiceCallId)) {
-          // Whoever writes to another viewer just now goes on with that.
-          if (parent.target?.chatModel.inputNode.hasFocus != true) {
-            jumpTo(client.id);
-          }
-          Future.delayed(Duration.zero,
-              () => unaskedWindow.show(mayTakeKeyboard: true));
+          Future.delayed(Duration.zero, () async {
+            await unaskedWindow.show(mayTakeKeyboard: true);
+            // Whoever writes to another viewer just now goes on with that.
+            if (parent.target?.chatModel.inputNode.hasFocus != true) {
+              jumpTo(client.id);
+            }
+          });
         }
         notifyListeners();
       }

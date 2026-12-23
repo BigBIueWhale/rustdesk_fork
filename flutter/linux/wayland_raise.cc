@@ -98,10 +98,27 @@ gboolean draw_nothing(GtkWidget* /*helper*/, cairo_t* cr, gpointer /*data*/) {
   return TRUE;
 }
 
-void raise_window(GtkWindow* window) {
+// Without the keyboard the window only gets a mark in the taskbar.
+void raise_window(GtkWindow* window, gboolean may_take_keyboard) {
   const auto* shown = static_cast<gint64*>(g_object_get_data(G_OBJECT(window), kShownKey));
   const bool is_new = shown == nullptr || g_get_monotonic_time() - *shown < kNew;
   GtkWidget* widget = GTK_WIDGET(window);
+  if (!may_take_keyboard) {
+    // A window that is just coming to the front needs no mark.
+    if (raising != nullptr || gtk_window_is_active(window) || !gtk_widget_get_mapped(widget)) return;
+    wl_display* desktop = gdk_wayland_display_get_wl_display(gtk_widget_get_display(widget));
+    auto* activation = wayland::bind<xdg_activation_v1>(desktop, &xdg_activation_v1_interface);
+    if (activation == nullptr) return;
+    raising = g_new0(Raising, 1);
+    raising->window = window;
+    g_object_add_weak_pointer(G_OBJECT(window), reinterpret_cast<gpointer*>(&raising->window));
+    raising->activation = activation;
+    // GTK would name the last click into one of our windows. When that is what the user did last, the window would get the focus.
+    raising->token = xdg_activation_v1_get_activation_token(activation);
+    xdg_activation_token_v1_add_listener(raising->token, &kTokenListener, nullptr);
+    xdg_activation_token_v1_commit(raising->token);
+    return;
+  }
   if (is_new || gtk_window_is_active(window) || !gtk_widget_get_mapped(widget)) {
     gtk_window_present(window);
     return;

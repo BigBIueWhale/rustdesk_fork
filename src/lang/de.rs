@@ -334,6 +334,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable LAN discovery", "LAN-Erkennung aktivieren"),
         ("Deny LAN discovery", "LAN-Erkennung verbieten"),
         ("Write a message", "Nachricht schreiben"),
+        ("Click here to answer", "Zum Antworten hier klicken"),
         ("Prompt", "Meldung"),
         ("Please wait for confirmation of UAC...", "Bitte auf die Bestätigung des Nutzers warten …"),
         ("elevated_foreground_window_tip", "Das aktuell geöffnete Fenster des ferngesteuerten Computers erfordert höhere Rechte. Deshalb ist es derzeit nicht möglich, die Maus und die Tastatur zu verwenden. Bitten Sie den Nutzer, dessen Computer Sie fernsteuern, das Fenster zu minimieren oder die Rechte zu erhöhen. Um dieses Problem zukünftig zu vermeiden, wird empfohlen, die Software auf dem ferngesteuerten Computer zu installieren."),

@@ -335,6 +335,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable LAN discovery", ""),
         ("Deny LAN discovery", ""),
         ("Write a message", ""),
+        ("Click here to answer", ""),
         ("Prompt", ""),
         ("Please wait for confirmation of UAC...", ""),
         ("elevated_foreground_window_tip", ""),

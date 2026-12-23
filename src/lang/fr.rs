@@ -333,6 +333,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable LAN discovery", "Activer la découverte sur réseau local"),
         ("Deny LAN discovery", "Interdire la découverte sur réseau local"),
         ("Write a message", "Écrire un message"),
+        ("Click here to answer", "Cliquez ici pour répondre"),
         ("Prompt", "Annonce"),
         ("Please wait for confirmation of UAC...", "Veuillez attendre la confirmation de l’UAC…"),
         ("elevated_foreground_window_tip", "La fenêtre active du bureau distant nécessite des privilèges plus élevés pour fonctionner, la souris et le clavier ne peuvent donc pas l’atteindre actuellement. Vous pouvez demander à l’utilisateur distant de réduire la fenêtre active ou de cliquer sur le bouton d’élévation dans la fenêtre de gestion de la connexion. Il est conseillé d’installer le logiciel sur l’appareil distant afin d’éviter ce problème."),

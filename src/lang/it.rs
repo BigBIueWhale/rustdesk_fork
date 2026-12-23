@@ -333,6 +333,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable LAN discovery", "Abilita rilevamento LAN"),
         ("Deny LAN discovery", "Non effettuare rilevamento LAN"),
         ("Write a message", "Scrivi un messaggio"),
+        ("Click here to answer", "Fai clic qui per rispondere"),
         ("Prompt", "Richiedi"),
         ("Please wait for confirmation of UAC...", "Attendi la conferma dell'UAC..."),
         ("elevated_foreground_window_tip", "La finestra attuale del desktop remoto richiede per funzionare privilegi più elevati, quindi non è possibile usare temporaneamente il mouse e la tastiera.\nÈ possibile chiedere all'utente remoto di ridurre a icona la finestra attuale o di selezionare il pulsante di elevazione nella finestra di gestione della connessione.\nPer evitare questo problema, ti consigliamo di installare il software nel dispositivo remoto."),

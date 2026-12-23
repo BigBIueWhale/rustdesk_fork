@@ -105,7 +105,10 @@ class _DesktopServerPageState extends State<DesktopServerPage>
         builder: (context, serverModel, child) {
           final body = Scaffold(
             backgroundColor: Theme.of(context).colorScheme.background,
-            body: ConnectionManager(),
+            body: Column(children: [
+              Expanded(child: ConnectionManager()),
+              unaskedWindow.line(onTap: gFFI.chatModel.requestChatInputFocus),
+            ]),
           );
           return isLinux
               ? buildVirtualWindowFrame(context, body)
@@ -143,7 +146,9 @@ class ConnectionManagerState extends State<ConnectionManager> {
           if (client.unreadChatMessageCount.value > 0) {
             WidgetsBinding.instance.addPostFrameCallback((_) {
               client.unreadChatMessageCount.value = 0;
-              gFFI.chatModel.showChatPage(MessageKey(client.peerId, client.id));
+              // A call can change to this tab too, while the owner types.
+              gFFI.chatModel.showChatPage(MessageKey(client.peerId, client.id),
+                  takeFocus: false);
             });
           }
           windowManager.setTitle(getWindowNameWithId(client.peerId));

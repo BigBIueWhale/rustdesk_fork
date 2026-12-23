@@ -111,7 +111,8 @@ function Msi {
     $commit, $tree = Get-Content $out\commit.txt -TotalCount 2
     $version = (Get-Content $S\FORK_VERSION -Raw).Trim()
     Copy-Item Package\bin\x64\Release\en-us\Package.msi $out\built.msi -Force
-    Remove-Item $out\rustdesk.msi, $out\rustdesk-msi.json -ErrorAction SilentlyContinue
+    # The canonicalizer leaves them read-only, and refuses to write over them.
+    Remove-Item $out\rustdesk.msi, $out\rustdesk-msi.json -Force -ErrorAction SilentlyContinue
     $env:PYTHONPATH = (Get-Item C:\wix\olefile-*.whl).FullName
     Run 'canonical MSI' 'msi.log' {
         & $python $S\scripts\canonicalize-msi.py $out\built.msi --output $out\rustdesk.msi --contract-out $out\rustdesk-msi.json `

@@ -334,7 +334,10 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   rate at once, and the capture gives a slower viewer half an interval more. If one misses a picture all the same, the running encoder
   makes a key frame, at most one in a second for all. When what held it up is over, everybody has the whole rate after one to two
   seconds. (simulated with the real rate control: a pause, a change of display, a viewer that joins or leaves; tested)
-- A decoder that hangs for ten seconds is replaced, three times at most; then a message says so. (tested)
+- A decoder that hangs for ten seconds is replaced, three times at most; then the display says so. (tested)
+- A display that is watched and gets no new picture is covered, with a line on it that says why and goes away with the next picture: no
+  memory here or at the host, a screen that the host cannot read, a decoder that hangs, or for three seconds nobody knows why. An
+  old picture that stands still would look alive. A screen that rests is not covered. (tested, not yet used)
 - What is copied, a large clip or the content of pasted files, goes in pieces of 64 KiB, and only as much of it is on the line as
   waits there for some 40 ms. Pictures and input go between the pieces. (simulated: at 10 Mbit/s a key waits 0.12 s at most, and
   the copy uses nine tenths of the line; used: a picture of 8 MB copied beside a video at 10 Mbit/s left 23 pictures a second, and
@@ -342,7 +345,7 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   8 MiB, when Windows pastes it. A file transfer has a connection of its own.
 - The pictures of all sessions and windows together take at most two fifths of the memory of the computer, and no more than is
   free; swap and a page file count. A 4K display needs up to 190 MiB, and 350 where Dart draws it. A display that finds no
-  room, or whose resolution is too high, says so instead of its picture, and the others go on. It appears by itself when so much is
+  room, or whose resolution is too high, says so on itself, and the others go on. It appears by itself when so much is
   free as it needs, whoever gives it back, or when its resolution changes. (tested with the real decoders; used with four 4K displays:
   a computer with 1 GB shows one of them, and the way back to one display works each time)
 - One click on "all displays" no longer ends the server of a small host, and with it all sessions. A capture begins only if there is

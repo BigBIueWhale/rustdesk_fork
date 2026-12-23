@@ -346,7 +346,7 @@ mod tests {
             std::fs::write(&target, b"original").unwrap();
             // What a lost connection leaves.
             let incoming = Incoming::create(&Target { base: directory.0.clone(), name: "received.zip".to_owned(), drive: None, connection: 0, since: None },
-                &FileDigest { size, modified: 31 }, true).unwrap();
+                &FileDigest { size, modified: 31 }, true, false).unwrap();
             let mut stream = incoming.stream(0).unwrap();
             if large { stream.set_len(offset).unwrap(); }
             else { stream.write_all(b"abc").unwrap(); }
@@ -366,6 +366,7 @@ mod tests {
                 .with_files(vec![FileEntry { name: "received.zip".into(), size: self.size,
                     modified_time: 31, ..Default::default() }]).unwrap();
             job.is_resume = true;
+            job.in_pieces = true;
             let result = job.inspect_receive_digest(&FileTransferDigest {
                 id, file_num: 0, file_size: self.size, last_modified: 31, ..Default::default()
             }, true).await.unwrap();
@@ -445,9 +446,16 @@ mod tests {
                 assert!(job.file_confirmed());
                 assert_eq!((job.finished_size(), job.transferred()), (3, 3));
                 assert_eq!(job.read().await.unwrap().unwrap().data.as_ref(), b"def");
+                assert!(job.take_untold_start().is_none());
                 job.retire_current_file_state().unwrap();
             } else {
-                assert!(result.job.err().unwrap().to_string().contains("resume prefix differs"));
+                // The part of the receiver is something else, so the file begins again.
+                let mut job = result.job.unwrap().unwrap();
+                assert!(job.file_confirmed());
+                assert_eq!(job.take_untold_start().unwrap().offset, 0);
+                assert_eq!((job.finished_size(), job.transferred()), (0, 0));
+                assert_eq!(job.read().await.unwrap().unwrap().data.as_ref(), b"abcdef");
+                job.retire_current_file_state().unwrap();
             }
             assert_eq!(fixture.source_handles(), 0);
             assert_eq!(std::fs::read(fixture.source()).unwrap(), b"abcdef");

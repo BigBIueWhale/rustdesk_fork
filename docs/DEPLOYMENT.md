@@ -37,8 +37,10 @@ the window of the program.
 
 - The original RustDesk has to be uninstalled first. The two do not install over each other.
 - `hardened.1` to `.6` are replaced only by the setup program, not by the MSI ([what happens then](RELEASE-NOTES.md#windows)).
-- `rustdesk-setup.exe --silent-install` asks nothing and returns 0 for success, 3010 if Windows has to be restarted to finish, and
-  another number for a failure. It never restarts Windows itself.
+- `rustdesk-setup.exe --silent-install` asks nothing and returns 0 for success, and another number for a failure. 3010 is a success as
+  well, with something left for the next start of Windows: mostly old files that go then. If new files wait for it, setup says in the terminal
+  and in the event log that Windows has to be restarted. Setup restarts Windows by itself in one case only: while `hardened.1` to `.6` are
+  replaced, another program deletes the service of RustDesk, and Windows cannot make it again.
 
 ### Without a monitor
 
@@ -93,7 +95,8 @@ computer in front of you was infected, set new passwords on all computers that w
 **The login screen.** "Type system password" in the menu of the session types the password of your account there, so that you do not have to do it after
 each restart. The first time it asks for the password, and saves it if you want that; the pencil beside it changes or deletes it. Click into the field for the
 password on the remote computer first, and press Enter yourself: the password goes to wherever the cursor is. It is never typed without that click. What was
-said about saved passwords holds here as well.
+said about saved passwords holds here as well. If the login screen of GNOME has several
+keyboard layouts, the first one has to be active; the short name at the top right says which one is.
 
 ## Wake it from afar
 

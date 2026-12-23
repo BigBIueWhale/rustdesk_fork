@@ -143,7 +143,10 @@ mod win {
                     RegCloseKey, RegFlushKey, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE,
                     KEY_READ, KEY_WOW64_64KEY, REG_ROUTINE_FLAGS, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY,
                 },
-                ApplicationInstallationAndServicing::MsiGetProductInfoW,
+                ApplicationInstallationAndServicing::{
+                    MsiCloseHandle, MsiDatabaseCommit, MsiDatabaseOpenViewW, MsiGetProductInfoW, MsiOpenDatabaseW,
+                    MsiViewExecute, MSIDBOPEN_TRANSACT, MSIHANDLE,
+                },
                 SystemInformation::GetSystemDirectoryW,
                 Threading::{
                     CreateProcessW, GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
@@ -609,6 +612,46 @@ mod win {
         let name = w!("LocalPackage");
         let found = unsafe { MsiGetProductInfoW(PCWSTR(product.as_ptr()), name, Some(text), Some(&mut length)) };
         (found == 0 && length > 0).then(|| OsString::from_wide(&path[..length as usize]).into())
+    }
+
+    /// Lets the service stay when an installed package is removed. If any program holds a handle of it, like the window
+    /// "Services" or a monitor, Windows only marks a deleted service, and nobody can make it again before the last handle
+    /// is closed. The next package finds this one and changes it.
+    pub(crate) fn keep_service_at_removal(product: &str) -> Result<(), String> {
+        let Some(package) = kept_package(product).filter(|package| package.exists()) else {
+            return Ok(());
+        };
+        // In its folder, so that the power can fail at any time.
+        let changed = package.with_extension("new");
+        let failed = |err| format!("the package {} cannot be changed: {err}", package.display());
+        fs::copy(&package, &changed).map_err(failed)?;
+        leave_out_deletion_of_service(&changed)?;
+        fs::OpenOptions::new().write(true).open(&changed).and_then(|file| file.sync_all()).map_err(failed)?;
+        fs::rename(&changed, &package).map_err(failed)
+    }
+
+    pub(crate) fn leave_out_deletion_of_service(package: &Path) -> Result<(), String> {
+        struct Handle(MSIHANDLE);
+        impl Drop for Handle {
+            fn drop(&mut self) {
+                unsafe { MsiCloseHandle(self.0) };
+            }
+        }
+        let check = |code| match code {
+            0 => Ok(()),
+            code => Err(format!("the package {} cannot be changed: error {code}", package.display())),
+        };
+        let path = wide(package.as_os_str());
+        let mut database = Handle(MSIHANDLE(0));
+        check(unsafe { MsiOpenDatabaseW(PCWSTR(path.as_ptr()), MSIDBOPEN_TRANSACT, &mut database.0) })?;
+        // The first is a step of our own in hardened.1 to .5, the second is one of Windows Installer.
+        for step in ["TryStopDeleteService", "DeleteServices"] {
+            let command = wide_text(&format!("DELETE FROM `InstallExecuteSequence` WHERE `Action` = '{step}'"));
+            let mut view = Handle(MSIHANDLE(0));
+            check(unsafe { MsiDatabaseOpenViewW(database.0, PCWSTR(command.as_ptr()), &mut view.0) })?;
+            check(unsafe { MsiViewExecute(view.0, MSIHANDLE(0)) })?;
+        }
+        check(unsafe { MsiDatabaseCommit(database.0) })
     }
 
     pub(crate) fn read_uninstall_text(name: PCWSTR) -> Option<String> {

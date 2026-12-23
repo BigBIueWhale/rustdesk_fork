@@ -27,7 +27,7 @@ use windows::{
     Wdk::System::Threading::{NtQueryInformationProcess, PROCESSINFOCLASS},
     Win32::{
         Foundation::{
-            ERROR_CALL_NOT_IMPLEMENTED, ERROR_SERVICE_ALREADY_RUNNING, HANDLE, NO_ERROR, WAIT_ABANDONED, WAIT_OBJECT_0,
+            ERROR_CALL_NOT_IMPLEMENTED, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_MARKED_FOR_DELETE, HANDLE, NO_ERROR, WAIT_ABANDONED, WAIT_OBJECT_0,
         },
         Storage::FileSystem::{
             FileDispositionInfo, GetFinalPathNameByHandleW, MoveFileExW, SetFileInformationByHandle, DELETE,
@@ -69,6 +69,8 @@ const REPLACED: &str = "replaced ";
 const START_PATIENCE: Duration = Duration::from_secs(5 * 60);
 /// For the installation of another program, which has to end first.
 const INSTALLER_PATIENCE: Duration = Duration::from_secs(5 * 60);
+/// For the program that holds a deleted service.
+const RESTART_PATIENCE: Duration = Duration::from_secs(5 * 60);
 
 /// The installed release that has to be replaced.
 pub(super) struct Former {
@@ -187,6 +189,7 @@ fn prepare(folder: &Path, former: &mut Former, package: InstallerPackage<'_>) ->
     copy_folder(&former.folder, &folder.join(FORMER))?;
     if let Some(kept) = kept_package(FIRST_RELEASES) {
         copy_file(&kept, &folder.join(FORMER_PACKAGE))?;
+        leave_out_deletion_of_service(&folder.join(FORMER_PACKAGE))?;
     }
     // It may just be starting.
     former.was_open = answers_within(USUAL_PORT, Duration::from_secs(10));
@@ -307,6 +310,22 @@ fn create_service(name: PCWSTR, title: PCWSTR, command_line: &str) -> Result<Ser
     .map_err(|err| format!("failed to create a service: {err}"))
 }
 
+fn change_service(service: &Service, command_line: &str) -> Result<(), String> {
+    let (command_line, account) = (wide_text(command_line), w!("LocalSystem"));
+    let (kind, start, errors) = (SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL);
+    let program = PCWSTR(command_line.as_ptr());
+    unsafe { ChangeServiceConfigW(service.0, kind, start, errors, program, None, None, None, account, None, None) }
+        .map_err(|err| format!("the service cannot be changed: {err}"))
+}
+
+fn service_waits_for_deletion() -> bool {
+    let unchanged = (ENUM_SERVICE_TYPE(SERVICE_NO_CHANGE), SERVICE_START_TYPE(SERVICE_NO_CHANGE), SERVICE_ERROR(SERVICE_NO_CHANGE));
+    open_service(RUSTDESK_SERVICE).is_some_and(|service| {
+        unsafe { ChangeServiceConfigW(service.0, unchanged.0, unchanged.1, unchanged.2, None, None, None, None, None, None, None) }
+            .is_err_and(|err| err.code() == ERROR_SERVICE_MARKED_FOR_DELETE.to_hresult())
+    })
+}
+
 fn start_update_service(folder: &Path) -> Result<(), String> {
     match service_state(UPDATE_SERVICE) {
         None => {}
@@ -407,8 +426,16 @@ impl Update {
             }
         }
         // Nobody else can help the computer.
+        let begin = Instant::now();
         while let Err(err) = self.restore(&former).and_then(|_| wait_until_reachable(former.port(), Duration::from_secs(60))) {
             self.log(&format!("the former release does not run yet: {err}"));
+            // Another program has deleted the service, and one holds a handle of it. A restart closes that, and this service
+            // goes on afterwards.
+            if service_waits_for_deletion() && begin.elapsed() > RESTART_PATIENCE {
+                self.log("Windows restarts, because it cannot make the service again before");
+                self.attempt(run_system_program("shutdown.exe", "/r /t 60 /c \"RustDesk cannot run again before a restart.\""));
+                sleep(RESTART_PATIENCE);
+            }
             sleep(Duration::from_secs(10));
         }
         let problem = problem.unwrap_or_default();
@@ -489,6 +516,7 @@ impl Update {
     }
 
     fn install(&self, former: &Former) -> Result<u32, String> {
+        keep_service_at_removal(FIRST_RELEASES)?;
         // hardened.5 cannot be removed if its service needs more than a second to stop.
         end_program(&former.folder);
         let kept = self.folder.join(FORMER_PACKAGE);
@@ -533,6 +561,7 @@ impl Update {
         remove_note();
         if new_product().is_some() || an_installation_was_interrupted() {
             end_program(&former.folder);
+            self.attempt(new_product().map_or(Ok(()), |product| keep_service_at_removal(&product)));
             let package = format!("\"{}\"", self.folder.join(INSTALLER_MSI_NAME).display());
             self.attempt(self.msiexec(&format!("/x {}", new_product().unwrap_or(package))));
         }
@@ -542,9 +571,11 @@ impl Update {
             self.attempt(copy_folder(&copy, &former.folder));
         }
         let program = former.folder.join("RustDesk.exe");
-        if open_service(RUSTDESK_SERVICE).is_none() {
-            let command_line = format!("\"{}\" --service", program.display());
-            create_service(RUSTDESK_SERVICE, w!("RustDesk Service"), &command_line)?;
+        let command_line = format!("\"{}\" --service", program.display());
+        match open_service(RUSTDESK_SERVICE) {
+            // As the new package has left it.
+            Some(service) => _ = self.attempt(change_service(&service, &command_line)),
+            None => _ = create_service(RUSTDESK_SERVICE, w!("RustDesk Service"), &command_line)?,
         }
         remove_port_reservation(USUAL_PORT);
         let started = match open_service(RUSTDESK_SERVICE) {

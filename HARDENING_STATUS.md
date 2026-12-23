@@ -143,10 +143,17 @@ directions.
   one that was set lies in a second file beside the settings and repairs them at the next start. A former password never
   comes back that way, and a change that fails leaves both files as they were. (tested on Linux; not with a full disk or a
   power cut)
-- An update on Linux from `hardened.6` or older keeps the passwords. Each account had one of its own there, and each goes on
-  opening only the desktop of its account, until a new password is set. Without a desktop, and mostly at the login screen,
-  nobody is served until then, as before. The window, the log and the update say so. (used with the published
-  `hardened.5` on Debian 12 with LightDM, and on Ubuntu 24.04 with GDM and GNOME on Wayland, with two accounts)
+- An update on Linux from `hardened.6` or older keeps the passwords. All programs of an account could read its password there, so it goes on opening
+  only the desktop of this account, until a different one is set. Without a desktop, and mostly at the login screen, nobody is served until then. The
+  exceptions: the login screen with GDM or SDDM on Wayland takes the password that `hardened.1` had copied to root (read), and settings that came
+  from the official RustDesk had been copied to all accounts (read). The window, the log and the update say what to do. The same password is
+  refused, but not the one of another account, which the guide says. After a different one, the server process of each account removes the former one
+  from the settings of the account. A container that uses the same folder keeps its own if it has another `/etc/machine-id`. It is the same if the old
+  version was removed before the new one was installed. (used with the published `hardened.1` and `.5` on Debian 12 with LightDM, two accounts and a
+  container; the update also on Ubuntu 24.04 with GDM and GNOME on Wayland) A crash or an error in the middle of the change leaves either the former or
+  the new password, never one that counts as both, and logins do not wait while an account removes its own. (tested)
+- After `apt purge` of `hardened.1` to `.6`, the former password stays in the settings of the accounts, where it opens nothing. Nobody notices if the
+  owner then sets the same one. The guide says that he should not.
 - The old version ends everything in its RustDesk terminal when it is updated. If `apt` runs there, the new package starts the
   same command once more outside of it before anything has changed. `dpkg -i` cannot do that, nor can `apt` without `apt-utils`:
   then nobody can connect until a restart. The viewer says so in every terminal that it opens on such a computer. (used on
@@ -879,8 +886,9 @@ own with the rights of the app or of the system on a stolen phone gets it withou
 
 **Open.**
 
-- The viewer encrypts remembered passwords with the ID of the computer, which every program on it can read. That is
-  obfuscation. On Windows and macOS the system's own key store should hold the key.
+- The viewer encrypts saved passwords with the ID of the computer, which every program on it can read. That is
+  obfuscation: every program that runs under the owner's account can log in to the computers saved there. A key store of the system would not
+  change that, because it gives the key to all programs of the account, or asks the owner each time. The guide says what to do about it.
 - Passwords that releases up to `hardened.5` stored in the profiles of system accounts on macOS stay there, and on Windows a copy in the profile
   of the user. A new password makes them useless, unless it is the same.
 

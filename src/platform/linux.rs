@@ -1202,7 +1202,7 @@ pub fn start_os_service() -> ResultType<()> {
     if Config::has_former_passwords() {
         log::warn!(
             "The passwords of the older version go on, each only for the desktop of its account. \
-             Nobody can connect where there was none. Set a new one: sudo rustdesk --password"
+             Nobody can connect where there was none. Set a different one: sudo rustdesk --password"
         );
     }
     // Before any program is started, which would inherit it.

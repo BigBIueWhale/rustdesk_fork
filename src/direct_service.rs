@@ -152,6 +152,15 @@ pub(crate) fn note_former_password(is_former: bool) {
     door::NEWS.notify_one();
 }
 
+/// The password of an older version, if this process uses one.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn former_password() -> Option<String> {
+    match Config::read_permanent_password_prs() {
+        PermanentPasswordPrsRead::Available(former) if FORMER_PASSWORD.load(Ordering::Relaxed) => Some(former),
+        _ => None,
+    }
+}
+
 /// What the desktop shows about the port: "true" while it is open, "port-in-use" if another program
 /// has it, and otherwise "false".
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

@@ -3517,6 +3517,8 @@ mod desktop {
             let mut desktop = self.clone();
             let on_screen = match self.sid.as_str() {
                 "" => None,
+                // Nothing but its account is known, so everything has to be found anew.
+                _ if self.is_left_alone => None,
                 sid => session_on_screen(sid),
             };
             if on_screen.is_none() {
@@ -3524,7 +3526,7 @@ mod desktop {
                 if sid.is_empty() {
                     return Ok(Self::default());
                 }
-                if desktop.sid != sid {
+                if desktop.sid != sid || desktop.is_left_alone {
                     desktop = Self::default();
                 }
                 desktop.sid = sid;

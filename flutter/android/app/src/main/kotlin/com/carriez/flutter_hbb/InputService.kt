@@ -27,6 +27,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR
 import android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
 import android.view.inputmethod.EditorInfo
+import androidx.annotation.RequiresApi
 import java.util.*
 import java.lang.Character
 import kotlin.math.abs
@@ -661,7 +662,7 @@ class InputService : AccessibilityService() {
         }
         if (Build.VERSION.SDK_INT >= 33) {
             val pad = pinPad
-            if (pad != null && getInputMethod()?.getCurrentInputConnection() == null && pad.isLocked()) {
+            if (pad != null && pad.isLocked() && !isTextFieldInFront()) {
                 if (textToCommit != null) {
                     pad.type(textToCommit)
                 } else if (keyEvent.getDown() || keyEvent.getPress()) {
@@ -798,6 +799,20 @@ class InputService : AccessibilityService() {
             }
         }
         return null
+    }
+
+    /**
+     * When the phone is locked while somebody writes in an app, Android goes on offering the field of that app. Whoever types his
+     * PIN then would get nowhere. An app that shows itself above the lock screen has its field in front.
+     */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun isTextFieldInFront(): Boolean {
+        val input = getInputMethod() ?: return false
+        if (input.currentInputConnection == null) {
+            return false
+        }
+        val app = input.currentInputEditorInfo?.packageName ?: return false
+        return app == rootInActiveWindow?.packageName?.toString()
     }
 
     private fun possibleAccessibiltyNodes(budget: NodeBudget): LinkedList<AccessibilityNodeInfo> {

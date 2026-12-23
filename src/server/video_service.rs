@@ -2025,6 +2025,7 @@ fn phone_has_trouble(service: &str, android_generation: u64) -> bool {
         None => return false,
         Some(CaptureTrouble::ScreenOff) => "The screen of the phone is off. A click on the picture turns it on.",
         Some(CaptureTrouble::NotAllowed) => {
+            // The viewer knows this one (`kPhoneShowsNothing`), because such a phone takes no input.
             "The phone does not show its screen. Somebody has to allow the screen capture there, or turn on Input Control."
         }
         Some(CaptureTrouble::Refused) => capture_health::FAILS,

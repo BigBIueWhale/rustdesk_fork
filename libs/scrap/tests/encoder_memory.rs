@@ -1,7 +1,7 @@
 //! What a 4K display costs a host in its encoder, first with a calm picture and then with noise. `src/server/capture_memory.rs`
 //! counts on these numbers. This passes only with the pinned libvpx and our patches 0012 to 0014: others hold 290 MB for VP8 and
-//! 620 for VP9, and 190 more with noise.
-#![cfg(target_os = "linux")]
+//! 620 for VP9, and 190 more with noise. So it runs in `scripts/build` only, and not with Debian's library in `scripts/fast`.
+#![cfg(all(target_os = "linux", not(feature = "linux-pkg-config")))]
 
 use scrap::codec::{EncoderApi, EncoderCfg};
 use scrap::vpxcodec::{VpxEncoder, VpxEncoderConfig, VpxVideoCodecId};

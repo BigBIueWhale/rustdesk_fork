@@ -147,7 +147,10 @@ fn open_saved(folder: &Folder, part: &OsStr) -> Option<File> {
         Ok(file) if folder.is_own(&file) && super::try_lock(&file) => Some(file),
         Ok(_) => None,
         Err(error) => {
-            if error.kind() != io::ErrorKind::NotFound {
+            // Windows refuses to open what a job writes. There can be many of them.
+            const ERROR_SHARING_VIOLATION: i32 = 32;
+            let is_in_use = cfg!(windows) && error.raw_os_error() == Some(ERROR_SHARING_VIOLATION);
+            if error.kind() != io::ErrorKind::NotFound && !is_in_use {
                 log::warn!("cannot open an earlier part of a received file: {error}");
             }
             None

@@ -1646,21 +1646,29 @@ mod nt_nofollow {
         nt_attribute_tag(handle).map(|tag| tag.FileAttributes)
     }
 
-    /// When the file or its name was changed. FAT does not have it.
-    unsafe fn nt_change_time(handle: HANDLE) -> io::Result<Option<std::time::SystemTime>> {
-        const UNIX_BEGINS: i64 = 116_444_736_000_000_000;
+    unsafe fn nt_basic(handle: HANDLE) -> io::Result<FILE_BASIC_INFORMATION> {
         let mut found: FILE_BASIC_INFORMATION = zeroed();
         let mut iosb: IO_STATUS_BLOCK = zeroed();
         let status = NtQueryInformationFile(handle, &mut iosb, (&mut found as *mut FILE_BASIC_INFORMATION).cast(),
             size_of::<FILE_BASIC_INFORMATION>() as u32, FileBasicInformation);
-        if !NT_SUCCESS(status) { return Err(nt_err(status)); }
+        if NT_SUCCESS(status) { Ok(found) } else { Err(nt_err(status)) }
+    }
+
+    /// When the file or its name was changed. FAT does not have it.
+    unsafe fn nt_change_time(handle: HANDLE) -> io::Result<Option<std::time::SystemTime>> {
+        const UNIX_BEGINS: i64 = 116_444_736_000_000_000;
+        let found = nt_basic(handle)?;
         let ticks = (*found.ChangeTime.QuadPart()).saturating_sub(UNIX_BEGINS);
         if ticks <= 0 { return Ok(None); }
         Ok(std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_micros(ticks as u64 / 10)))
     }
 
+    /// The attributes, and what kind of reparse point it is. FAT and exFAT have none, and refuse the question for the kind
+    /// with `STATUS_INVALID_PARAMETER`.
     unsafe fn nt_attribute_tag(handle: HANDLE) -> io::Result<FILE_ATTRIBUTE_TAG_INFORMATION> {
         let mut tag: FILE_ATTRIBUTE_TAG_INFORMATION = zeroed();
+        tag.FileAttributes = nt_basic(handle)?.FileAttributes;
+        if tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 { return Ok(tag); }
         let mut iosb: IO_STATUS_BLOCK = zeroed();
         let status = NtQueryInformationFile(
             handle,
@@ -2406,8 +2414,10 @@ mod nt_nofollow {
                 FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE, if create { FILE_CREATE } else { FILE_OPEN },
                 FILE_NON_DIRECTORY_FILE, FILE_SHARE_READ | FILE_SHARE_DELETE, false)?
         };
-        let is_link = unsafe { nt_attributes(file.as_raw_handle() as HANDLE)? } & FILE_ATTRIBUTE_REPARSE_POINT != 0;
-        if is_link && !create { return Err(invalid("the part of a received file is a link")); }
+        // A new file is none.
+        if !create && unsafe { nt_attributes(file.as_raw_handle() as HANDLE)? } & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(invalid("the part of a received file is a link"));
+        }
         Ok(std::fs::File::from(file))
     }
 

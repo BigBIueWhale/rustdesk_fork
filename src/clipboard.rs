@@ -1685,7 +1685,7 @@ pub mod clipboard_listener {
             connection::Connection,
             protocol::{
                 xfixes,
-                xproto::{AtomEnum, ConnectionExt, CreateWindowAux, EventMask, PropMode, WindowClass},
+                xproto::{AtomEnum, ConnectionExt, CreateWindowAux, EventMask, GetPropertyReply, PropMode, WindowClass},
                 Event,
             },
             errors::ConnectionError,
@@ -2050,7 +2050,7 @@ pub mod clipboard_listener {
 
         impl<H: ClipboardHandler> WaylandMaster<H> {
             fn run(&mut self) -> io::Result<()> {
-                if self.was_there { begins(); } else { age::begins_empty(); }
+                if self.was_there { begins() } else { age::begins_empty() }
                 loop {
                     let is_there = match self.watcher.next_event().map_err(native_error)? {
                         Some(event) => matches!(event, ClipboardEvent::Changed { .. }),
@@ -2077,16 +2077,18 @@ pub mod clipboard_listener {
             Some(millis(libc::CLOCK_BOOTTIME)?.saturating_sub(awake))
         }
 
-        /// What the owner of the clipboard has said.
         enum Answer {
-            /// None if it has refused.
-            Values(Vec<u32>),
+            /// `None` if it has refused.
+            Given(Option<GetPropertyReply>),
             /// It is not the owner any more.
             Changed(xfixes::SelectionNotifyEvent),
         }
 
+        /// What the owner of the clipboard has said.
         enum Since {
             Ago(u32),
+            /// Something that keeps clips has one of ours.
+            Marked(Vec<u8>),
             Silence,
             /// It is not the owner any more.
             Changed(xfixes::SelectionNotifyEvent),
@@ -2119,6 +2121,9 @@ pub mod clipboard_listener {
                     age::begins_empty();
                     return Ok(None);
                 }
+                if self.mark_of(owner)?.is_some_and(|mark| age::begins_with_mark(&mark)) {
+                    return Ok(None);
+                }
                 // The user may copy something meanwhile, so this must not take long.
                 self.connection.stream().startup_deadline.set(Some(Instant::now() + Duration::from_millis(500)));
                 let since = self.ask_since();
@@ -2129,6 +2134,9 @@ pub mod clipboard_listener {
                         // It may have taken the clip from a program that has ended.
                         let at_most = if self.keeps_clips(owner)? { None } else { slept().map(|slept| at_least + slept) };
                         age::begins_with(at_least, at_most);
+                    }
+                    Ok(Since::Marked(mark)) => {
+                        age::begins_with_mark(&mark);
                     }
                     Ok(Since::Changed(event)) => return Ok(Some(event)),
                     Ok(Since::Silence) => {}
@@ -2152,13 +2160,13 @@ pub mod clipboard_listener {
                             return Ok(Answer::Changed(event));
                         }
                         Event::SelectionNotify(event) if event.requestor == self.window => {
-                            if event.property != property { return Ok(Answer::Values(Vec::new())); }
+                            if event.property != property { return Ok(Answer::Given(None)); }
                             // No program has a thousand formats.
                             let value = connection.get_property(true, self.window, property, AtomEnum::ANY, 0, 1000)?;
                             return match value.reply() {
-                                Ok(reply) => Ok(Answer::Values(reply.value32().map(Iterator::collect).unwrap_or_default())),
+                                Ok(reply) => Ok(Answer::Given(Some(reply))),
                                 Err(x11rb_listener::errors::ReplyError::ConnectionError(error)) => Err(error),
-                                Err(_) => Ok(Answer::Values(Vec::new())),
+                                Err(_) => Ok(Answer::Given(None)),
                             };
                         }
                         _ => {}
@@ -2176,18 +2184,29 @@ pub mod clipboard_listener {
                         Err(_) => Ok(None),
                     }
                 };
-                let (Some(targets), Some(timestamp), Some(answer), Some(clock)) =
-                    (atom("TARGETS")?, atom("TIMESTAMP")?, atom("RUSTDESK_SINCE")?, atom("RUSTDESK_CLOCK")?)
+                let (Some(targets), Some(mark), Some(timestamp), Some(answer), Some(clock)) = (atom("TARGETS")?,
+                    atom(crate::clipboard::COPIED_FORMAT)?, atom("TIMESTAMP")?, atom("RUSTDESK_SINCE")?, atom("RUSTDESK_CLOCK")?)
                 else { return Ok(Since::Silence) };
+                let values = |reply: Option<GetPropertyReply>| -> Vec<u32> {
+                    reply.and_then(|reply| Some(reply.value32()?.collect())).unwrap_or_default()
+                };
                 // xclip gives its clip for every format, and waits until all of it was read. So only what is offered.
-                match self.ask_owner(targets, answer)? {
+                let offered = match self.ask_owner(targets, answer)? {
                     Answer::Changed(event) => return Ok(Since::Changed(event)),
-                    Answer::Values(offered) if offered.contains(&timestamp) => {}
-                    Answer::Values(_) => return Ok(Since::Silence),
+                    Answer::Given(reply) => values(reply),
+                };
+                if offered.contains(&mark) {
+                    return Ok(match self.ask_owner(mark, answer)? {
+                        Answer::Changed(event) => Since::Changed(event),
+                        Answer::Given(reply) => reply.map_or(Since::Silence, |reply| Since::Marked(reply.value)),
+                    });
+                }
+                if !offered.contains(&timestamp) {
+                    return Ok(Since::Silence);
                 }
                 let since = match self.ask_owner(timestamp, answer)? {
                     Answer::Changed(event) => return Ok(Since::Changed(event)),
-                    Answer::Values(values) => match values[..] {
+                    Answer::Given(reply) => match values(reply)[..] {
                         // Zero is no time, but means "now".
                         [since] if since != 0 => since,
                         _ => return Ok(Since::Silence),
@@ -2246,7 +2265,8 @@ pub mod clipboard_listener {
             }
 
             fn follow(&mut self) -> io::Result<()> {
-                let mut found = if begins() { None } else { self.look_back()? };
+                age::begins();
+                let mut found = self.look_back()?;
                 loop {
                     let event = match found.take() {
                         Some(event) => Ok(Event::XfixesSelectionNotify(event)),
@@ -2467,11 +2487,13 @@ pub mod clipboard_listener {
         read_mark(&mut ctx).and_then(|mark| age::of_mark(&mark)).map_or(Change::Copied, Change::Marked)
     }
 
-    /// Something is there that was copied before the listener has begun. Returns whether the clip says when.
-    fn begins() -> bool {
+    /// Something is there that was copied before the listener has begun. The one for X11 finds out more itself.
+    fn begins() {
         age::begins();
         let mut ctx = CTX.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        crate::clipboard::read_mark(&mut ctx).is_some_and(|mark| age::begins_with_mark(&mark))
+        if let Some(mark) = crate::clipboard::read_mark(&mut ctx) {
+            age::begins_with_mark(&mark);
+        }
     }
 
     /// Whether nothing is there. The listeners for Linux are told that with the change.
@@ -2752,7 +2774,7 @@ pub mod clipboard_listener {
                     }
                     log::debug!("Clipboard listener started");
                     #[cfg(not(target_os = "linux"))]
-                    if is_cleared() { age::begins_empty() } else { begins(); }
+                    if is_cleared() { age::begins_empty() } else { begins() }
                     let result = master.run();
                     age::ends();
                     if let Err(err) = result {

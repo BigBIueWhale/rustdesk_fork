@@ -593,12 +593,18 @@ struct Owner {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Says { Since, No, Nothing }
+enum Says {
+    Since,
+    No,
+    Nothing,
+    /// It keeps a clip of ours, with its mark.
+    Kept,
+}
 
 impl Owner {
     fn copies(says: Says, is_manager: bool) -> Self { Self::marks(says, is_manager, None) }
 
-    /// With what a program of ours has on its window.
+    /// With what a program of ours has on its window, or in its clip.
     fn marks(says: Says, is_manager: bool, mark: Option<Vec<u8>>) -> Self {
         use x11rb::{
             protocol::{xproto::{AtomEnum, EventMask, PropMode, SelectionNotifyEvent, SELECTION_NOTIFY_EVENT}, Event},
@@ -613,8 +619,9 @@ impl Owner {
         let atom = |name: &str| connection.intern_atom(false, name.as_bytes()).unwrap().reply().unwrap().atom;
         let (clipboard, manager) = (atom("CLIPBOARD"), atom("CLIPBOARD_MANAGER"));
         let (targets, timestamp) = (atom("TARGETS"), atom("TIMESTAMP"));
-        if let Some(mark) = mark {
-            let name = atom(crate::clipboard::COPIED_FORMAT);
+        let name = atom(crate::clipboard::COPIED_FORMAT);
+        let mark = mark.unwrap_or_default();
+        if !mark.is_empty() && says != Says::Kept {
             connection.change_property8(PropMode::REPLACE, window, name, AtomEnum::STRING, &mark).unwrap().check().unwrap();
         }
         // Like every program with manners, it takes the clipboard at the time of an event.
@@ -634,9 +641,15 @@ impl Owner {
                     Event::ClientMessage(_) => return,
                     _ => continue,
                 };
-                let formats = if says == Says::Since { vec![targets, timestamp] } else { vec![targets] };
+                let formats = match says {
+                    Says::Since => vec![targets, timestamp],
+                    Says::Kept => vec![targets, timestamp, name],
+                    Says::No | Says::Nothing => vec![targets],
+                };
                 let is_known = formats.contains(&request.target);
-                if is_known {
+                if is_known && request.target == name {
+                    served.change_property8(PropMode::REPLACE, request.requestor, request.property, name, &mark).unwrap();
+                } else if is_known {
                     let (kind, value) = if request.target == targets { (AtomEnum::ATOM, formats) } else { (AtomEnum::INTEGER, vec![now]) };
                     served.change_property32(PropMode::REPLACE, request.requestor, request.property, kind, &value).unwrap();
                 } else {
@@ -735,7 +748,15 @@ fn the_age_of_a_clip_is_known_whoever_has_it() {
     let listener = subscribe("ages".to_owned()).unwrap();
     let other = Owner::marks(Says::Nothing, false, Some(age::mark()));
     age_becomes("marked while we listen", is_marked);
+    drop(listener);
+    let listener = subscribe("ages".to_owned()).unwrap();
+    age_becomes("marked before we listen, by a program that hangs", is_marked);
     drop((listener, other));
+    age::brings(age::announced(Some(&hour_ago)));
+    let keeper = Owner::marks(Says::Kept, true, Some(age::mark()));
+    let listener = subscribe("ages".to_owned()).unwrap();
+    age_becomes("kept after its program has ended", is_marked);
+    drop((listener, keeper));
     age::brings(age::announced(Some(&hour_ago)));
     let clip = vec![arboard::ClipboardData::Text("office".to_owned())];
     crate::clipboard::set_native_clipboard_data(clip, crate::clipboard::ClipboardSide::Client).unwrap();

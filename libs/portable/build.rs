@@ -44,8 +44,9 @@ fn restrict_dll_search() {
     // From Windows 10 version 1607, this makes the loader resolve the imports in System32 only.
     println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     // Older versions ignore that flag. These are the imports of setup and of the Rust standard library that
-    // are not KnownDLLs. They load at their first use, after main has called SetDefaultDllDirectories.
-    for dll in ["msi", "bcrypt", "userenv"] {
+    // are not KnownDLLs. They load at their first use, after main has called SetDefaultDllDirectories. Rust 1.75 takes its
+    // random numbers from bcrypt, and newer versions take them from bcryptprimitives.
+    for dll in ["msi", "bcrypt", "bcryptprimitives", "userenv"] {
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}.dll");
     }
     println!("cargo:rustc-link-arg-bins=delayimp.lib");

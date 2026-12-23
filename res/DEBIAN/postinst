@@ -50,7 +50,7 @@ if [ "$1" = configure ]; then
 	settings=/root/.config/rustdesk
 	if [ -e "$settings/former_passwords" ]; then
 		echo 'rustdesk: The passwords of the old version go on, each only for the desktop of its account.'
-		echo 'rustdesk: Set a new one, which opens the whole computer: sudo rustdesk --password'
+		echo 'rustdesk: Set a different one, which opens the whole computer: sudo rustdesk --password'
 	elif ! grep -qs "^password_prs = ['\"][^'\"]" "$settings/RustDesk.toml"; then
 		echo 'rustdesk: Nobody can connect until a password is set: sudo rustdesk --password'
 	fi

@@ -20,10 +20,12 @@ use super::{
     },
     read_config_record, read_config_view, store_path, Config, Config2, CONFIG, PERMANENT_PASSWORD_CREDENTIAL_GENERATION,
 };
+#[cfg(any(target_os = "linux", test))]
+use super::permanent_password::is_sealed_with;
 use anyhow::{anyhow, Result};
 use serde_derive::{Deserialize, Serialize};
 use sodiumoxide::base64;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 use std::path::Path;
 use std::{convert::TryInto, io, path::PathBuf};
 
@@ -98,7 +100,7 @@ fn read() -> Option<Needed> {
 }
 
 /// What this release and older ones have made of damaged settings, and what a crash has left of unfinished ones.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 fn former_copies(settings: &Path) -> Vec<PathBuf> {
     let (Some(folder), Some(name)) = (settings.parent(), settings.file_name().and_then(|name| name.to_str())) else {
         return Vec::new();
@@ -120,7 +122,7 @@ fn write(needed: &Needed) -> Result<()> {
 }
 
 impl Config {
-    fn readable_password(&self) -> Option<String> {
+    pub(super) fn readable_password(&self) -> Option<String> {
         decrypt_permanent_password_prs_storage(&self.password_prs).filter(|prs| !prs.is_empty())
     }
 
@@ -285,6 +287,49 @@ impl Config {
         Ok(())
     }
 
+    /// The same for the settings of an account on Linux, and only for a password that this machine has sealed with
+    /// its own ID. A container that shares the folder has another one, and keeps its password. The key in the copy
+    /// does not count, because it opens the copy anywhere.
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn remove_password_of_this_machine() -> crate::ResultType<()> {
+        let key = crate::at_rest_storage_key()?;
+        let is_of_this_machine = |path: &Path| {
+            let bytes = std::fs::read(path).unwrap_or_default();
+            let text = String::from_utf8_lossy(&bytes);
+            let mut values = text.lines().filter_map(|line| {
+                let (name, value) = line.split_once(" = ")?;
+                let is_password = matches!(name, "password" | "password_prs");
+                is_password.then(|| value.trim_matches(|quote| matches!(quote, '\'' | '"')))
+            });
+            values.any(|value| is_sealed_with(value, &key))
+        };
+        let settings = Self::file();
+        // The copies go first. After a crash, the next start would restore the password from one.
+        for copy in std::iter::once(file()).chain(former_copies(&settings)) {
+            if is_of_this_machine(&copy) {
+                std::fs::remove_file(&copy).map_err(|err| anyhow!("'{}' stays: {err}", copy.display()))?;
+            }
+        }
+        if !is_of_this_machine(&settings) {
+            return Ok(());
+        }
+        let mut generation = PERMANENT_PASSWORD_CREDENTIAL_GENERATION.write().unwrap();
+        let in_force = Self::read_permanent_password_prs_unlocked();
+        let mut config = CONFIG.write().unwrap();
+        let mut next = config.clone();
+        next.password.clear();
+        next.password_prs.clear();
+        next.store_result()?;
+        *config = next;
+        drop(config);
+        // This process may have its password from the service. Then nothing changes for its sessions.
+        if Self::read_permanent_password_prs_unlocked() != in_force {
+            advance_permanent_password_credential_generation(&mut generation);
+            Self::publish_permanent_password_state(&generation);
+        }
+        Ok(())
+    }
+
     /// Makes the settings and the copy say the same again after damage or a crash. Only the process
     /// that changes the password may do this, when it starts.
     pub fn repair_stored_password() {
@@ -346,12 +391,12 @@ pub(super) mod tests {
         test(&settings);
     }
 
-    fn set(password: &str) {
+    pub(in crate::config) fn set(password: &str) {
         assert!(Config::set_permanent_password_persisted(password).unwrap());
     }
 
     /// What the next start would know.
-    fn after_restart() -> Option<String> {
+    pub(in crate::config) fn after_restart() -> Option<String> {
         *CONFIG.write().unwrap() = Config::load();
         CONFIG.read().unwrap().readable_password()
     }

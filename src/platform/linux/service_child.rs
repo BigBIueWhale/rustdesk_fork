@@ -38,8 +38,10 @@ const FIRST_STATE_LIMIT: Duration = Duration::from_secs(10);
 pub(super) const STOPPED_LIMIT: Duration = Duration::from_secs(10);
 /// Base64 of the 32 bytes that are derived from the password. No password is an empty text.
 const PRS_BYTES: usize = 44;
-/// The two settings as bits, the length of the text, and the text.
-const STATE_BYTES: usize = 2 + PRS_BYTES;
+const PRS_AT: usize = 2;
+const END_AT: usize = PRS_AT + PRS_BYTES;
+/// The two settings as bits, the length of the text, the text, and the end of the former passwords.
+const STATE_BYTES: usize = END_AT + 8;
 
 /// Everything that the child takes from root. It is always sent whole.
 pub(crate) struct ServiceChildState {
@@ -48,6 +50,8 @@ pub(crate) struct ServiceChildState {
     /// The passwords of an older version count. Without a `prs`, the child uses the settings of its
     /// account. See `former_passwords` in `hbb_common`.
     pub(crate) is_former: bool,
+    /// Which end they have had, or 0. The child removes that of its account then.
+    pub(crate) end_of_former: u64,
 }
 
 struct StateBytes([u8; STATE_BYTES]);
@@ -66,14 +70,15 @@ fn write_state(socket: &mut UnixStream, state: &ServiceChildState) -> io::Result
     let mut bytes = StateBytes([0; STATE_BYTES]);
     bytes.0[0] = u8::from(state.record_incoming) | u8::from(state.is_former) << 1;
     bytes.0[1] = prs.len() as u8;
-    bytes.0[2..2 + prs.len()].copy_from_slice(prs);
+    bytes.0[PRS_AT..PRS_AT + prs.len()].copy_from_slice(prs);
+    bytes.0[END_AT..].copy_from_slice(&state.end_of_former.to_le_bytes());
     socket.write_all(&bytes.0)
 }
 
 fn read_state(socket: &mut UnixStream) -> io::Result<ServiceChildState> {
     let mut bytes = StateBytes([0; STATE_BYTES]);
     socket.read_exact(&mut bytes.0)?;
-    let prs = bytes.0[2..]
+    let prs = bytes.0[PRS_AT..END_AT]
         .get(..usize::from(bytes.0[1]))
         .and_then(|prs| std::str::from_utf8(prs).ok())
         .ok_or(io::ErrorKind::InvalidData)?;
@@ -81,6 +86,7 @@ fn read_state(socket: &mut UnixStream) -> io::Result<ServiceChildState> {
         prs: SensitivePassword::new(prs.to_owned()),
         record_incoming: bytes.0[0] & 1 != 0,
         is_former: bytes.0[0] & 2 != 0,
+        end_of_former: u64::from_le_bytes(bytes.0[END_AT..].try_into().map_err(|_| io::ErrorKind::InvalidData)?),
     })
 }
 
@@ -366,11 +372,11 @@ mod tests {
     use super::*;
 
     const PRS: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
-    /// Takes the secret and the way for the connections and then, again and again, a state of 47
+    /// Takes the secret and the way for the connections and then, again and again, a state of 55
     /// bytes. What came with it is closed at once, and that is the answer.
     const ANSWERS: &str = "[ $(head -c 32 | tr -d '\\007' | wc -c) = 0 ] || exit
         [ $(head -c 1 | wc -c) = 1 ] || exit
-        while [ $(head -c 47 | wc -c) = 47 ]; do :; done";
+        while [ $(head -c 55 | wc -c) = 55 ]; do :; done";
     /// `CURRENT` belongs to the whole process.
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
@@ -379,6 +385,7 @@ mod tests {
             prs: SensitivePassword::new(prs.to_owned()),
             record_incoming,
             is_former: false,
+            end_of_former: 0,
         }
     }
 
@@ -409,9 +416,16 @@ mod tests {
     fn a_state_arrives_whole() {
         let (mut root, mut child) = UnixStream::pair().unwrap();
         for (prs, record_incoming) in [(PRS, true), (PRS, false), ("", true), ("", false)] {
-            write_state(&mut root, &state(prs, record_incoming)).unwrap();
+            let sent = ServiceChildState {
+                is_former: prs.is_empty(),
+                end_of_former: u64::MAX - prs.len() as u64,
+                ..state(prs, record_incoming)
+            };
+            write_state(&mut root, &sent).unwrap();
             let received = read_state(&mut child).unwrap();
             assert_eq!(received.prs.as_str(), prs);
+            assert_eq!(received.is_former, sent.is_former);
+            assert_eq!(received.end_of_former, sent.end_of_former);
             assert_eq!(received.record_incoming, record_incoming);
         }
         assert!(write_state(&mut root, &state("short", true)).is_err());

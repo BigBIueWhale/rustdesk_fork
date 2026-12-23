@@ -330,6 +330,12 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   the host's real loop over a delayed connection, not yet used)
 - After an outage the picture is fresh within 2.5 seconds because the session goes on with a new connection. TCP alone would take
   longer to notice that the network is back.
+- If TCP happens to try again just when the network is back, the old connection speaks before a new one is ready, and delivers first
+  what has waited in it. The viewer asks something on it then. Until the answer comes, behind all that, it goes on looking, the faster
+  connection wins, and the window still says that the computer does not answer. Before, the old connection kept the session: with a
+  paste on a line of 4 Mbit/s the first fresh picture took 3.6 seconds in two of four outages, and one of 7 seconds ago looked new.
+  (tested with real code on both sides and a modelled network, not yet used) A line that falls silent for more than three seconds
+  again and again moves the session each time, for the price of a new picture. A tunnel keeps the old connection if that speaks first.
 - The viewer decodes only the displays that its windows show.
 - A viewer whose decoder or window is slower than the line gets no queue: it tells the host which pictures its decoder has taken, and
   the host lets no more wait there than it takes in a round trip. The decoder waits until the window has taken the last picture, so a

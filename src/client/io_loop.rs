@@ -868,6 +868,8 @@ pub struct Remote<T: InvokeUiSession> {
     has_shown_pictures: bool,
     /// For how many seconds a display has lacked memory.
     lacks_memory_for: usize,
+    /// What arrives now may have waited while the network was away (`Keeper::catches_up`).
+    catches_up: bool,
     chroma: Arc<RwLock<Option<Chroma>>>,
     recording: Option<Arc<RecordingAttempt>>,
     recording_changed: Arc<tokio::sync::Notify>,
@@ -1450,6 +1452,7 @@ impl<T: InvokeUiSession> Remote<T> {
             no_picture_because: Default::default(),
             has_shown_pictures: false,
             lacks_memory_for: 0,
+            catches_up: false,
             chroma: Default::default(),
             recording: None,
             recording_changed: Arc::new(tokio::sync::Notify::new()),
@@ -1897,6 +1900,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                     Ok(ref bytes) => {
                                         let received_at = std::time::Instant::now();
                                         last_recv_time = Instant::now();
+                                        self.catches_up = keeper.catches_up();
                                         self.data_count.fetch_add(bytes.len(), Ordering::Relaxed);
                                         #[cfg(not(target_os = "ios"))]
                                         let keep_running = self
@@ -4872,7 +4876,8 @@ impl<T: InvokeUiSession> Remote<T> {
                     _ => {}
                 },
                 Some(message::Union::TestDelay(t)) => {
-                    if self.silence.is_back() {
+                    // What arrives before that may be from before the outage, also a question of the host.
+                    if !self.catches_up && self.silence.is_back() {
                         self.handler.show_silence(None);
                     }
                     self.handler.handle_test_delay(t, peer).await;

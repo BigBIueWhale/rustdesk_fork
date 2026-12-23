@@ -51,6 +51,9 @@ fn tcp_tries_again(outage: Duration) -> Duration {
     at
 }
 
+/// After an outage TCP sends again what was lost, and begins with a single packet in each round trip.
+const REVIVED_BYTES_PER_SECOND: f64 = 100_000.0;
+
 /// Forwards in one direction, each piece after `delay`.
 async fn forward(
     mut from: hbb_common::tokio::net::tcp::OwnedReadHalf,
@@ -77,6 +80,7 @@ async fn forward(
     };
     let write = async {
         let begun = Instant::now();
+        let mut is_revived = false;
         while let Some((at, piece)) = pieces.recv().await {
             sleep_until(at).await;
             loop {
@@ -87,10 +91,14 @@ async fn forward(
                     }
                 } else if now.since > begun {
                     sleep_until(now.since + tcp_tries_again(now.back - now.since)).await;
+                    is_revived = true;
                     break;
                 } else {
                     break;
                 }
+            }
+            if is_revived {
+                sleep(Duration::from_secs_f64(piece.len() as f64 / REVIVED_BYTES_PER_SECOND)).await;
             }
             if to.write_all(&piece).await.is_err() {
                 return;
@@ -117,9 +125,11 @@ async fn forward(
     }
 }
 
-/// Connects viewers with the host at `host`. While the network is away nobody can connect.
-async fn network(address: SocketAddr, host: SocketAddr, delay: Duration, weather: watch::Receiver<Weather>) {
+/// Connects viewers with the host at `host`. While the network is away nobody can connect. A host that lets only one in accepts
+/// the others and says nothing.
+async fn network(address: SocketAddr, host: SocketAddr, delay: Duration, weather: watch::Receiver<Weather>, only_one: bool) {
     let mut change = weather.clone();
+    let mut is_one_in = false;
     loop {
         while change.borrow_and_update().is_away {
             change.changed().await.unwrap();
@@ -135,7 +145,12 @@ async fn network(address: SocketAddr, host: SocketAddr, delay: Duration, weather
             };
             let Ok((viewer, _)) = accepted else { break };
             let weather = weather.clone();
+            let is_ignored = only_one && std::mem::replace(&mut is_one_in, true);
             tokio::spawn(async move {
+                if is_ignored {
+                    sleep(Duration::from_secs(30)).await;
+                    return drop(viewer);
+                }
                 // The first round trip of a connection.
                 sleep(delay * 2).await;
                 // The scene may be over.
@@ -166,7 +181,8 @@ fn text_of(message: &Message) -> &str {
 }
 
 /// The host, without a screen: it answers keys, and shows how old its pictures are.
-async fn serve(listener: TcpListener, strangers: Arc<Strangers>, kind: Kind, begun: Instant) {
+/// `on_the_line` is how much of a paste is on the line all the time.
+async fn serve(listener: TcpListener, strangers: Arc<Strangers>, kind: Kind, begun: Instant, on_the_line: usize) {
     loop {
         let (stream, from) = listener.accept().await.unwrap();
         let stranger = strangers.admit(from.ip());
@@ -206,6 +222,7 @@ async fn serve(listener: TcpListener, strangers: Arc<Strangers>, kind: Kind, beg
             let mut heard = Instant::now();
             let mut pictures = interval(Duration::from_millis(50));
             let mut waits_for_receipt = false;
+            let mut pieces = interval(Duration::from_millis(5));
             loop {
                 tokio::select! {
                     message = stream.next() => {
@@ -220,6 +237,9 @@ async fn serve(listener: TcpListener, strangers: Arc<Strangers>, kind: Kind, beg
                     _ = signals.moved() => {
                         heard = Instant::now();
                         waits_for_receipt = false;
+                    }
+                    _ = pieces.tick(), if signals.unconfirmed() < on_the_line => {
+                        stream.send(&chat(PIECE.repeat(1_000))).await.unwrap();
                     }
                     _ = pictures.tick(), if !waits_for_receipt => {
                         let mut picture = VideoFrame::new();
@@ -274,6 +294,10 @@ struct Outcome {
     picture: Duration,
     key: Duration,
     moved: bool,
+    /// Those from before the outage that were shown after it as if they were new, and whether there were marked ones.
+    old_pictures: usize,
+    waited: bool,
+    searches: bool,
 }
 
 /// A host, a network and a viewer.
@@ -292,6 +316,10 @@ impl Drop for Scene {
 
 impl Scene {
     async fn new(kind: Kind, delay: Duration, begun: Instant) -> Self {
+        Self::with(kind, delay, begun, 0, false).await
+    }
+
+    async fn with(kind: Kind, delay: Duration, begun: Instant, on_the_line: usize, only_one: bool) -> Self {
         let host = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let host_address = host.local_addr().unwrap();
         let strangers = Strangers::new(Room::within(1024));
@@ -307,8 +335,8 @@ impl Scene {
         let (weather, forecast) = watch::channel(fine);
         let tasks = vec![
             tokio::spawn(turns),
-            tokio::spawn(serve(host, strangers, kind, begun)),
-            tokio::spawn(network(address, host_address, delay, forecast)),
+            tokio::spawn(serve(host, strangers, kind, begun, on_the_line)),
+            tokio::spawn(network(address, host_address, delay, forecast, only_one)),
         ];
         let viewer = Viewer::of(address);
         Self { tasks, weather, viewer, kind }
@@ -338,10 +366,14 @@ impl Scene {
 /// One session, one outage, and the times after it.
 async fn outage(conn_type: ConnType, outage: Duration, delay: Duration) -> Outcome {
     let begun = Instant::now();
-    let scene = Scene::new(kind_of(conn_type), delay, begun).await;
+    outage_in(Scene::new(kind_of(conn_type), delay, begun).await, conn_type, outage, begun).await
+}
+
+async fn outage_in(scene: Scene, conn_type: ConnType, outage: Duration, begun: Instant) -> Outcome {
     let viewer = scene.viewer.clone();
     let mut stream = scene.log_in(None).await;
     let mut keeper = Keeper::new(conn_type);
+    let (mut old_pictures, mut waited) = (0, false);
     let since = begun + Duration::from_secs(2);
     let back = since + outage;
     let change = async {
@@ -387,13 +419,18 @@ async fn outage(conn_type: ConnType, outage: Duration, delay: Duration) -> Outco
         };
         let after = |millis: u128| begun + Duration::from_millis(millis as u64) >= back;
         if let Some(message::Union::VideoFrame(frame)) = &message.union {
-            if after(frame.generation.into()) {
+            // Until then the window says that the computer does not answer.
+            let is_current = !keeper.catches_up();
+            waited |= !is_current && Instant::now() > back;
+            if is_current && after(frame.generation.into()) {
                 picture.get_or_insert_with(|| back.elapsed());
+            } else if is_current && Instant::now() > back {
+                old_pictures += 1;
             }
             let mut receipt = Message::new();
             receipt.set_video_frame_receipt(VideoFrameReceipt::new());
             stream.send(&receipt).await.unwrap();
-        } else {
+        } else if matches!(&message.union, Some(message::Union::Misc(_))) && !text_of(&message).starts_with(PIECE) {
             let (millis, number) = text_of(&message).split_once(' ').unwrap();
             if after(millis.parse().unwrap()) {
                 key.get_or_insert_with(|| back.elapsed());
@@ -406,6 +443,9 @@ async fn outage(conn_type: ConnType, outage: Duration, delay: Duration) -> Outco
         picture: picture.unwrap(),
         key: key.unwrap(),
         moved,
+        old_pictures,
+        waited,
+        searches: keeper.search.is_some() || keeper.question.is_some(),
     }
 }
 
@@ -442,6 +482,81 @@ fn measure(conn_type: ConnType, seconds: u64, delay: u64, times: usize) -> (Dura
 }
 
 const LIMIT: Duration = Duration::from_millis(2_500);
+const PIECE: &str = "of a paste";
+
+/// TCP tries again 6.2 seconds after the beginning of the outage, a moment after its end. The old connection speaks first, and
+/// has a paste to deliver. Before, that ended the search, and for seconds the picture was one from before the outage.
+#[test]
+fn an_old_connection_that_speaks_first_does_not_make_the_picture_old() {
+    Config::set_permanent_password_prs_for_runtime(&password()).unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let ms = Duration::from_millis;
+    let mut lines = Vec::new();
+    // With another connection it is fast. If the host lets no other one in, the old one has to deliver everything first.
+    for (length, on_the_line, only_one, most) in
+        [(6_100, 200_000, false, 1_500), (6_000, 200_000, false, 1_500), (6_100, 0, false, 1_500), (6_100, 200_000, true, 5_000)]
+    {
+        let outcome = runtime.block_on(async {
+            let begun = Instant::now();
+            let scene = Scene::with(moving_kind::CONTROL, ms(40), begun, on_the_line, only_one).await;
+            outage_in(scene, ConnType::DEFAULT_CONN, ms(length), begun).await
+        });
+        let good = outcome.moved && outcome.old_pictures == 0 && !outcome.searches && outcome.picture <= ms(most) && outcome.key <= ms(most);
+        lines.push((good, format!("{length} ms, {on_the_line} bytes on the line, only one connection: {only_one}: picture {:?}, key {:?}, old ones shown as new: {}, old ones marked: {}, still searching: {}",
+            outcome.picture, outcome.key, outcome.old_pictures, outcome.waited, outcome.searches)));
+    }
+    let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
+    println!("{text}");
+    assert!(lines.iter().all(|(good, _)| *good), "\n{text}");
+}
+
+/// A line that falls silent again and again. The session may move each time, but not when the line is good.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_that_stutters_does_not_move_the_session_without_end() {
+    Config::set_permanent_password_prs_for_runtime(&password()).unwrap();
+    const STUTTERS: u32 = 5;
+    let (ms, begun) = (Duration::from_millis, Instant::now());
+    let scene = Scene::with(moving_kind::CONTROL, ms(40), begun, 100_000, false).await;
+    let viewer = scene.viewer.clone();
+    let mut stream = scene.log_in(None).await;
+    let mut keeper = Keeper::new(ConnType::DEFAULT_CONN);
+    let signals = stream.signals();
+    let weather = async {
+        for stutter in 0..STUTTERS {
+            let since = begun + ms(2_000) + ms(6_500) * stutter;
+            scene.away(since, since + ms(3_200 + 150 * u64::from(stutter))).await;
+        }
+        sleep(ms(13_000)).await;
+    };
+    tokio::pin!(weather);
+    let (mut moves, mut worst, mut last_move) = (0, Duration::ZERO, begun);
+    loop {
+        let last = stream.remote_addr();
+        let find = || -> Search { Box::pin(Client::find_again(viewer.clone(), last)) };
+        let next = tokio::select! {
+            next = keeper.next(&mut stream, true, find) => next,
+            () = signals.moved() => {
+                moves += 1;
+                last_move = Instant::now();
+                continue;
+            }
+            () = &mut weather => break,
+        };
+        let Next::Read(Some(Ok(message))) = next else { panic!("the session has ended") };
+        if let Some(message::Union::VideoFrame(frame)) = Message::parse_from_bytes(&message).unwrap().union {
+            if !keeper.catches_up() {
+                worst = worst.max(begun.elapsed().saturating_sub(ms(frame.generation)));
+            }
+            let mut receipt = Message::new();
+            receipt.set_video_frame_receipt(VideoFrameReceipt::new());
+            stream.send(&receipt).await.unwrap();
+        }
+    }
+    println!("{STUTTERS} stutters: {moves} moves, the last one {:?} ago, the oldest picture that was not marked: {worst:?}", last_move.elapsed());
+    assert!((1..=STUTTERS).contains(&moves) && last_move.elapsed() > ms(8_000), "{moves} moves, the last one {:?} ago", last_move.elapsed());
+    assert!(worst < ms(3_600), "{worst:?}");
+    assert!(!keeper.catches_up() && keeper.search.is_none());
+}
 
 #[test]
 fn after_an_outage_the_picture_and_the_keys_are_fresh_within_the_limit() {

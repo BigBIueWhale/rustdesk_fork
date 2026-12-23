@@ -7,9 +7,10 @@
 //! account, like before. Where root itself served the login screen, with GDM or SDDM on Wayland, the password in
 //! its settings goes on opening that one.
 //!
-//! When an administrator sets a password, the mark gets another name, which says that the former ones have ended.
-//! Then the server process of each account removes them from the settings of that account, at the latest at its next
-//! login. Root itself writes nothing into a folder where others can put links.
+//! When an administrator sets a password, the settings of root say together with it which mark it has ended. So no
+//! crash comes between the two. Then the mark gets another name, and the server process of each account removes the
+//! former password from the settings of that account, at the latest at its next login. Root itself writes nothing into
+//! a folder where others can put links.
 
 use super::{permanent_password, Config, CONFIG};
 use sha2::{Digest, Sha256};
@@ -24,11 +25,34 @@ fn ended() -> PathBuf {
     Config::path("former_passwords_ended")
 }
 
+/// Tells one end from the next: the package writes another text into each mark.
+fn number(text: &[u8]) -> u64 {
+    let hash = Sha256::digest(text);
+    u64::from_le_bytes(hash[..8].try_into().unwrap_or_default()).max(1)
+}
+
+fn written(end: u64) -> String {
+    format!("{end:016x}")
+}
+
+/// Which end the mark will have, or nothing if there is no mark.
+fn end_of_mark() -> io::Result<Option<String>> {
+    match fs::read(mark()) {
+        Ok(text) => Ok(Some(written(number(&text)))),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
 impl Config {
     /// In the service: whether they count, and not its own password.
     pub fn has_former_passwords() -> bool {
-        // What cannot be read must not open more than before.
-        !matches!(fs::symlink_metadata(mark()), Err(err) if err.kind() == io::ErrorKind::NotFound)
+        match end_of_mark() {
+            Ok(None) => false,
+            Ok(Some(end)) => CONFIG.read().unwrap().ended_former_passwords != end,
+            // What cannot be read must not open more than before.
+            Err(_) => true,
+        }
     }
 
     /// In the service: whether this is the password that hardened.1 took to the settings of root. Set once more, it
@@ -42,20 +66,14 @@ impl Config {
 
     /// In the service: which end they have had, or 0. The package writes another text into each mark.
     pub fn end_of_former_passwords() -> u64 {
-        match fs::read(ended()) {
-            Ok(text) => {
-                let hash = Sha256::digest(text);
-                u64::from_le_bytes(hash[..8].try_into().unwrap_or_default()).max(1)
-            }
-            Err(_) => 0,
-        }
+        fs::read(ended()).map_or(0, |text| number(&text))
     }
 
     /// In the server process of an account, after `end`: removes its former password. This happens once for each end,
     /// because the user may later set one for a server of his own. Returns whether it was the first time.
     pub fn follow_end_of_former_passwords(end: u64) -> crate::ResultType<bool> {
         let note = ended();
-        let end = format!("{end:016x}");
+        let end = written(end);
         let is_known = fs::read_to_string(&note).map_or(false, |known| known == end);
         if is_known || !note.parent().map_or(false, |folder| folder.exists()) {
             return Ok(false);
@@ -66,15 +84,25 @@ impl Config {
     }
 }
 
-/// Ends all of them, for good.
-pub(super) fn forget() -> io::Result<()> {
-    let mark = mark();
+/// Lets the password in these settings end all of them, for good, as soon as the settings are stored.
+pub(super) fn end_with(settings: &mut Config) -> crate::ResultType<()> {
+    let end = end_of_mark().map_err(|err| {
+        anyhow::anyhow!("'{}' says whether passwords of an older version count, and cannot be read: {err}", mark().display())
+    })?;
+    if let Some(end) = end {
+        settings.ended_former_passwords = end;
+    }
+    Ok(())
+}
+
+/// From this name on, the accounts remove theirs. After a crash or an error, the next start of the service does it.
+pub(super) fn rename_ended_mark() {
+    if !matches!(end_of_mark(), Ok(Some(_))) || Config::has_former_passwords() {
+        return;
+    }
     // This needs no room on a full disk.
-    match fs::rename(&mark, ended()) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err),
-        // Not even a power cut brings them back.
-        Ok(()) => mark.parent().map_or(Ok(()), |folder| fs::File::open(folder)?.sync_all()),
+    if let Err(err) = fs::rename(mark(), ended()) {
+        log::error!("Until the next start, the accounts keep the passwords of the older version, which open nothing: {err}");
     }
 }
 
@@ -140,6 +168,75 @@ mod tests {
         });
     }
 
+    /// It comes after the settings are stored and before the mark has its other name. An error there leaves the same.
+    #[test]
+    fn a_crash_leaves_no_end_that_is_half_done() {
+        with_mark("1", |_| {
+            fs::remove_file(mark()).unwrap();
+            set("former password");
+            fs::write(mark(), "1").unwrap();
+            // Here, nothing can take the other name.
+            fs::create_dir(ended()).unwrap();
+            set("new password");
+            let new = after_restart();
+            assert_eq!(new, permanent_password::derive_cpace_prs("new password"));
+            assert!(mark().exists() && !Config::has_former_passwords());
+            assert!(!Config::is_former_password("new password"));
+
+            fs::remove_dir(ended()).unwrap();
+            Config::repair_stored_password();
+            assert!(!mark().exists() && Config::end_of_former_passwords() != 0);
+            assert_eq!(after_restart(), new);
+
+            // An older version was here again, and the settings still name the end before.
+            fs::write(mark(), "2").unwrap();
+            Config::repair_stored_password();
+            assert!(mark().exists() && Config::has_former_passwords());
+        });
+    }
+
+    #[test]
+    fn a_mark_that_cannot_be_read_changes_nothing() {
+        with_mark("1", |_| {
+            set("password");
+            fs::create_dir(mark()).unwrap();
+            assert!(Config::has_former_passwords());
+            let refused = Config::set_permanent_password_persisted("another password");
+            fs::remove_dir(mark()).unwrap();
+            assert!(refused.is_err());
+            assert_eq!(after_restart(), permanent_password::derive_cpace_prs("password"));
+        });
+    }
+
+    /// The disk is as slow as the other thread needs. It logs somebody in, chooses a port, and reads the password
+    /// of the account once more.
+    #[test]
+    fn nobody_waits_while_a_password_is_removed() {
+        with_mark("1", |settings| {
+            set("former password");
+            let is_first = std::cell::Cell::new(true);
+            let port = || crate::config::load_path::<Config>(settings.to_path_buf()).public_ports == [4443];
+            Config::remove_password_of_this_machine_with(|next| {
+                if is_first.replace(false) {
+                    let (done, is_done) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        Config::read_permanent_password_prs();
+                        Config::find_missing_password();
+                        Config::set_public_ports(&[4443]).unwrap();
+                        done.send(()).unwrap();
+                    });
+                    is_done.recv_timeout(std::time::Duration::from_secs(20)).expect("a lock is held");
+                    assert!(port() && last_password::file().exists());
+                }
+                next.store_result()
+            })
+            .unwrap();
+            assert!(!is_first.get() && port());
+            assert!(!last_password::file().exists());
+            assert_eq!(after_restart(), None);
+        });
+    }
+
     #[test]
     fn an_account_removes_its_password_once_for_each_end() {
         with_mark("1", |settings| {
@@ -153,12 +250,20 @@ mod tests {
             let sealed = text.split("password_prs = ").nth(1).unwrap().lines().next().unwrap().to_owned();
             // What a crash has left, cut off in the middle.
             let name = settings.file_name().unwrap().to_str().unwrap();
-            let unfinished = settings.with_file_name(format!(".{name}.tmp.1.1.0"));
-            fs::write(&unfinished, text.split("salt").next().unwrap()).unwrap();
+            let unfinished = [format!(".{name}.tmp.1.1.0"), super::super::config_temp_file_name(settings, 0).unwrap()]
+                .map(|name| settings.with_file_name(name));
+            for file in &unfinished {
+                fs::write(file, text.split("salt").next().unwrap()).unwrap();
+            }
+            // Somebody is writing other settings at this moment.
+            let other = settings.with_file_name(".config.tmp.1.1.1");
+            fs::write(&other, "[options]\n").unwrap();
             assert!(left().contains(&sealed) && last_password::file().exists());
 
             assert!(Config::follow_end_of_former_passwords(7).unwrap());
-            assert!(!left().contains(&sealed) && !last_password::file().exists() && !unfinished.exists());
+            assert!(!left().contains(&sealed) && !last_password::file().exists());
+            assert!(unfinished.iter().all(|file| !file.exists()));
+            fs::remove_file(other).expect("it holds no password");
             assert_eq!(after_restart(), None);
 
             // One that the user has set for a server of his own.

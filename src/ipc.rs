@@ -5189,12 +5189,19 @@ pub(crate) fn follow_linux_service() -> ResultType<()> {
         // Not before the new one is in force. For root, the settings are those of the service.
         if !state.is_former && state.end_of_former != 0 && !crate::platform::is_root() {
             let end = state.end_of_former;
-            // The service does not wait for a slow disk.
-            std::thread::spawn(move || match Config::follow_end_of_former_passwords(end) {
+            let stays = |err: &dyn std::fmt::Display| {
+                log::error!("Until the next login, the password of an older version stays in the settings of this account: {err}")
+            };
+            let remove = move || match Config::follow_end_of_former_passwords(end) {
                 Ok(true) => log::info!("The settings of this account hold no password of an older version any more"),
                 Ok(false) => {}
-                Err(err) => log::error!("The password of an older version stays in the settings of this account: {err}"),
-            });
+                Err(err) => stays(&err),
+            };
+            // The service does not wait for a slow disk.
+            let thread = std::thread::Builder::new().name("rustdesk-former-password".to_owned());
+            if let Err(err) = thread.spawn(remove) {
+                stays(&err);
+            }
         }
         Ok(())
     })

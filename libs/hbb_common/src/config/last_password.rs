@@ -106,6 +106,9 @@ fn former_copies(settings: &Path) -> Vec<PathBuf> {
         return Vec::new();
     };
     let mut begins = vec![format!("{name}.corrupt."), format!(".{name}.tmp.")];
+    // Of any settings file, so only for somebody who looks into it.
+    #[cfg(target_os = "linux")]
+    begins.push(".config.tmp.".to_owned());
     begins.extend(super::config_recovery_file_name(settings, 0).ok().and_then(|name| {
         Some(name.strip_suffix('0')?.to_owned())
     }));
@@ -173,9 +176,6 @@ impl Config {
             keep_copy_of(former);
             return Err(err);
         }
-        // Only now: a crash in between must not leave the computer without any password.
-        #[cfg(target_os = "linux")]
-        super::former_passwords::forget()?;
         keep_copy_of(self.needed());
         Ok(())
     }
@@ -294,6 +294,13 @@ impl Config {
     /// does not count, because it opens the copy anywhere.
     #[cfg(any(target_os = "linux", test))]
     pub(super) fn remove_password_of_this_machine() -> crate::ResultType<()> {
+        Self::remove_password_of_this_machine_with(Self::store_result)
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn remove_password_of_this_machine_with(
+        store: impl Fn(&Self) -> crate::ResultType<()>,
+    ) -> crate::ResultType<()> {
         let key = crate::at_rest_storage_key()?;
         let is_of_this_machine = |path: &Path| {
             let bytes = std::fs::read(path).unwrap_or_default();
@@ -306,35 +313,55 @@ impl Config {
             values.any(|value| is_sealed_with(value, &key))
         };
         let settings = Self::file();
-        // The copies go first. After a crash, the next start would restore the password from one.
-        for copy in std::iter::once(file()).chain(former_copies(&settings)) {
-            if is_of_this_machine(&copy) {
-                std::fs::remove_file(&copy).map_err(|err| anyhow!("'{}' stays: {err}", copy.display()))?;
+        let remove_copies = || -> Result<()> {
+            for copy in std::iter::once(file()).chain(former_copies(&settings)) {
+                if is_of_this_machine(&copy) {
+                    std::fs::remove_file(&copy).map_err(|err| anyhow!("'{}' stays: {err}", copy.display()))?;
+                }
             }
-        }
+            Ok(())
+        };
+        // They go first. After a crash, the next start would restore the password from one.
+        remove_copies()?;
         if !is_of_this_machine(&settings) {
             return Ok(());
         }
+        loop {
+            // A login needs the locks, and the service ends a process that does not answer for some seconds. So
+            // nothing holds them while a slow disk writes.
+            let next = Self::without_password_in_memory();
+            store(&next)?;
+            if *CONFIG.read().unwrap() == next {
+                return Ok(());
+            }
+            // Another thread has changed a setting meanwhile, which is not in the file now, or it has read the
+            // password once more.
+            remove_copies()?;
+        }
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    fn without_password_in_memory() -> Self {
         let mut generation = PERMANENT_PASSWORD_CREDENTIAL_GENERATION.write().unwrap();
         let in_force = Self::read_permanent_password_prs_unlocked();
         let mut config = CONFIG.write().unwrap();
-        let mut next = config.clone();
-        next.password.clear();
-        next.password_prs.clear();
-        next.store_result()?;
-        *config = next;
+        config.password.clear();
+        config.password_prs.clear();
+        let next = config.clone();
         drop(config);
         // This process may have its password from the service. Then nothing changes for its sessions.
         if Self::read_permanent_password_prs_unlocked() != in_force {
             advance_permanent_password_credential_generation(&mut generation);
             Self::publish_permanent_password_state(&generation);
         }
-        Ok(())
+        next
     }
 
     /// Makes the settings and the copy say the same again after damage or a crash. Only the process
     /// that changes the password may do this, when it starts.
     pub fn repair_stored_password() {
+        #[cfg(target_os = "linux")]
+        super::former_passwords::rename_ended_mark();
         // Nobody can store an option over a file that cannot be read. This moves it out of the way.
         if read_config_view::<Config2>(&Config2::file()).is_err() {
             Self::load_::<Config2>("2");

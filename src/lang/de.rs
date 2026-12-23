@@ -687,5 +687,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The proxy {} does not answer like a proxy of this kind.", "Der Proxy {} antwortet nicht wie ein Proxy dieser Art."),
         ("The saved password for the proxy {} cannot be read on this computer. Enter it again in the settings.", "Das gespeicherte Passwort für den Proxy {} kann auf diesem Computer nicht gelesen werden. Geben Sie es in den Einstellungen neu ein."),
         ("The settings for the proxy {} are not valid.", "Die Einstellungen für den Proxy {} sind nicht gültig."),
+        ("The text is too long to be typed. Copy it, or send it as a file.", "Der Text ist zu lang, um getippt zu werden. Kopieren Sie ihn, oder senden Sie ihn als Datei."),
     ].iter().cloned().collect();
 }

@@ -900,11 +900,11 @@ pub fn session_input_key(
     Ok(SyncReturn(()))
 }
 
-pub fn session_input_string(session_id: SessionID, value: String) {
+pub fn session_input_string(session_id: SessionID, value: String) -> Result<()> {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
-        // #[cfg(any(target_os = "android", target_os = "ios"))]
-        session.input_string(&value);
+        session.input_string(&value)?;
     }
+    Ok(())
 }
 
 // chat_client_mode

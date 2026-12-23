@@ -289,9 +289,21 @@ fn explain(err: &std::io::Error) -> String {
 fn tell(_: system_dlls::Only, text: &str, icon: MESSAGEBOX_STYLE) {
     use windows::{
         core::w,
-        Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_OK, MB_TOPMOST},
+        Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, MessageBoxW, MB_OK, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        },
     };
     let text = text.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
-    // When the viewer has closed its last window, Windows brings that of another program forward, and the message would open behind it.
-    unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("RustDesk Viewer"), MB_OK | MB_TOPMOST | icon) };
+    let title = w!("RustDesk Viewer");
+    unsafe {
+        // When the viewer has closed its last window, Windows brings that of another program forward, and the message would open
+        // behind it. Windows ignores MB_TOPMOST and MB_SETFOREGROUND from a program in the background. But a message is above
+        // everything if its owner is, and this one is never shown. The other program keeps the keyboard.
+        let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+        let owner = CreateWindowExW(style, w!("STATIC"), title, WS_POPUP, 0, 0, 0, 0, None, None, None, None).ok();
+        MessageBoxW(owner, PCWSTR(text.as_ptr()), title, MB_OK | icon);
+        if let Some(owner) = owner {
+            DestroyWindow(owner).ok();
+        }
+    }
 }

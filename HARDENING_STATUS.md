@@ -404,8 +404,8 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   uncovered; what is typed and clicked under the cover arrives. Tested: a camera that gives no picture, and one whose picture never
   changes. Compiled only: Windows)
 - A phone says why it shows no picture: its screen is off, and a click turns it on, or nobody has allowed the screen capture and Input
-  Control is off. In the dark it takes no pictures, and waits without beginning the capture anew. (used on Android 16 from Linux: told
-  within six seconds; 0.4 % of a processor core instead of 5.7 %)
+  Control is off. In the dark it takes no pictures, and waits without beginning the capture anew. (used from Linux with Android 16, where
+  that takes 0.4 % of a processor core instead of 5.7 %, and the dark screen also with 11 and 14)
 - The viewer asks for a missing picture again after 5, 10, 20, 40 and then every 60 seconds, but not if the fault is its own: no
   memory, no codec, a decoder that hangs. The host answers the question of a decoder with a key frame, and begins its capture anew
   only if that does not work, because others may watch it too. "Refresh" in the menu still begins it anew, and so does the third
@@ -1032,11 +1032,12 @@ app over a dangerous button, and twenty crashes of the entry in a row.
 - The field for the PIN is black in every picture on Android 16, and by reading from 13 on. The owner types the digits on his
   keyboard, and a small window of the phone shows how many there were. (used on 14 and 16 from Linux, also before the first
   unlocking and after a wrong PIN) Input Control presses the keys of the pad with its arrow keys, for which the pad of Android
-  has the same layout from 13 to 17. (read) That also works when the phone was locked in the middle of a text. (used on 16) Pads that a
-  maker has built differently, and patterns, need taps without seeing. A password with letters goes into the field of the lock screen,
-  which a swipe or a first digit opens, also before the first unlocking after a restart. (used on 16)
+  has the same layout from 13 to 17. (read) That also works when the phone was locked in the middle of a text, and when the pad was swiped
+  open before. (used on 14 and 16) Pads that a maker has built differently need taps without seeing, and so do patterns from 16 on; on 14
+  a pattern can be drawn with the mouse (used). A password with letters goes into the field of the lock screen, which a swipe or a first
+  digit opens (used on 14 and 16, there also before the first unlocking after a restart).
 - An app above the lock screen gets the text that is typed, and digits only as a part of it: Android does not tell Input Control when such an
-  app has left, and its field still answers then. So a number alone goes to the keys for the PIN. (used on 16)
+  app has left, and its field still answers then. So a number alone goes to the keys for the PIN. (used on 14 and 16)
 - Android's Advanced Protection on Android 17 switches Input Control off. (read)
 - Without the exemption from battery saving, the service comes back only after a restart or an update. Without Input Control,
   Android turns the app off when nobody has opened it for some months, unless a person allows otherwise. The page asks for both.

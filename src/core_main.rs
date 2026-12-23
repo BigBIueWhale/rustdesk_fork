@@ -496,6 +496,10 @@ pub fn core_main() -> Option<Vec<String>> {
         }
     }
     hbb_common::init_log(false, &log_name);
+    #[cfg(windows)]
+    if matches!(args.first().map(String::as_str), None | Some("--tray" | "--cm")) {
+        crate::ui_interface::forget_password_of_service();
+    }
 
     #[cfg(target_os = "linux")]
     if args.first().map(|arg| arg.as_str())

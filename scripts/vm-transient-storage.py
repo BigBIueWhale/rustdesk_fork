@@ -37,7 +37,7 @@ SHARE_ENTRIES = 16384
 OVERLAY_RATE = 128 * 1024 ** 2
 # Runs that may overlap, how long a run may wait for its turn, and how long later runs may
 # pass the first one in the queue while it does not fit.
-MAX_RUNS = 4
+MAX_RUNS = 6
 WAIT_SECONDS = 6 * 3600
 PASS_SECONDS = 10 * 60
 # How long a waiting run still counts as fitting after it stopped to fit. The use of other

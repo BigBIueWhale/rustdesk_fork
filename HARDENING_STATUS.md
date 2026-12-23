@@ -339,12 +339,17 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   memory here or at the host, a screen that the host cannot read, a decoder that hangs, or for three seconds nobody knows why. An
   old picture that stands still would look alive, and a viewer cannot tell a capture that has failed from a screen that rests. So
   the capture of the host notes each answer, also "nothing has changed", and the session, which does not wait for it, tells the
-  viewer about one that has only failed or not answered for three seconds. The viewer asks for a picture again after 5, 10, 20, 40
-  and then every 60 seconds, but not if the fault is its own: no memory, no codec, a decoder that hangs. The host answers the
-  question of a decoder with a key frame, and begins its capture anew only if that does not work, because others may watch it too.
-  "Refresh" in the menu still begins it anew. (tested, not yet used; a phone that ends its capture when it is locked: compiled
-  only) Not covered: a host of version hardened.6 or older says this for few reasons or none, and begins its capture anew for each
-  question. And an encoder that takes pictures and gives none, without an error, counts as one that works.
+  viewer about one that has only failed or not answered for three seconds. (used on Linux: covered 3 to 4 seconds after the X server
+  hung or refused each capture, uncovered within a second after it worked again, and a screen that rested for 40 seconds stayed
+  uncovered; what is typed and clicked under the cover arrives. Tested: a camera that gives no picture, and one whose picture never
+  changes. Compiled only: a phone that ends its capture when it is locked, and Windows)
+- The viewer asks for a missing picture again after 5, 10, 20, 40 and then every 60 seconds, but not if the fault is its own: no
+  memory, no codec, a decoder that hangs. The host answers the question of a decoder with a key frame, and begins its capture anew
+  only if that does not work, because others may watch it too. "Refresh" in the menu still begins it anew, and so does the third
+  question if the first two bring no picture. (tested)
+- Not covered: a host of version hardened.6 or older says this for few reasons or none, and begins its capture anew for each
+  question. And if an encoder takes pictures and gives none, without an error, while the viewer has a picture, that looks like a
+  screen that rests.
 - What is copied, a large clip or the content of pasted files, goes in pieces of 64 KiB, and only as much of it is on the line as
   waits there for some 40 ms. Pictures and input go between the pieces. (simulated: at 10 Mbit/s a key waits 0.12 s at most, and
   the copy uses nine tenths of the line; used: a picture of 8 MB copied beside a video at 10 Mbit/s left 23 pictures a second, and

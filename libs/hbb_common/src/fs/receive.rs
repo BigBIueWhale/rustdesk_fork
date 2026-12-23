@@ -638,12 +638,18 @@ impl Group {
             .map(|(_, _, incoming)| write_range(&incoming.file, 0, 0, crate::libc::SYNC_FILE_RANGE_WRITE)).collect();
         #[cfg(not(target_os = "linux"))]
         let begun: Vec<io::Result<()>> = files.iter().map(|_| Ok(())).collect();
-        let synced = at_once(&files, |(_, _, incoming)| super::sync_file(&incoming.file));
+        let is_fat = files.first().map_or(false, |(_, _, incoming)| incoming.folder.renames_without_content());
+        let synced = if is_fat { sync_contents(&files) } else { at_once(&files, |(_, _, incoming)| super::sync_file(&incoming.file)) };
         let mut published = Vec::new();
         for (((file_num, listed, mut incoming), begun), synced) in files.into_iter().zip(begun).zip(synced) {
             let keeps_both = keeps_both.load(Ordering::Relaxed);
-            let result = begun.and(synced).and_then(|()| incoming.publish(keeps_both));
+            let mut result = begun.and(synced).and_then(|()| incoming.publish(keeps_both));
+            if is_fat && result.is_ok() {
+                // Before the next rename, because the entries of both can share a sector.
+                if let Err(error) = super::sync_file(&incoming.file) { result = Err(error); }
+            }
             if result.is_err() {
+                // It does nothing for one that has got its name.
                 if let Err(error) = incoming.discard() { log::warn!("cannot remove the part of {listed}: {error}"); }
                 published.push((file_num, listed, None, result));
                 continue;
@@ -658,6 +664,26 @@ impl Group {
         sync_names(&mut published);
         published.into_iter().map(|(file_num, listed, _, result)| (file_num, listed, result)).collect()
     }
+}
+
+/// Synchronizes the contents only. Each file is synchronized again when it has its name, and more than once for each would
+/// take twice as long. The last one takes the table with it that says where all of them are.
+fn sync_contents(files: &[(i32, String, Incoming)]) -> Vec<io::Result<()>> {
+    #[cfg(target_os = "linux")]
+    {
+        use crate::libc::{SYNC_FILE_RANGE_WAIT_AFTER, SYNC_FILE_RANGE_WAIT_BEFORE, SYNC_FILE_RANGE_WRITE};
+        let waits = SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER;
+        let mut synced: Vec<_> = files.iter().map(|(_, _, incoming)| write_range(&incoming.file, 0, 0, waits)).collect();
+        let Some((_, _, last)) = files.last() else { return synced };
+        if let Err(error) = super::sync_file(&last.file) {
+            for result in synced.iter_mut().filter(|result| result.is_ok()) {
+                *result = Err(error.raw_os_error().map_or_else(|| error.kind().into(), io::Error::from_raw_os_error));
+            }
+        }
+        synced
+    }
+    #[cfg(not(target_os = "linux"))]
+    at_once(files, |(_, _, incoming)| super::sync_file(&incoming.file))
 }
 
 /// With the file, if it has got its name.

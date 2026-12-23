@@ -8327,7 +8327,7 @@ mod tests {
         for round in 0..rounds {
             let mut random = Random(0x9e37_79b9_7f4a_7c15 ^ (round as u64 + 1).wrapping_mul(0xff51_afd7_ed55_8ccd));
             let tmp = TestTempDir::new("rustdesk_interrupted");
-            let (from, to) = (tmp.join("from"), tmp.join("power cut"));
+            let (from, to) = (tmp.join("from"), tmp.join(if random.once_in(4) { "power cut/fat" } else { "power cut" }));
             let folders = ["", "a", "a/b?", "a/b_", "a/empty", "c.d", "c", "c/x/y", "z."];
             for folder in folders { std::fs::create_dir_all(from.join(folder)).unwrap(); }
             // What each file has contained. No two contents are equal, and no two versions have the same size.
@@ -8478,7 +8478,7 @@ mod tests {
                 if let Some(part) = entry.name.strip_suffix(".rustdesk.part") {
                     // Nothing continues the part of a file that is gone or another one now. It is removed later.
                     // Its folder can have got a number, because another one has the same name in Windows.
-                    let plain = |name: &str| name.replace(['?', ':', '_'], "_").replace(" (2)", "");
+                    let plain = |name: &str| name.replace(['?', ':', '_'], "_").replace(" (2)", "").replace("z./", "z_/").to_lowercase();
                     let owner = plain(part.rsplit_once('.').unwrap().0);
                     let is_changed = paths.iter().any(|path| (!stable.contains(path) || versions[path].len() > 1)
                         && owner.starts_with(&plain(path)));

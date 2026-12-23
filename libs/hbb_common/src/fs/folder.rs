@@ -209,13 +209,14 @@ impl Folder {
         })
     }
 
-    pub(super) fn rename(&self, from: &OsStr, _file: &File, to: &OsStr) -> io::Result<()> {
+    pub(super) fn rename(&self, from: &OsStr, file: &File, to: &OsStr) -> io::Result<()> {
         use std::os::unix::io::AsRawFd;
+        let _ = file;
         let folder = self.directory.as_raw_fd();
         let from = self.name(from, "received file")?;
         let to = self.name(to, "destination")?;
         #[cfg(all(test, target_os = "linux"))]
-        super::power_cut::is_renamed(&self.directory, &from, &to);
+        super::power_cut::is_renamed(&self.directory, file, &from, &to);
         if unsafe { libc::renameat(folder, from.as_ptr(), folder, to.as_ptr()) } != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -223,10 +224,11 @@ impl Folder {
     }
 
     /// Fails with `AlreadyExists` if something has the name.
-    pub(super) fn rename_new(&self, from: &OsStr, _file: &File, to: &OsStr) -> io::Result<()> {
+    pub(super) fn rename_new(&self, from: &OsStr, file: &File, to: &OsStr) -> io::Result<()> {
+        let _ = file;
         let (from, to) = (self.name(from, "received file")?, self.name(to, "destination")?);
         #[cfg(all(test, target_os = "linux"))]
-        super::power_cut::is_renamed(&self.directory, &from, &to);
+        super::power_cut::is_renamed(&self.directory, file, &from, &to);
         let renamed = super::unix_rename_no_replace(&self.directory, &from, &to);
         #[cfg(all(test, target_os = "linux"))]
         if renamed.is_err() { super::power_cut::is_not_renamed(&self.directory, &to); }
@@ -246,6 +248,23 @@ impl Folder {
     }
 
     pub(super) fn sync(&self) -> io::Result<()> { super::sync_folder(&self.directory) }
+
+    /// Whether this is FAT. There, a new name has neither size nor content until its file is synchronized once more: Linux
+    /// makes a new entry for it (`vfat_rename`), and writes both when it writes the file.
+    pub(super) fn renames_without_content(&self) -> bool {
+        #[cfg(all(test, target_os = "linux"))]
+        if super::power_cut::is_fat(&self.directory) { return true; }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            use std::os::unix::io::AsRawFd;
+            const MSDOS_SUPER_MAGIC: u64 = 0x4d44;
+            let mut found = std::mem::MaybeUninit::<libc::statfs>::uninit();
+            if unsafe { libc::fstatfs(self.directory.as_raw_fd(), found.as_mut_ptr()) } != 0 { return false; }
+            unsafe { found.assume_init() }.f_type as u64 == MSDOS_SUPER_MAGIC
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        false
+    }
 
     /// Calls `each` for the names in here until it returns false.
     pub(super) fn each_name(&self, each: &mut dyn FnMut(std::ffi::OsString) -> bool) -> io::Result<()> {
@@ -349,6 +368,9 @@ impl Folder {
 
     /// NTFS keeps its directories in a journal, and there is no such operation for them.
     pub(super) fn sync(&self) -> io::Result<()> { Ok(()) }
+
+    /// Each file is flushed after its rename anyway.
+    pub(super) fn renames_without_content(&self) -> bool { false }
 
     pub(super) fn each_name(&self, each: &mut dyn FnMut(std::ffi::OsString) -> bool) -> io::Result<()> {
         super::nt_nofollow::each_name(&self.directory, each)

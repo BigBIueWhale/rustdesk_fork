@@ -1,5 +1,6 @@
 //! A drive that has forgotten, when its power comes back, what nobody had synchronized. Below a folder `power cut`, the
-//! operations of this crate leave a note of what is not on the drive yet.
+//! operations of this crate leave a note of what is not on the drive yet. In a folder `fat` there, a rename also takes the
+//! size and the content of the file from the drive, see `Folder::renames_without_content`.
 
 use std::{
     ffi::{CStr, OsStr, OsString},
@@ -39,8 +40,13 @@ pub(super) fn name_is_new(folder: &File, name: &CStr) {
     NAMES.lock().unwrap().push((Unsynced::Name { folder, name: OsStr::from_bytes(name.to_bytes()).to_owned() }, None));
 }
 
+pub(super) fn is_fat(folder: &File) -> bool {
+    watched(folder).map_or(false, |path| path.components().any(|part| part.as_os_str() == "fat"))
+}
+
 /// Before the rename.
-pub(super) fn is_renamed(folder: &File, from: &CStr, to: &CStr) {
+pub(super) fn is_renamed(folder: &File, file: &File, from: &CStr, to: &CStr) {
+    if is_fat(folder) { content_is_new(file); }
     let Some(folder) = watched(folder) else { return };
     let name = |name: &CStr| OsStr::from_bytes(name.to_bytes()).to_owned();
     let (from, to) = (name(from), name(to));

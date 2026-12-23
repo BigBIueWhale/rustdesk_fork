@@ -4449,14 +4449,13 @@ mod tests {
         let monitored = reservation.service.clone();
         let (done_tx, done_rx) = std::sync::mpsc::sync_channel(0);
         let monitor = std::thread::spawn(move || {
-            done_tx
-                .send(monitor_service_authority_once(&monitored))
-                .unwrap();
+            // On Windows, the cleanup of the whole process may have been faster.
+            monitor_service_authority_once(&monitored);
+            done_tx.send(()).unwrap();
         });
-        assert!(done_rx
-            .recv_timeout(std::time::Duration::from_millis(250))
-            .unwrap());
+        done_rx.recv_timeout(std::time::Duration::from_millis(250)).unwrap();
         monitor.join().unwrap();
+        assert!(reservation.service.lock().unwrap().launch_authority.is_none());
         drop(session_guard);
         release_service_attachment(
             &service_id,

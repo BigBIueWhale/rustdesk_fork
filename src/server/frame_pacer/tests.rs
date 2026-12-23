@@ -617,9 +617,11 @@ fn a_clip_beside_the_pictures_is_not_measured_as_the_way() {
     let question = pastes.send(0, 1, 1000, at).unwrap();
     pastes.written();
     pastes.sends_other_data();
-    assert!(pastes.answer(question, at + ms(130)) && pastes.receipt(0, 1, at + ms(130)));
+    assert!(pastes.answer(question, at + ms(130)));
     assert!(pastes.way == Way::Known && pastes.round_trip == ms(130));
     assert_eq!(pastes.held_by_the_way(A_FRAME), 3, "and not one, nor five on a line that may be slow");
+    assert!(pastes.receipt(0, 1, at + ms(130)));
+    assert_eq!(pastes.held_by_the_way(A_FRAME), 4, "it was in time");
     // A receipt shows that the way is shorter.
     pastes.send(0, 2, 1000, at + ms(200));
     pastes.written();
@@ -676,6 +678,92 @@ fn after_a_paste_the_pictures_have_their_whole_rate_without_a_rest() {
         let (during, after) = (rate(2_000, PASTE_ENDS), rate(PASTE_ENDS + 1_500, 20_000));
         let least = (2_500.0 / round_trip as f64).min(25.0);
         lines.push((during >= least && after >= 27.0, format!("{round_trip} ms: {during:.1} a second during the paste, {after:.1} after it")));
+    }
+    let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
+    assert!(lines.iter().all(|(good, _)| *good), "\n{text}");
+    println!("{text}");
+}
+
+/// The pieces of a paste and the pictures delay each other, and each side decides by itself how much of it is under way. After ten
+/// seconds the session goes on with another connection, in the middle of the paste.
+#[test]
+fn a_paste_and_a_video_share_a_line() {
+    const PIECE: usize = 64 * 1024 + 20;
+    const PASTE_BEGINS: f64 = 5.0;
+    const MOVES: f64 = 10.0;
+    const COUNTS_FROM: f64 = 15.0;
+    const ENDS: f64 = 40.0;
+    let mut lines = Vec::new();
+    // At least so many pictures a second. 95 % of them are not older than the last number says. With no more than three under way,
+    // 10, 7, 10 and 22 of the first four came, and they were not newer. With eight, those on the last line were 0.2 s older.
+    for (mbits, round_trip_ms, frame_bytes, least, oldest) in [
+        (4.0, 80.0, 12_000, 17.0, 0.35),
+        (4.0, 250.0, 14_000, 13.0, 0.4),
+        (10.0, 200.0, 14_000, 22.0, 0.3),
+        (20.0, 80.0, 14_000, 27.0, 0.2),
+        (2.0, 40.0, 6_000, 7.0, 0.7),
+        (1.0, 40.0, 6_000, 3.5, 1.25),
+    ] {
+        let (start, start_of_paste) = (Instant::now(), std::time::Instant::now());
+        let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
+        let paste_at = |seconds: f64| start_of_paste + Duration::from_secs_f64(seconds);
+        let takes = |bytes: usize| bytes as f64 * 8.0 / (mbits * 1e6);
+        let (mut pacer, mut paste) = (FramePacer::default(), crate::clipboard::wire::Way::default());
+        let (mut now, mut line_is_free, mut captured) = (0.0f64, 0.0f64, 0.0f64);
+        let (mut generation, mut unconfirmed, mut has_moved) = (0, 0, false);
+        let mut confirmations: VecDeque<(f64, usize)> = VecDeque::new();
+        let mut receipts: VecDeque<(f64, Option<i64>, u64)> = VecDeque::new();
+        let (mut ages, mut pasted) = (Vec::new(), 0);
+        while now < ENDS {
+            if !has_moved && now >= MOVES {
+                has_moved = true;
+                pacer.begin_anew();
+                receipts.clear();
+            }
+            while confirmations.front().map_or(false, |(time, _)| *time <= now) {
+                unconfirmed -= confirmations.pop_front().unwrap().1;
+                paste.learn(unconfirmed, paste_at(now));
+            }
+            while receipts.front().map_or(false, |(time, ..)| *time <= now) {
+                let (_, answer, generation) = receipts.pop_front().unwrap();
+                if let Some(answer) = answer {
+                    pacer.answer(answer, at(now));
+                }
+                assert!(pacer.receipt(0, generation, at(now)));
+                pacer.taken(0, generation, true, at(now));
+            }
+            let mut sends = |bytes: usize| {
+                line_is_free = line_is_free.max(now) + takes(bytes);
+                line_is_free
+            };
+            if now >= PASTE_BEGINS && unconfirmed <= paste.limit(true, paste_at(now)) {
+                pacer.sends_other_data();
+                paste.sends(PIECE, paste_at(now));
+                unconfirmed += PIECE;
+                confirmations.push_back((sends(PIECE) + round_trip_ms / 1000.0, PIECE));
+                pasted += if now >= COUNTS_FROM { PIECE } else { 0 };
+            }
+            if now >= captured + 0.033 && pacer.opening(0, A_FRAME, at(now)) == Opening::Now {
+                captured = now;
+                generation += 1;
+                let bytes = frame_bytes * (60 + generation as usize * 37 % 80) / 100;
+                let question = pacer.send(0, generation, bytes, at(now));
+                pacer.written();
+                let leaves = sends(bytes);
+                receipts.push_back((leaves + round_trip_ms / 1000.0, question, generation));
+                if now >= COUNTS_FROM {
+                    ages.push(leaves + round_trip_ms / 2000.0 - now);
+                }
+            }
+            now += 0.000_5;
+        }
+        ages.sort_by(|one, other| one.partial_cmp(other).unwrap());
+        let rate = ages.len() as f64 / (ENDS - COUNTS_FROM);
+        let age = ages[ages.len() * 95 / 100];
+        let share = takes(pasted) / (ENDS - COUNTS_FROM);
+        // The paste gets its part as well.
+        let good = rate >= least && age <= oldest && share >= 0.4;
+        lines.push((good, format!("{mbits} Mbit/s, {round_trip_ms} ms: {rate:.1} pictures a second, 95 % not older than {age:.2} s, the paste has {:.0} % of the line", share * 100.0)));
     }
     let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
     assert!(lines.iter().all(|(good, _)| *good), "\n{text}");

@@ -71,6 +71,22 @@ static void test_texture_registrar_init(TestTextureRegistrar* self) {
   self->unregister_result = TRUE;
 }
 
+// Long enough for everything that waits for `ms`.
+void main_loop_for(guint ms) {
+  bool over = false;
+  // After everything else that is due, also on a busy computer.
+  g_timeout_add_full(
+      G_PRIORITY_LOW, ms,
+      [](gpointer over) -> gboolean {
+        *reinterpret_cast<bool*>(over) = true;
+        return G_SOURCE_REMOVE;
+      },
+      &over, nullptr);
+  while (!over) {
+    g_main_context_iteration(nullptr, TRUE);
+  }
+}
+
 void mark_finalized(gpointer data, GObject*) {
   *reinterpret_cast<bool*>(data) = true;
 }
@@ -255,7 +271,8 @@ int main() {
   g_object_weak_ref(G_OBJECT(closed_texture), mark_finalized,
                     &closed_texture_finalized);
   plugin->renderers->emplace(102, closed_texture);
-  raster_grace_ms = 20;
+  hand_over_ms = 20;
+  raster_grace_ms = 60;
   registrar->mark_result = TRUE;
   passed &= check(
       texture_rgba_mark_frame(closed_texture, frame_a, sizeof(frame_a), 2, 2,
@@ -300,12 +317,8 @@ int main() {
       "the next session has no picture");
   passed &= check(!former_finalized,
                   "a texture was deleted under a frame in progress");
-  while (former->prior_buffer != nullptr) {
-    g_main_context_iteration(nullptr, TRUE);
-  }
-  while (g_main_context_iteration(nullptr, FALSE)) {
-  }
-  passed &= check(!former_finalized,
+  main_loop_for(200);
+  passed &= check(!former_finalized && former->prior_buffer != nullptr,
                   "a texture was deleted without its OpenGL context");
   passed &= check(copy_pixels(next, &copied, &width, &height, &error),
                   "the next session lost its picture");
@@ -353,12 +366,10 @@ int main() {
   passed &= check(left < 2 * 4096, "the memory of a closed picture stays");
   passed &= check(closing->prior_buffer == copied && !large_finalized,
                   "the address of a closed picture is gone too early");
-  while (closing->prior_buffer != nullptr) {
-    g_main_context_iteration(nullptr, TRUE);
-  }
-  while (g_main_context_iteration(nullptr, FALSE)) {
-  }
-  passed &= check(!large_finalized,
+  // Also long after that, only the raster thread may take the address away.
+  main_loop_for(200);
+  passed &= check(!large_finalized && closing->prior_buffer == copied &&
+                      copied[size / 2] == 0,
                   "a large texture was deleted without its OpenGL context");
   passed &= check(copy_pixels(next, &copied, &width, &height, &error) &&
                       large_finalized,
@@ -396,9 +407,7 @@ int main() {
     passed &= check(close_texture(window, 1), "a display did not close");
     passed &= check(registrar->marked->empty(),
                     "a picture was announced while a frame may be in progress");
-    while (leaving->prior_buffer != nullptr) {
-      g_main_context_iteration(nullptr, TRUE);
-    }
+    main_loop_for(40);
     passed &= check(!gone && registrar->marked->size() == 1 &&
                         registrar->marked->front() == FL_TEXTURE(staying),
                     "nobody asks the display that is still open");
@@ -419,19 +428,19 @@ int main() {
   bool last_finalized = false;
   g_object_weak_ref(G_OBJECT(next), mark_finalized, &last_finalized);
   passed &= check(close_texture(plugin, 104), "the last session did not end");
-  while (next->prior_buffer != nullptr) {
-    g_main_context_iteration(nullptr, TRUE);
-  }
+  main_loop_for(200);
   passed &= check(!last_finalized, "the last texture did not wait");
   registrar->unregister_count = 2;
 
   g_object_unref(plugin);
-  passed &= check(last_finalized, "a texture outlives its window");
+  passed &= check(!last_finalized,
+                  "a texture was deleted under the last frame of its window");
   passed &= check(registrar->unregister_count == 3,
                   "plugin teardown did not retry the retained exact owner");
   passed &= check(!failed_texture_finalized,
                   "teardown freed a texture under a frame in progress");
-  while (!failed_texture_finalized &&
+  // Both go when no frame of that window can be left.
+  while (!(failed_texture_finalized && last_finalized) &&
          g_main_context_iteration(nullptr, TRUE)) {
   }
   g_object_unref(registrar);

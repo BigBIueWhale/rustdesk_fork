@@ -262,7 +262,7 @@ static gboolean texture_rgba_retire(TextureRgba* self) {
   self->buffer_width = 0;
   self->buffer_height = 0;
   self->buffer_ready = FALSE;
-  // The texture itself stays for a while (`unref_after_raster`), and a 4K frame
+  // The texture itself stays for a while (`hand_over`), and a 4K frame
   // has 32 MiB, which the displays that are shown now may need.
   forget_pixels(self->prior_buffer, static_cast<size_t>(self->prior_width) *
                                         self->prior_height * 4);
@@ -281,12 +281,6 @@ static gboolean texture_rgba_is_live(TextureRgba* self) {
   return live;
 }
 
-static void unref_all(std::vector<TextureRgba*> textures) {
-  for (TextureRgba* texture : textures) {
-    g_object_unref(texture);
-  }
-}
-
 // On the raster thread, for each picture of a texture that is shown.
 static void delete_closed_textures(ClosedTextures& closed) {
   std::vector<TextureRgba*> textures;
@@ -294,7 +288,9 @@ static void delete_closed_textures(ClosedTextures& closed) {
     std::lock_guard<std::mutex> lock(closed.mutex);
     textures.swap(closed.textures);
   }
-  unref_all(std::move(textures));
+  for (TextureRgba* texture : textures) {
+    g_object_unref(texture);
+  }
 }
 
 static gboolean texture_rgba_copy_pixels(FlPixelBufferTexture* texture,
@@ -424,8 +420,13 @@ static gboolean lookup_int(FlValue* args, const char* name, int64_t* value) {
 
 // Flutter tells its raster thread through a queue that a texture is gone, and looks
 // textures up without taking a reference. A frame in progress may therefore still
-// upload from this one after it was unregistered, so it is freed only when no such
-// frame can be left.
+// upload from this one after it was unregistered.
+//
+// The raster thread cannot do that while it deletes the texture itself, so it gets it
+// soon: the next display may lack just this memory. Until then a frame that began before
+// the close has most likely ended, and otherwise the closed display is black in it.
+static guint hand_over_ms = 500;
+// If the window is gone, nobody knows what its raster thread does. No frame takes so long.
 static guint raster_grace_ms = 10000;
 
 // Flutter asks for a picture only after one was announced, and none may come any more:
@@ -443,14 +444,16 @@ static void announce_closed_textures(TextureRgbaRendererPlugin* window) {
   }
 }
 
-static gboolean free_after_raster(gpointer data) {
-  TextureRgba* texture = reinterpret_cast<TextureRgba*>(data);
-  g_mutex_lock(&texture->mutex);
-  uint8_t* prior_buffer = texture->prior_buffer;
-  texture->prior_buffer = nullptr;
-  g_mutex_unlock(&texture->mutex);
-  delete[] prior_buffer;
+static void unref_after_raster(TextureRgba* texture) {
+  // The context has ended with its window, and the picture with it.
+  g_timeout_add_full(
+      G_PRIORITY_DEFAULT_IDLE, raster_grace_ms,
+      [](gpointer) -> gboolean { return G_SOURCE_REMOVE; }, texture,
+      g_object_unref);
+}
 
+static gboolean hand_over(gpointer data) {
+  TextureRgba* texture = reinterpret_cast<TextureRgba*>(data);
   if (texture->closed != nullptr) {
     // The raster thread may delete the texture as soon as it is on the list.
     const std::shared_ptr<ClosedTextures> closed = *texture->closed;
@@ -470,17 +473,13 @@ static gboolean free_after_raster(gpointer data) {
       return G_SOURCE_REMOVE;
     }
   }
-  // The context has ended with its window, and the picture with it.
-  g_idle_add_full(
-      G_PRIORITY_DEFAULT_IDLE,
-      [](gpointer) -> gboolean { return G_SOURCE_REMOVE; }, texture,
-      g_object_unref);
+  unref_after_raster(texture);
   return G_SOURCE_REMOVE;
 }
 
-static void unref_after_raster(TextureRgba* texture) {
-  g_timeout_add_full(G_PRIORITY_DEFAULT_IDLE, raster_grace_ms,
-                     free_after_raster, texture, nullptr);
+static void delete_when_closed(TextureRgba* texture) {
+  g_timeout_add_full(G_PRIORITY_DEFAULT_IDLE, hand_over_ms, hand_over, texture,
+                     nullptr);
 }
 
 static gboolean release_texture(TextureRgbaRendererPlugin* self,
@@ -490,7 +489,7 @@ static gboolean release_texture(TextureRgbaRendererPlugin* self,
                                                FL_TEXTURE(texture))) {
     return FALSE;
   }
-  unref_after_raster(texture);
+  delete_when_closed(texture);
   return TRUE;
 }
 
@@ -517,7 +516,7 @@ static gboolean close_texture(TextureRgbaRendererPlugin* self, int64_t key) {
     return FALSE;
   }
   self->renderers->erase(found);
-  unref_after_raster(texture);
+  delete_when_closed(texture);
   return TRUE;
 }
 
@@ -659,7 +658,9 @@ static void texture_rgba_renderer_plugin_dispose(GObject* object) {
       (*self->closed)->window = nullptr;
       textures.swap((*self->closed)->textures);
     }
-    unref_all(std::move(textures));
+    for (TextureRgba* texture : textures) {
+      unref_after_raster(texture);
+    }
     delete self->closed;
     self->closed = nullptr;
   }

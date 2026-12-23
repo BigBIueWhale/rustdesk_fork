@@ -344,7 +344,7 @@ pub(crate) struct Queued {
 /// behind them. So the rest waits here until the peer has confirmed what went before.
 ///
 /// Every line fluctuates, so one late piece says nothing. Only if all pieces of a round trip were late, some of them always wait.
-struct Way {
+pub(crate) struct Way {
     /// How much the line holds without a queue.
     room: usize,
     /// After a rest the line is filled step by step, so that no queue arises at once.
@@ -399,7 +399,7 @@ impl Way {
     /// small files may be on the line that it does not have to wait for that.
     const LEAST_OF_SMALL: usize = PART_BYTES * 3 / 2;
 
-    fn sends(&mut self, bytes: usize, now: Instant) {
+    pub(crate) fn sends(&mut self, bytes: usize, now: Instant) {
         let was_empty = self.parts.is_empty();
         self.on_line += bytes;
         if bytes >= PART_BYTES {
@@ -418,7 +418,7 @@ impl Way {
     fn confirmed(&self) -> u64 { self.sent.saturating_sub(self.on_line as u64) }
 
     /// The peer has not confirmed so many bytes: the last ones, and maybe some small messages between them.
-    fn learn(&mut self, unconfirmed: usize, now: Instant) {
+    pub(crate) fn learn(&mut self, unconfirmed: usize, now: Instant) {
         self.on_line = unconfirmed;
         while self.parts.front().map_or(false, |part| (unconfirmed as u64) < self.sent - part.before) {
             let Some(part) = self.parts.pop_front() else { return };
@@ -463,7 +463,7 @@ impl Way {
     }
 
     /// What may be unconfirmed when the next message goes. A piece that is alone shows how long the way is now.
-    fn limit(&self, is_piece: bool, now: Instant) -> usize {
+    pub(crate) fn limit(&self, is_piece: bool, now: Instant) -> usize {
         let filled = self.room.min(self.ramp) - Self::SMALL;
         match (is_piece, self.is_outdated(now)) {
             (true, true) => Self::SMALL,

@@ -23,8 +23,10 @@ use std::collections::{BTreeMap, VecDeque};
 
 /// Of one display. After a stall all of them arrive at once, and a viewer lets this many wait for its decoder.
 const MOST_FRAMES: usize = 8;
-/// The same beside a paste, if nothing is known about how fast the line is.
-const MOST_BESIDE_OTHER_DATA: usize = 3;
+/// With so many it begins beside a paste, if nothing is known about how fast the line is. There may be one more after each that
+/// has taken no longer than the way and this, and one less after each other one. A paste can go on for hours.
+const FIRST_BESIDE_OTHER_DATA: usize = 3;
+const IN_TIME: Duration = Duration::from_millis(150);
 /// Of all displays, unless it is a single frame. 100 Mbit/s over 250 ms hold 3 MiB, and large frames overlap.
 const MOST_BYTES: usize = 8 * 1024 * 1024;
 /// Of all displays, that the system has not taken yet. They wait among keys, probes and sound, and sound is dropped when 64
@@ -142,6 +144,8 @@ pub(super) struct FramePacer {
     /// The way was measured beside a paste, and nobody knows how fast the line is, until so many frames have arrived without
     /// anything beside them.
     beside_other_data: usize,
+    /// How many frames of a display may be under way until then.
+    most_beside: usize,
     round_trip: Duration,
     /// What the fastest frame has taken since the way was measured.
     fastest: Duration,
@@ -177,6 +181,7 @@ impl Default for FramePacer {
             tells_taken: false,
             way: Way::Unknown,
             beside_other_data: 0,
+            most_beside: FIRST_BESIDE_OTHER_DATA,
             round_trip: Duration::ZERO,
             fastest: Duration::MAX,
             question: None,
@@ -353,6 +358,12 @@ impl FramePacer {
         {
             // So it is not late, and the line not slow.
             self.late_since = None;
+            if self.beside_other_data > 0 {
+                self.most_beside = match took <= self.round_trip + IN_TIME {
+                    true => (self.most_beside + 1).min(MOST_FRAMES),
+                    false => (self.most_beside - 1).max(FIRST_BESIDE_OTHER_DATA),
+                };
+            }
             return;
         }
         if self.frames > 0.0 && beyond > PAUSE.max(self.busy_with(frame.bytes) * 4) {
@@ -404,6 +415,7 @@ impl FramePacer {
                 self.fastest = Duration::MAX;
                 self.way = Way::Known;
                 self.beside_other_data = 3;
+                self.most_beside = FIRST_BESIDE_OTHER_DATA;
             }
             return true;
         }
@@ -466,7 +478,7 @@ impl FramePacer {
         let interval = interval.as_secs_f64().max(0.001);
         let way = self.round_trip.as_secs_f64();
         let took = if self.frames > 0.0 { (self.took / self.frames).clamp(way, way + interval) } else { way };
-        let most = if self.beside_other_data > 0 { MOST_BESIDE_OTHER_DATA } else { MOST_FRAMES };
+        let most = if self.beside_other_data > 0 { self.most_beside } else { MOST_FRAMES };
         ((took / interval + 0.5).ceil() as usize).clamp(1, most)
     }
 

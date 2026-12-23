@@ -75,7 +75,24 @@ void main() {
     await tester.tap(find.text('OK'));
     await tester.pumpAndSettle();
     expect(find.text(question), findsOneWidget);
-    expect((saved, isOpen()), (isEmpty, isTrue));
+    expect(saved, isEmpty);
+    expect(isOpen(), isTrue);
+    // Back to the former one: its password is still there.
+    await tester.enterText(find.byType(TextField).at(0), 'gate.example:1080');
+    error = null;
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(saved, [('socks5://gate.example:1080', 'me', null)]);
+  });
+
+  testWidgets('a proxy without a password can be chosen', (tester) async {
+    const current = ProxyChoice(address: 'socks5://gate.example:1080', user: 'me', hasPassword: true);
+    Object? error = const FfiException(
+        'RESULT_ERROR', 'Enter the password again. Without one, press OK once more.\ntrace');
+    final (saved, _) = await _open(tester, current, failure: () => error);
+    await tester.enterText(find.byType(TextField).at(0), 'other.example:1080');
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
     error = null;
     await tester.tap(find.text('OK'));
     await tester.pumpAndSettle();

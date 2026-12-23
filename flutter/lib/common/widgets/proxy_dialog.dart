@@ -38,8 +38,10 @@ class _ProxyDialogState extends State<ProxyDialog> {
   final _password = TextEditingController();
   bool _saving = false;
 
-  /// The saved password is only for the former address and user name.
+  /// The saved password is only for the former address and user name. If these
+  /// change once more, they may be the former ones again.
   bool _wasAskedForPassword = false;
+  void _forgetQuestion([_]) => _wasAskedForPassword = false;
   String _failure = '';
 
   String _translate(String text) =>
@@ -106,17 +108,24 @@ class _ProxyDialogState extends State<ProxyDialog> {
               title: Text(_translate(name ?? kDirectConnection)),
               value: name,
               groupValue: _kind,
-              onChanged: _saving ? null : (kind) => setState(() => _kind = kind),
+              onChanged: _saving
+                  ? null
+                  : (kind) => setState(() {
+                        _kind = kind;
+                        _forgetQuestion();
+                      }),
             ),
           if (_kind != null) ...[
             TextField(
               controller: _address,
+              onChanged: _forgetQuestion,
               decoration: InputDecoration(
                   labelText: _translate('Address of the proxy'),
                   hintText: _kind == 'SOCKS5' ? 'proxy.example:1080' : 'proxy.example:3128'),
             ),
             TextField(
               controller: _user,
+              onChanged: _forgetQuestion,
               decoration: InputDecoration(
                   labelText: _translate('User name, if the proxy wants one')),
             ),

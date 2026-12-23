@@ -31,7 +31,7 @@ void main() {
             child: Stack(fit: StackFit.expand, children: [
               GestureDetector(
                   onTap: () => clicks++, child: const ColoredBox(color: Colors.red)),
-              PictureNote(notes, 1),
+              PictureNote(notes, 1, takesInput: size.width > 100),
             ]),
           ),
         ),
@@ -47,6 +47,8 @@ void main() {
       notes[1] = note;
       await tester.pump();
       expect(find.byType(Text), findsOneWidget);
+      expect(find.textContaining('Mouse and keyboard'),
+          size.width > 100 ? findsOneWidget : findsNothing);
       expect(tester.takeException(), isNull);
       // The picture is covered, and the remote computer gets the click.
       final cover = tester.widget<Container>(find.descendant(

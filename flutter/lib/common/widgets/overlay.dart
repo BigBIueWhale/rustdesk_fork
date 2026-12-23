@@ -603,10 +603,15 @@ class SilenceNotice extends StatelessWidget {
 /// Covers a display and says why, for as long as it gets no new picture. An old
 /// one that stands still looks alive, and somebody would type into it.
 class PictureNote extends StatelessWidget {
-  const PictureNote(this.notes, this.display, {super.key});
+  const PictureNote(this.notes, this.display,
+      {required this.takesInput, super.key});
 
   final RxMap<int, String> notes;
   final int display;
+
+  /// What is typed and clicked here goes to the remote computer, also while its
+  /// picture is covered. That can be what it needs, to wake its screen.
+  final bool takesInput;
 
   @override
   Widget build(BuildContext context) {
@@ -624,7 +629,12 @@ class PictureNote extends StatelessWidget {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 420),
               child: Text(
-                translate(note),
+                [
+                  translate(note),
+                  if (takesInput)
+                    translate(
+                        'Mouse and keyboard still reach the other computer.'),
+                ].join(' '),
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: Colors.white, fontSize: 15),
               ),
@@ -650,7 +660,8 @@ class PictureNotice extends StatelessWidget {
         final notes = ffi.ffiModel.pictureNotes;
         final display = ffi.ffiModel.pi.currentDisplay;
         return notes.containsKey(display) && display != kAllDisplayValue
-            ? PictureNote(notes, display)
+            ? PictureNote(notes, display,
+                takesInput: ffi.ffiModel.takesInput)
             : const SizedBox.shrink();
       }),
     );

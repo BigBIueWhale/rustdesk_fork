@@ -452,6 +452,10 @@ class FfiModel with ChangeNotifier {
   bool get isPeerLinux => _pi.platform == kPeerPlatformLinux;
 
   bool get viewOnly => _viewOnly;
+
+  /// Whether what is typed and clicked here goes to the remote computer.
+  bool get takesInput =>
+      parent.target?.connType == ConnType.defaultConn && keyboard && !viewOnly;
   bool get showMyCursor => _showMyCursor;
 
   set inputBlocked(v) {

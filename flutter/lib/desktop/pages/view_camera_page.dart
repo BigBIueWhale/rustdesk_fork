@@ -724,7 +724,8 @@ class _ImagePaintState extends State<ImagePaint> {
                       isViewOriginal ? FilterQuality.none : FilterQuality.low,
                 )),
             if (curDisplay == kAllDisplayValue)
-              PictureNote(ffiModel.pictureNotes, i),
+              PictureNote(ffiModel.pictureNotes, i,
+                  takesInput: ffiModel.takesInput),
           ]),
         ));
       }

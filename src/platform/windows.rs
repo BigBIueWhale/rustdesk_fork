@@ -127,8 +127,10 @@ use windows::{
         System::Threading::{
             CreateEventW, OpenProcess as WinOpenProcess, OpenProcessToken as WinOpenProcessToken,
             QueryFullProcessImageNameW as WinQueryFullProcessImageNameW,
+            TerminateProcess as WinTerminateProcess, WaitForSingleObject as WinWaitForSingleObject,
             INFINITE as WINDOWS_INFINITE,
             PROCESS_QUERY_LIMITED_INFORMATION as WIN_PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_SYNCHRONIZE as WIN_PROCESS_SYNCHRONIZE, PROCESS_TERMINATE as WIN_PROCESS_TERMINATE,
         },
         System::IO::{CancelIoEx, GetOverlappedResultEx, OVERLAPPED},
         UI::Shell::{
@@ -159,6 +161,7 @@ mod server_page;
 mod held_files;
 #[path = "../../libs/portable/src/pending.rs"]
 mod pending;
+pub(crate) mod removal;
 pub(crate) mod trial;
 mod wallpaper;
 pub use self::wallpaper::WallPaperRemover;
@@ -5155,30 +5158,33 @@ pub fn is_process_running_as_system(process_id: DWORD) -> ResultType<bool> {
 }
 
 fn open_process_executable_path(process_id: DWORD) -> ResultType<(WinHandleGuard, PathBuf)> {
+    let process = WinHandleGuard::new(
+        unsafe { WinOpenProcess(WIN_PROCESS_QUERY_LIMITED_INFORMATION, false, process_id) }
+            .map_err(|e| anyhow!("Failed to open process {}: {}", process_id, e))?,
+    )?;
+    let path = executable_path_of(&process)
+        .map_err(|e| anyhow!("Failed to query process {} image path: {}", process_id, e))?;
+    Ok((process, path))
+}
+
+/// The handle has to allow `PROCESS_QUERY_LIMITED_INFORMATION`.
+fn executable_path_of(process: &WinHandleGuard) -> ResultType<PathBuf> {
     const PROCESS_IMAGE_PATH_BUFFER_LEN: usize = 32 * 1024;
+    let mut buffer = vec![0u16; PROCESS_IMAGE_PATH_BUFFER_LEN];
+    let mut length = PROCESS_IMAGE_PATH_BUFFER_LEN as u32;
     unsafe {
-        let process = WinHandleGuard::new(
-            WinOpenProcess(WIN_PROCESS_QUERY_LIMITED_INFORMATION, false, process_id)
-                .map_err(|e| anyhow!("Failed to open process {}: {}", process_id, e))?,
-        )?;
-        let mut buffer = vec![0u16; PROCESS_IMAGE_PATH_BUFFER_LEN];
-        let mut length = PROCESS_IMAGE_PATH_BUFFER_LEN as u32;
         WinQueryFullProcessImageNameW(
             process.get(),
             windows::Win32::System::Threading::PROCESS_NAME_FORMAT(0),
             windows::core::PWSTR(buffer.as_mut_ptr()),
             &mut length,
-        )
-        .map_err(|e| anyhow!("Failed to query process {} image path: {}", process_id, e))?;
-        if length == 0 {
-            bail!(
-                "Failed to query process {} image path: empty result",
-                process_id
-            );
-        }
-        buffer.truncate(length as usize);
-        Ok((process, PathBuf::from(OsString::from_wide(&buffer))))
+        )?;
     }
+    if length == 0 {
+        bail!("empty result");
+    }
+    buffer.truncate(length as usize);
+    Ok(PathBuf::from(OsString::from_wide(&buffer)))
 }
 
 pub fn get_process_executable_path(process_id: DWORD) -> ResultType<PathBuf> {

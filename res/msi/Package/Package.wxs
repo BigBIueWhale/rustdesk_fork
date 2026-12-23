@@ -38,6 +38,10 @@
 			<!-- Then the service runs, and the computer can be reached. This looks at it for a quarter of a minute, while there is still
 				a way back. -->
 			<Custom Action="Watch" After="RemoveExistingProducts" Condition="WIX_UPGRADE_DETECTED AND NOT Installed AND NOT REMOVE" />
+			<!-- A removal ends no program, so the tray icon of every session would stay until Windows starts again, and the folder
+				for good. Not for an update, which removes the version before: a later package runs that step and has no limit
+				over it. -->
+			<Custom Action="EndPrograms" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
 			<!-- The version before has a rule of the same name. If something fails behind this step, the way back deletes it. -->
 			<Custom Action="Wix4SchedFirewallExceptionsInstall_X64" After="Watch" Condition="VersionNT &gt;= 600" />
 
@@ -52,7 +56,7 @@
 			go through a small program of this package that ends one that does not end by itself (libs/msi_guard). Safeguard runs
 			the installed version, whatever it is and does: the update then goes on without the task. Trial and Watch run the new
 			one: a version that does not end them fails, and the one before comes back. No step of this package may run a program
-			while the package is removed, because a later package runs those of this one and has no limit over them. -->
+			while the package is removed for an update, because the later package runs it and has no limit over it. -->
 		<Binary Id="Guard" SourceFile="$(var.GuardFile)" />
 		<CustomAction Id="Safeguard" BinaryRef="Guard" ExeCommand="&quot;[App.InstallFolder]$(var.Product).exe&quot; --trial prepare [ProductCode] $(var.ForkVersion)" Execute="deferred" Impersonate="no" Return="ignore" />
 		<!-- Any failure of the installed version is ignored, because this update may be what repairs it. It refuses an update by a
@@ -60,6 +64,7 @@
 		<CustomAction Id="Refused" Directory="App.InstallFolder" ExeCommand="&quot;[System64Folder]cmd.exe&quot; /d /c if exist &quot;[App.InstallFolder]update-refused&quot; (del &quot;[App.InstallFolder]update-refused&quot; &amp; exit 1)" Execute="deferred" Impersonate="no" Return="check" />
 		<CustomAction Id="Trial" BinaryRef="Guard" ExeCommand="&quot;[App.InstallFolder]$(var.Product).exe&quot; --trial" Execute="deferred" Impersonate="no" Return="check" />
 		<CustomAction Id="Watch" BinaryRef="Guard" ExeCommand="&quot;[App.InstallFolder]$(var.Product).exe&quot; --trial service" Execute="deferred" Impersonate="no" Return="check" />
+		<CustomAction Id="EndPrograms" BinaryRef="Guard" ExeCommand="&quot;[App.InstallFolder]$(var.Product).exe&quot; --before-removal" Execute="deferred" Impersonate="no" Return="ignore" />
 		<UI>
 			<ProgressText Action="Trial" Message="!(loc.Trial)" />
 			<ProgressText Action="Watch" Message="!(loc.Watch)" />

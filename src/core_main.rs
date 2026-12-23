@@ -309,14 +309,15 @@ pub fn core_main() -> Option<Vec<String>> {
     }
     #[cfg(windows)]
     {
-        use crate::platform::windows::trial;
+        use crate::platform::windows::{removal, trial};
         let arguments: Vec<_> = std::env::args_os().skip(1).collect();
         let arguments: Vec<_> = arguments.iter().map(|argument| argument.to_str().unwrap_or_default()).collect();
-        // Windows Installer calls these during an update.
+        // Windows Installer calls these during an update and a removal.
         let code = match arguments[..] {
             ["--trial", "prepare", new_product, new_version] => Some(trial::prepare_update(new_product, new_version)),
             ["--trial"] => Some(trial::run()),
             ["--trial", "service"] => Some(trial::watch_service()),
+            ["--before-removal"] => Some(removal::end_programs()),
             _ => None,
         };
         if let Some(code) = code {

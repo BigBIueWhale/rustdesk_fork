@@ -337,7 +337,11 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
 - A decoder that hangs for ten seconds is replaced, three times at most; then the display says so. (tested)
 - A display that is watched and gets no new picture is covered, with a line on it that says why and goes away with the next picture: no
   memory here or at the host, a screen that the host cannot read, a decoder that hangs, or for three seconds nobody knows why. An
-  old picture that stands still would look alive. A screen that rests is not covered. (tested, not yet used)
+  old picture that stands still would look alive, and a viewer cannot tell a capture that has failed from a screen that rests. So
+  the capture of the host notes each answer, also "nothing has changed", and the session, which does not wait for it, tells the
+  viewer about one that has only failed or not answered for three seconds. The viewer asks for a picture again after 5, 10, 20, 40
+  and then every 60 seconds. (tested, not yet used) Not covered: a host of version hardened.6 or older says this for few
+  reasons or none. And an encoder that takes pictures and gives none, without an error, counts as one that works.
 - What is copied, a large clip or the content of pasted files, goes in pieces of 64 KiB, and only as much of it is on the line as
   waits there for some 40 ms. Pictures and input go between the pieces. (simulated: at 10 Mbit/s a key waits 0.12 s at most, and
   the copy uses nine tenths of the line; used: a picture of 8 MB copied beside a video at 10 Mbit/s left 23 pictures a second, and

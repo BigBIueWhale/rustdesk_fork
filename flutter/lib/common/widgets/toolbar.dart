@@ -6,11 +6,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
+import 'package:flutter_hbb/common/widgets/system_password_dialog.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge.dart' show FfiException;
 import 'package:get/get.dart';
 
 // R-X12 / R-G8 (§19): the Wayland-keyboard prompt machinery is excised. The fork is X11-pinned, so
@@ -111,9 +113,27 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
           ClipboardData? data = await Clipboard.getData(Clipboard.kTextPlain);
           // The session may have ended or changed while the clipboard was read.
           if (data != null && data.text != null && canType()) {
-            bind.sessionInputString(
-                sessionId: sessionId, value: data.text ?? "");
+            try {
+              await bind.sessionInputString(
+                  sessionId: sessionId, value: data.text ?? "");
+            } on FfiException catch (error) {
+              showToast(translate(error.message.split('\n').first));
+            }
           }
+        }));
+  }
+  if (isDefaultConn && pi.platform != kPeerPlatformAndroid && canType()) {
+    v.add(TTextMenu(
+        child: Text(translate('Type system password')),
+        trailingIcon: IconButton(
+            tooltip: translate('Password of the remote system'),
+            icon: const Icon(Icons.edit, size: 18),
+            onPressed: () {
+              if (isMobile && Navigator.canPop(context)) Navigator.pop(context);
+              if (canType()) showSystemPasswordDialog(sessionId, ffi.dialogManager);
+            }),
+        onPressed: () {
+          if (canType()) typeSystemPassword(sessionId, ffi.dialogManager);
         }));
   }
   // reset canvas

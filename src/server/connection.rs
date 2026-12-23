@@ -2439,6 +2439,14 @@ fn validate_mouse_input(event: &MouseEvent) -> ResultType<usize> {
     validate_input_size(protobuf_input_size(event)?)
 }
 
+/// A whole text has no release. Viewers up to hardened.6 do not say that it goes down, and nothing would be typed.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn a_text_goes_down(event: &mut KeyEvent) {
+    if matches!(event.union, Some(key_event::Union::Seq(_))) && event.mode == KeyboardMode::Legacy.into() {
+        event.down = true;
+    }
+}
+
 fn validate_key_input(event: &KeyEvent) -> ResultType<usize> {
     if event.modifiers.len() > INPUT_MODIFIER_MAX_ENTRIES {
         bail!("keyboard input has too many modifiers");
@@ -3640,8 +3648,14 @@ mod desktop_input_queue_tests {
         assert!(validate_key_input(&key).is_err());
         assert!(validate_pointer_input(&pointer).is_err());
 
+        // A viewer of hardened.6 sends a text like this. The release of a key stays one.
         let mut sequence = KeyEvent::new();
         sequence.set_seq("x".repeat(INPUT_KEY_SEQUENCE_MAX_BYTES));
+        a_text_goes_down(&mut sequence);
+        let mut release = KeyEvent::new();
+        release.set_chr('x'.into());
+        a_text_goes_down(&mut release);
+        assert!(sequence.down && !release.down);
         assert!(validate_key_input(&sequence).is_ok());
         sequence.set_seq("x".repeat(INPUT_KEY_SEQUENCE_MAX_BYTES + 1));
         assert!(validate_key_input(&sequence).is_err());
@@ -9823,11 +9837,12 @@ impl Connection {
                     }
                 }
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                Some(message::Union::KeyEvent(me)) => {
+                Some(message::Union::KeyEvent(mut me)) => {
                     if self.is_authed_view_camera_conn() {
                         return true;
                     }
                     if self.is_authed_remote_conn() && self.peer_keyboard_enabled() {
+                        a_text_goes_down(&mut me);
                         if SpecialKeyState::action(&me).is_some() {
                             if let Err(err) = self.input_special_key(me) {
                                 log::warn!(

@@ -415,15 +415,15 @@ async fn recv_voice_call_audio(voice_call: &mut Option<VoiceCallAudio>) -> Optio
     std::future::pending().await
 }
 
-// R-S11ed: this is the sole owner of the delayed OS-password sequence admitted by one
+// R-S11ed: this is the sole owner of the delayed click for a picture that was admitted by one
 // Remote/network round. Normal replacement and final teardown abort and await the exact task;
 // hard-drop still aborts it, and the task carries only that Remote's exact sender.
 #[derive(Default)]
-struct OwnedInputOsPasswordTask {
+struct OwnedWakingClickTask {
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
-impl OwnedInputOsPasswordTask {
+impl OwnedWakingClickTask {
     async fn replace<F>(&mut self, future: F)
     where
         F: std::future::Future<Output = ()> + Send + 'static,
@@ -441,13 +441,13 @@ impl OwnedInputOsPasswordTask {
             Ok(()) => {}
             Err(err) if err.is_cancelled() => {}
             Err(err) => {
-                log::error!("OS-password input task failed: {err}");
+                log::error!("the click for a picture failed: {err}");
             }
         }
     }
 }
 
-impl Drop for OwnedInputOsPasswordTask {
+impl Drop for OwnedWakingClickTask {
     fn drop(&mut self) {
         if let Some(task) = self.task.take() {
             task.abort();
@@ -794,7 +794,7 @@ pub struct Remote<T: InvokeUiSession> {
     receiver: ViewerCommandReceiver,
     sender: ViewerCommandSender,
     video_refresh: ViewerVideoRefreshReceiver,
-    input_os_password_task: OwnedInputOsPasswordTask,
+    waking_click_task: OwnedWakingClickTask,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     clipboard_writer: Option<ClipboardWriter>,
     clip_peer: wire::Peer,
@@ -1390,7 +1390,7 @@ impl<T: InvokeUiSession> Remote<T> {
             receiver,
             sender,
             video_refresh,
-            input_os_password_task: Default::default(),
+            waking_click_task: Default::default(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             clipboard_writer: None,
             clip_peer: Default::default(),
@@ -2509,7 +2509,7 @@ impl<T: InvokeUiSession> Remote<T> {
         if let Some(attempt) = &self.recording {
             attempt.stop();
         }
-        self.input_os_password_task.stop_and_join().await;
+        self.waking_click_task.stop_and_join().await;
         let mut workers = Vec::with_capacity(self.video_threads.len());
         if let Some(mut voice_call_audio) = self.voice_call_audio.take() {
             voice_call_audio.stop();
@@ -2794,13 +2794,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     .handle_login_from_ui(password, remember, peer)
                     .await;
             }
-            Data::InputOsPassword { password, activate } => {
-                let sequence =
-                    client::prepare_input_os_password_sequence(password, activate, &self.handler);
-                let sender = self.sender.clone();
-                self.input_os_password_task
-                    .replace(client::run_input_os_password_sequence(sequence, sender))
-                    .await;
+            Data::WakingClick => {
+                let click = client::prepare_waking_click(&self.handler);
+                self.waking_click_task.replace(client::run_waking_click(click, self.sender.clone())).await;
             }
             #[cfg(all(target_os = "windows", not(feature = "flutter")))]
             Data::ToggleClipboardFile => {
@@ -6485,18 +6481,14 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn r_s11e148_os_password_input_is_cancelled_and_joined_before_round_replacement() {
-        let mut owner = OwnedInputOsPasswordTask::default();
+    async fn r_s11e148_waking_click_is_cancelled_and_joined_before_round_replacement() {
+        let mut owner = OwnedWakingClickTask::default();
         let (old_sender, mut old_receiver) = client::viewer_command_channel();
         let (replacement_sender, mut replacement_receiver) = client::viewer_command_channel();
 
         owner
-            .replace(client::run_input_os_password_sequence(
-                client::prepare_input_os_password_sequence(
-                    "test-password".to_owned(),
-                    true,
-                    &InputSequenceTestInterface::default(),
-                ),
+            .replace(client::run_waking_click(
+                client::prepare_waking_click(&InputSequenceTestInterface::default()),
                 old_sender,
             ))
             .await;

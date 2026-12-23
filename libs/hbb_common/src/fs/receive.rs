@@ -1363,18 +1363,16 @@ mod tests {
         let target = dir.file("file");
         interrupt(&target);
         let folder = Folder::open(&dir.0, Path::new(""), false, None).unwrap();
-        let is_done = AtomicBool::new(false);
+        let looks = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|scope| {
-            scope.spawn(|| while !is_done.load(Ordering::Relaxed) {
+            let looking = scope.spawn(|| while looks.fetch_add(1, Ordering::Relaxed) < 5000 {
                 remove_leftovers(&folder, OsStr::new("other"), SystemTime::now()).unwrap();
             });
-            let failure = (0..500).find_map(|attempt| {
+            while !looking.is_finished() {
                 let found = inspect(&target, &DIGEST, None).unwrap().0;
                 let resumed = Incoming::resume(&target, &DIGEST, 3);
-                (found != 3 || resumed.is_err()).then(|| (attempt, found, resumed.err()))
-            });
-            is_done.store(true, Ordering::Relaxed);
-            assert!(failure.is_none(), "{failure:?}");
+                assert!(found == 3 && resumed.is_ok(), "{} {:?}", found, resumed);
+            }
         });
         assert_eq!(dir.names().len(), 1);
         // The program was killed when the whole file was here and had its old time, but not its name.

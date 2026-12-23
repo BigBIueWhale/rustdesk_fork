@@ -1895,6 +1895,62 @@ mod windows_machine_config {
             assert_eq!(components.len(), 3);
             assert!(decompose(Path::new(r"\\server\share\RustDesk\config")).is_err());
         }
+
+        fn security_of(path: &Path) -> super::super::WindowsObjectSecurity {
+            let mut options = std::fs::OpenOptions::new();
+            options.access_mode(READ_CONTROL).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+            let file = options.open(path).expect("open to read the access rights");
+            windows_config_acl::object_security(file.as_raw_handle() as HANDLE).expect("read the access rights")
+        }
+
+        /// What `secure_directory` finds at the name: a junction that leads elsewhere, or a folder that others could
+        /// have filled. Run by an administrator, who makes all of it; no other account takes part.
+        #[test]
+        fn what_has_the_name_of_a_folder_of_ours_is_moved_aside_untouched() {
+            let base = std::env::temp_dir().join(format!("secure-{}", crate::uuid::Uuid::new_v4().simple()));
+            std::fs::create_dir(&base).unwrap();
+            let target = base.join("target");
+            std::fs::create_dir(&target).unwrap();
+            std::fs::write(target.join("kept"), b"of the target").unwrap();
+            let target_before = security_of(&target);
+            for (name, is_junction) in [("junction", true), ("folder", false)] {
+                let path = base.join(name);
+                if is_junction {
+                    let made = std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"])
+                        .arg(&path).arg(&target).output().unwrap();
+                    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+                } else {
+                    std::fs::create_dir(&path).unwrap();
+                    std::fs::write(path.join("planted"), b"of the folder").unwrap();
+                }
+                let components = pin_components(&base, false).unwrap();
+                let parent = last_handle(&components).unwrap();
+                let secured = secure_directory(parent, &component_wide(OsStr::new(name)).unwrap(), &path,
+                    owned_directory_access(), SHARE_ALL, Contents::Trusted, UserListing::Denied).unwrap();
+                assert!(secured.replaced, "{name}");
+                let security = windows_config_acl::object_security(secured.handle.as_raw_handle() as HANDLE).unwrap();
+                assert!(security.is_private_directory(UserListing::Denied), "{name}: {security:?}");
+                drop((secured, components));
+                // The new folder is empty, and what was there lies beside it as it was.
+                assert_eq!(std::fs::read_dir(&path).unwrap().count(), 0, "{name}");
+                let prefix = format!("{name}.untrusted.");
+                let aside: Vec<_> = std::fs::read_dir(&base).unwrap().map(|entry| entry.unwrap().path())
+                    .filter(|entry| entry.file_name().unwrap().to_string_lossy().starts_with(&prefix)).collect();
+                assert_eq!(aside.len(), 1, "{name}");
+                let metadata = std::fs::symlink_metadata(&aside[0]).unwrap();
+                assert_eq!(metadata.file_type().is_symlink(), is_junction, "{name}");
+                if is_junction {
+                    assert_eq!(std::fs::read(target.join("kept")).unwrap(), b"of the target");
+                    assert_eq!(security_of(&target), target_before, "the access rights of the target");
+                    std::fs::remove_dir(&aside[0]).unwrap();
+                } else {
+                    assert_eq!(std::fs::read(aside[0].join("planted")).unwrap(), b"of the folder");
+                    std::fs::remove_dir_all(&aside[0]).unwrap();
+                }
+                std::fs::remove_dir(&path).unwrap();
+            }
+            std::fs::remove_dir_all(&base).unwrap();
+        }
     }
 }
 

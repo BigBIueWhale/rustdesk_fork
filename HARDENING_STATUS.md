@@ -380,8 +380,8 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
 - Beside a paste the pictures get up to a third of the line. (used: 8 to 15 a second at 4 Mbit/s, and a letter that is typed is there
   after 0.4 seconds) The quality falls only if pictures have to wait and use a real part of the line, and then comes back to what it was
   before the paste. If one of two viewers pastes, the rate for both follows what his line takes. (used)
-- When the network has room again, the quality is back within ten seconds, also if somebody only reads or types. A new viewer does not
-  begin with the quality that a dead one has left. (tested, not yet used)
+- When the network has room again, the quality is back within ten seconds, also if somebody only reads or types, and as far as the line
+  is known to carry it. A new viewer does not begin with the quality that a dead one has left. (tested, not yet used)
 - Open: on a line of 1 Mbit/s one piece of a paste takes half a second, and a letter that is typed beside it 1 to 2 seconds. If the
   paste goes from the viewer to the host, the answers behind it look like a bad network: 7 to 9 pictures a second at 4 Mbit/s, and some
   4 at 2 Mbit/s or less. (used, except for the last number, which is simulated)

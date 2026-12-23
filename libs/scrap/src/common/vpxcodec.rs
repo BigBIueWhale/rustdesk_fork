@@ -56,6 +56,10 @@ pub struct VpxEncoder {
     /// How many pictures the encoder has seen since the last key frame.
     since_key: usize,
     budget: Budget,
+    /// How many usual pictures there were since the last part, while `is_usual` is not set.
+    followers: u32,
+    /// The quantizer of the last usual pictures, on average.
+    ordinary: f64,
     blocks: Blocks,
 }
 
@@ -128,6 +132,8 @@ struct Encoded {
     bytes: usize,
 }
 
+/// After a part, so many usual pictures are no finer than those before it. Then libvpx knows again what they cost.
+const FOLLOWERS: u32 = 10;
 /// So long pictures may be left out.
 const LEFT_OUT_MS: i64 = 1_000;
 /// So many pictures before a regular key frame no part begins. The encoders do not count alike.
@@ -402,6 +408,8 @@ impl EncoderApi for VpxEncoder {
                     is_behind: false,
                     since_key: 0,
                     budget: Budget { bits: f64::from(c.rc_target_bitrate * c.rc_buf_initial_sz), at: 0 },
+                    followers: 0,
+                    ordinary: 0.0,
                     blocks: Blocks::new(config.width as _, config.height as _),
                 })
             }
@@ -479,14 +487,27 @@ impl VpxEncoder {
         let usual = self.usual;
         self.budget.earns(&usual, ms);
         if !self.is_usual {
-            self.set_active(None)?;
-            self.configure(&self.budget.returns(&usual))?;
+            // From the part libvpx has learned that a fine picture costs little. The next ones would be far too fine and too large, and
+            // many after them left out.
+            let mut c = usual;
+            c.rc_min_quantizer = c.rc_min_quantizer.max((self.ordinary - 1.0).max(0.0) as _).min(c.rc_max_quantizer);
+            match self.followers {
+                0 => {
+                    self.set_active(None)?;
+                    self.configure(&self.budget.returns(&c))?;
+                }
+                1 => self.configure(&c)?,
+                _ => {}
+            }
         }
         let begun = Instant::now();
         let encoded = self.encode_frame(picture, ms)?;
         if !self.is_usual {
-            self.configure(&usual)?;
-            self.is_usual = true;
+            self.followers += 1;
+            if self.followers >= FOLLOWERS {
+                self.configure(&usual)?;
+                self.is_usual = true;
+            }
         }
         let Some(encoded) = encoded else {
             self.left_out_since.get_or_insert(ms);
@@ -502,6 +523,7 @@ impl VpxEncoder {
         }
         let mut quantizer: c_int = 0;
         call_vpx!(vpx_codec_control_(&mut self.ctx, VP8E_GET_LAST_QUANTIZER_64 as _, &mut quantizer,));
+        self.ordinary = if self.ordinary == 0.0 { quantizer.into() } else { self.ordinary * 0.9 + f64::from(quantizer) * 0.1 };
         Ok(Some(self.sent_whole(encoded, picture, quantizer as _, ms)))
     }
 
@@ -563,6 +585,7 @@ impl VpxEncoder {
         c.rc_dropframe_thresh = 0;
         c.rc_target_bitrate = c.rc_target_bitrate.max(200_000);
         self.is_usual = false;
+        self.followers = 0;
         self.set_active(part)?;
         self.configure(&c)?;
         self.encode_frame(picture, ms)

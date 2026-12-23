@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
@@ -116,6 +117,31 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       expect(sent, ['\r']);
     });
+
+    testWidgets('Ctrl+A reaches the program, and Ctrl+Shift+V pastes', (tester) async {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform,
+          (call) async => call.method == 'Clipboard.getData' ? {'text': 'copied'} : null);
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      await open(tester);
+      Future<void> press(LogicalKeyboardKey key, {bool shift = false}) async {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendKeyEvent(key);
+        if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pumpAndSettle();
+      }
+
+      await press(LogicalKeyboardKey.keyA);
+      expect(sent, ['\x01']);
+      sent.clear();
+      await press(LogicalKeyboardKey.keyV);
+      await press(LogicalKeyboardKey.keyV, shift: true);
+      expect(sent, ['copied', 'copied']);
+      sent.clear();
+      await press(LogicalKeyboardKey.keyA, shift: true);
+      expect(sent, isEmpty);
+    }, variant: TargetPlatformVariant({TargetPlatform.windows, TargetPlatform.linux}));
 
     testWidgets('a program that knows pastes gets them without a question',
         (tester) async {

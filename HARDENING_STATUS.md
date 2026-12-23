@@ -22,7 +22,8 @@ computers and in an emulator. Nobody has used it on real devices yet. macOS and 
 | --- | --- | --- | --- |
 | Linux, x86_64, Xorg | used | used | A Debian package. Two builds from the same source are equal. |
 | Linux, Wayland | used with GNOME 46 to 50 and Plasma 6.6 | used with Plasma 6.6, read with GNOME | In the same package. Never tried with a real graphics card. See "Linux". |
-| Windows 11, x86_64 | used | used | A setup program and an MSI, without a signature. Two builds from the same source are equal. Windows 10 not tried. |
+| Windows 11, x86_64 | used | used | A setup program and an MSI, without a signature. Two builds from the same source are equal. |
+| Windows 10 22H2, x86_64 | used | used, with a Linux host | The same files. |
 | Android, arm64 | used in emulators with Android 11, 14 and 16; the arm64 code itself on 11 and 14, translated | the same, arm64 on 14 | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
 | macOS | read | read | The source is kept in step. No computer to build it on. |
 | iOS | not offered | read | As macOS. |
@@ -413,11 +414,12 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   after 0.4 seconds) The quality falls only if pictures have to wait and use a real part of the line, and then comes back to what it was
   before the paste. If one of two viewers pastes, the rate for both follows what his line takes. (used)
 - When the network has room again, the quality is back within ten seconds, also if somebody only reads or types, and as far as the line
-  is known to carry it. A new viewer does not begin with the quality that a dead one has left. (tested, not yet used)
+  is known to carry it. A new viewer does not begin with the quality that a dead one has left. (used)
 - The pieces of a paste are as large as the line carries in a seventh of a second, between 8 and 64 KiB. So a letter that is typed beside
-  it at 1 Mbit/s is there after 0.3 seconds. (simulated) An upload leaves 11 to 17 pictures a second at 4 Mbit/s, and with pieces of 64 KiB
-  there were 7 to 9. (used) With a peer up to 1.4.7-hardened.6 the pieces have 64 KiB, and that letter takes 1 to 2 seconds.
-- Open: beside a film at 1 Mbit/s a paste gets about half of the line, and beside one with large pictures a third. (simulated)
+  it at 1 Mbit/s is there after 0.3 seconds. (simulated) With a peer up to 1.4.7-hardened.6 the pieces have 64 KiB, and that letter takes
+  1 to 2 seconds.
+- Open: beside a film at 1 Mbit/s a paste gets less of the line than the film. (used) And if the paste goes from the viewer to the host, the
+  answers behind it look like a bad network: 7 to 9 pictures a second at 4 Mbit/s. (used)
 - The viewer decodes only the displays that its windows show.
 - A viewer whose decoder or window is slower than the line gets no queue: it tells the host which pictures its decoder has taken, and
   the host lets no more wait there than it takes in a round trip. The decoder waits until the window has taken the last picture, so a
@@ -467,7 +469,8 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   connecting no longer slows down the whole session. (measured on a PC)
 - What rests becomes as sharp as the quality setting allows, after 0.3 seconds. Only what is coarse goes again, in parts that the slowest
   viewer's line carries in a tenth of a second, and then the line is free for as long, so a letter does not wait behind a page. A page of
-  small text takes 270 KB at 1080p and up to 740 KB at 4K for that. (tested with the real encoders and decoders, not yet used)
+  small text takes 270 KB at 1080p and up to 740 KB at 4K for that. (measured with the encoders; used at 1 and 4 Mbit/s, also beside a paste:
+  one second after the last letter a page of text has no visible difference from the original, and a film costs no more than before)
 - An area of one color stays even within 3 levels when the picture changes, also in a coarse key frame. (tested with our own libvpx)
 - After a huge picture the next ones are left out for a second at most, and a picture that is larger than the viewers take is replaced by a
   coarser one. (tested)
@@ -673,7 +676,15 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 - A drive may be slower than the line. The computer that receives goes on answering while it saves, takes no more than some
   megabytes ahead, and a cancellation works at once. A large file goes to the drive while it arrives, so the progress is
   what is saved. (used on Linux and Windows with a drive of 3 MB/s, uploads and downloads) The process that has administrator rights on
-  Windows works in the same way. (tested on Linux, not yet used with a slow drive or a power cut)
+  Windows works in the same way, and ends with its window. (used with 3,900 files in both directions, a power cut, and a drive of
+  0.5 MB/s whose window was closed and opened again while the former process still saved)
+- Sticks with FAT32, exFAT and NTFS in a Windows host, also with administrator rights: both directions, a power cut, deleting, and a
+  stick on which there is nothing at all. (used with Windows 11; what Windows 10 answers for FAT was written down there and is tested)
+- Network drives in a Windows host, as a letter and as `\\server\share`, both directions. (used with Samba: 13 ms for each small file
+  next to the server, and 0.5 s if each answer of the server takes 20 ms)
+- If the drive with the files is pulled out while they are sent, the transfer ends with an error that says so. If some of the files were
+  removed meanwhile, the end says how many, also with an older computer on the other side. (used with a stick in Linux that sends to
+  Windows, and with one in an older Windows host; a present Windows host is only tested)
 - Two files whose names differ only in their case both arrive on a drive that does not tell them apart, such as many network
   drives: one of them gets a number, and the end of the transfer says so. (used with ext4 without case, not with a network drive)
 - Versions up to hardened.5 can be on the other side. They go file by file as before, and begin an interrupted file anew.
@@ -691,11 +702,11 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
   not yet used)
 - A name that the receiving system does not allow is changed, also in a paste: `12:30.log` becomes `12_30.log`. Files that
   would then share a name are numbered. The job list says at the end what was changed. Only a name that leaves the chosen
-  folder ends the item. (tested on Linux for both systems, not yet used)
+  folder ends the item. (used from Linux to Windows, by the file window and by a paste in the Explorer; tested for both systems)
 - A drive that refuses names although the system does not, such as a stick with FAT on Linux or Android, gets the names that
   Windows would get, and `README` beside `readme` is numbered there. (tested, not yet used)
 - A link inside of a folder brings the file or the folder that it leads to, wherever that is. A folder is copied once: a link to
-  one that is copied anyway, or that leads back up or nowhere, is named at the end. (tested, not yet used)
+  one that is copied anyway, or that leads back up or nowhere, is named at the end. (used from Linux to Windows)
 - A host can only list the folders that the viewer has asked for, and a list of deep paths, of files without names or of more
   than a million files does not fill the viewer's memory. (tested)
 - Large folders are sorted by name, date, type or size without a pause. The newest and the largest come first. (tested)
@@ -711,7 +722,8 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 - File names from the other computer are shown as they are. Characters that turn the direction of writing can disguise the ending of
   a name.
 - When the cancellation of a transfer fails, the button does nothing visible.
-- Never run: shares on Windows, NFS, shared storage on Android, macOS.
+- Never run: sticks with Windows 10, NFS, shared storage on Android, macOS.
+- If the window shows "This PC" of a Windows host, what is sent there lands in `C:\`, and nothing says so.
 - *Still refused, on purpose:* on Windows, a process with administrator rights does not follow a link that other accounts can
   change, if it leads to a directory that they cannot change; the user himself counts as another one, because his programs
   without these rights have the same account. On Unix, root does not follow another user's link to a directory
@@ -758,8 +770,11 @@ with errors that are shown and can be repeated, all languages, right to left as 
 
 - On Windows, a session window that is still closing gets an error when it calls the main window after the engine of that one has ended. (used:
   36 closed terminals without a crash; before, about every fifth one crashed after its end)
+- In the terminal, Ctrl+A reaches the program there, Ctrl+Shift+A marks everything, and Ctrl+Shift+V pastes like Ctrl+V. (used on Windows 11)
+- "Insert lock" and "Ctrl + Alt + Del" work as often as somebody chooses them, also from older viewers. (used from Linux to Windows 11, Ctrl +
+  Alt + Del twice and then the lock; before, each of them worked once in a connection)
 - A link, or another start from the command line while the program runs, is asked about in the main window, also on Windows. That one comes
-  forward for it, without taking the keyboard. (tested)
+  forward for it, also over a session in full screen, without taking the keyboard. (used on Windows 11, with `--terminal` and with a link)
 
 **Open.**
 
@@ -972,9 +987,13 @@ the account of the login screen, for example `gdm-greeter`, and replaces it when
 
 **Open.** In this order:
 
-1. Not tried yet: sound to the Windows computer, recording on it, unplugging the last monitor, Windows 10,
-   and a real graphics card.
-2. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
+1. Not tried yet: sound to the Windows computer, recording on it, unplugging the last monitor, a real graphics card, and Windows 10 as the
+   viewer of another Windows computer.
+2. After the program was removed, its tray icon goes on until Windows restarts, and an empty folder stays. Nothing in `res/msi` ends that
+   process. (seen on Windows 10)
+3. If the file window shows "This PC" on one side and files are sent there, they land in `C:\` without a word (`sendFiles` in
+   `flutter/lib/models/file_model.dart`). It should ask for a drive first.
+4. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
 
 Known limits:
 

@@ -3478,9 +3478,9 @@ async fn handle_read_jobs_tick(
         Ok(None) => {}
         Err(err) => {
             let file_num = job.file_num();
-            let skipped = job.skip_failed_file(&err);
-            let continues = skipped.is_some();
-            let error = skipped.unwrap_or_else(|| fs::explain(&err, fs::Task::Read));
+            let skipped = job.skip_failed_file(&err).await;
+            let continues = skipped.is_ok();
+            let error = skipped.unwrap_or_else(|error| error);
             let log = serialize_transfer_job(job, false, false, &error);
             responder.send(ipc::CmFileResponseKind::ReadError {
                 id: job.id,
@@ -3500,9 +3500,9 @@ async fn handle_read_jobs_tick(
     let (response, job_log) = match job.read().await {
         Err(err) => {
             let file_num = job.file_num();
-            let skipped = job.skip_failed_file(&err);
-            let continues = skipped.is_some();
-            let error = skipped.unwrap_or_else(|| fs::explain(&err, fs::Task::Read));
+            let skipped = job.skip_failed_file(&err).await;
+            let continues = skipped.is_ok();
+            let error = skipped.unwrap_or_else(|error| error);
             let log = serialize_transfer_job(job, false, false, &error);
             (
                 ipc::CmFileResponseKind::ReadError {

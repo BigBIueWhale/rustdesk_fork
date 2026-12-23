@@ -55,8 +55,9 @@ fn an_encoder_takes_only_what_it_uses_and_gives_it_back() {
                 assert!(encoded > 0 && used < most, "{codec:?} i444={i444} noise={noise}: {encoded} frames, {used} MiB");
             }
             drop((encoder, picture));
+            // As the server does when a capture ends.
+            scrap::picture_memory::give_back_to_the_system();
         }
-        scrap::picture_memory::give_back_to_the_system();
         let left = anonymous().saturating_sub(before);
         assert!(left < 40, "{codec:?} leaves {left} MiB");
     }

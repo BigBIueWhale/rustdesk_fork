@@ -109,11 +109,23 @@ use transfer_queue::{NewTransfer, QueuedTransfer, TransferQueue};
 #[derive(Default)]
 struct VideoFrameReceiptTracker {
     last_generation: HashMap<usize, u64>,
+    /// Up to which frame the host knows that the decoder has taken them.
+    told: HashMap<usize, u64>,
 }
 
 impl VideoFrameReceiptTracker {
     fn reset(&mut self) {
         self.last_generation.clear();
+        self.told.clear();
+    }
+
+    /// The last frame of this display that waits for no decoder any more, if `oldest_waiting` still does.
+    fn taken(&mut self, display: usize, oldest_waiting: Option<u64>) -> u64 {
+        let last = self.last_generation.get(&display).copied().unwrap_or(0);
+        let taken = oldest_waiting.map_or(last, |oldest| oldest.saturating_sub(1));
+        let told = self.told.entry(display).or_default();
+        *told = taken.max(*told);
+        *told
     }
 
     fn admit(
@@ -157,6 +169,8 @@ enum VideoReceipts {
 pub(crate) enum ViewerVideoRefreshRequest {
     All,
     Display(usize),
+    /// Not a wish of the user: the decoder cannot go on without one.
+    KeyFrame(usize),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -169,6 +183,8 @@ pub(crate) enum ViewerVideoRefreshAdmissionError {
 struct ViewerVideoRefreshState {
     all: bool,
     displays: VecDeque<usize>,
+    /// None of these is in `displays`.
+    key_frames: VecDeque<usize>,
     closed: bool,
 }
 
@@ -213,6 +229,7 @@ impl ViewerVideoRefreshSender {
                 ViewerVideoRefreshRequest::All => {
                     state.all = true;
                     state.displays.clear();
+                    state.key_frames.clear();
                 }
                 ViewerVideoRefreshRequest::Display(display) => {
                     if !state.all && !state.displays.contains(&display) {
@@ -220,6 +237,15 @@ impl ViewerVideoRefreshSender {
                             return Err(ViewerVideoRefreshAdmissionError::Capacity);
                         }
                         state.displays.push_back(display);
+                        state.key_frames.retain(|other| *other != display);
+                    }
+                }
+                ViewerVideoRefreshRequest::KeyFrame(display) => {
+                    if !state.all && !state.displays.contains(&display) && !state.key_frames.contains(&display) {
+                        if state.key_frames.len() >= MAX_PEER_VIDEO_DISPLAYS {
+                            return Err(ViewerVideoRefreshAdmissionError::Capacity);
+                        }
+                        state.key_frames.push_back(display);
                     }
                 }
             }
@@ -232,6 +258,7 @@ impl ViewerVideoRefreshSender {
                 state.closed = true;
                 state.all = false;
                 state.displays.clear();
+                state.key_frames.clear();
                 Err(ViewerVideoRefreshAdmissionError::Closed)
             }
         }
@@ -245,10 +272,8 @@ impl ViewerVideoRefreshReceiver {
             state.all = false;
             Some(ViewerVideoRefreshRequest::All)
         } else {
-            state
-                .displays
-                .pop_front()
-                .map(ViewerVideoRefreshRequest::Display)
+            let display = state.displays.pop_front().map(ViewerVideoRefreshRequest::Display);
+            display.or_else(|| state.key_frames.pop_front().map(ViewerVideoRefreshRequest::KeyFrame))
         }
     }
 
@@ -274,6 +299,7 @@ impl Drop for ViewerVideoRefreshReceiver {
             state.closed = true;
             state.all = false;
             state.displays.clear();
+            state.key_frames.clear();
         }
         self.wake.close();
     }
@@ -832,6 +858,16 @@ pub struct Remote<T: InvokeUiSession> {
     wanted_displays: HashSet<usize>,
     video_receipts: Option<VideoReceipts>,
     video_frame_receipt_tracker: VideoFrameReceiptTracker,
+    decoder_progress: Arc<tokio::sync::Notify>,
+    /// How many decoders have been left alone because they hung.
+    hung_decoders: usize,
+    /// The displays that are watched and get no new picture.
+    missing_pictures: HashMap<usize, MissingPicture>,
+    /// Why, and when that was said. `None` is about all displays.
+    no_picture_because: HashMap<Option<usize>, (String, std::time::Instant)>,
+    has_shown_pictures: bool,
+    /// For how many seconds a display has lacked memory.
+    lacks_memory_for: usize,
     chroma: Arc<RwLock<Option<Chroma>>>,
     recording: Option<Arc<RecordingAttempt>>,
     recording_changed: Arc<tokio::sync::Notify>,
@@ -1408,6 +1444,12 @@ impl<T: InvokeUiSession> Remote<T> {
             wanted_displays: Default::default(),
             video_receipts: None,
             video_frame_receipt_tracker: Default::default(),
+            decoder_progress: Default::default(),
+            hung_decoders: 0,
+            missing_pictures: Default::default(),
+            no_picture_because: Default::default(),
+            has_shown_pictures: false,
+            lacks_memory_for: 0,
             chroma: Default::default(),
             recording: None,
             recording_changed: Arc::new(tokio::sync::Notify::new()),
@@ -1647,6 +1689,7 @@ impl<T: InvokeUiSession> Remote<T> {
         // One UI object may own multiple network rounds. Exact video identity is scoped to one
         // authenticated connection and must never be inherited by a reconnect.
         self.video_receipts = None;
+        self.no_picture_because.clear();
         self.video_frame_receipt_tracker.reset();
         // Privacy mode ended with the connection that had it.
         let was_privacy_mode_on =
@@ -1747,6 +1790,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 let mut last_recv_time = Instant::now();
                 let mut signals = peer.signals();
                 let mut connected_at = None;
+                let decoder_progress = self.decoder_progress.clone();
                 let mut silence_timer = crate::rustdesk_interval(time::interval(silence::PERIOD));
                 let mut status_timer =
                     crate::rustdesk_interval(time::interval(Duration::new(1, 0)));
@@ -1772,7 +1816,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     let file_clipboard_egress = std::future::pending::<Option<()>>();
                     // Whatever was switched off was handled in an earlier round.
                     if let Err(err) = self.recheck_clips(&mut peer).await {
-                        log::error!("Failed to refuse a list of files to the peer: {err}");
+                        log::error!("Failed to go on with what is copied: {err}");
+                        if self.clips_out.is_flooded() {
+                            self.handler.on_error(wire::FLOODED);
+                        }
                         break;
                     }
                     let file_goes_on = self.read_jobs.iter().any(|job| job.is_read_step_ready());
@@ -1781,10 +1828,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     let find = || Client::find_again(handler.clone(), last).boxed();
 
                     tokio::select! {
-                        message = async {
-                            signals.room().await;
-                            self.clips_out.next().await
-                        }, if !self.clips_out.is_empty() => {
+                        message = self.clips_out.next(&signals), if !self.clips_out.is_empty() => {
                             if let Some(message) = message {
                                 if let Err(err) = self.clips_out.send(&message, &mut peer).await {
                                     log::error!("Failed to send a clip to the peer: {err}");
@@ -1958,6 +2002,11 @@ impl<T: InvokeUiSession> Remote<T> {
                                 break;
                             }
                         }
+                        _ = decoder_progress.notified() => {
+                            if !self.tell_what_decoders_took(&mut peer).await {
+                                break;
+                            }
+                        }
                         refresh = self.video_refresh.recv() => {
                             let Some(refresh) = refresh else {
                                 log::error!("viewer video refresh mailbox closed before its network round");
@@ -2115,7 +2164,9 @@ impl<T: InvokeUiSession> Remote<T> {
                             if !self.fps_control(fps.clone()) {
                                 break;
                             }
-                            self.show_what_fits_again();
+                            self.show_what_fits_again(std::time::Instant::now());
+                            self.replace_hung_decoders(std::time::Instant::now());
+                            self.tell_missing_pictures(std::time::Instant::now());
                             let chroma = self.chroma.read().unwrap().clone();
                             let chroma = match chroma {
                                 Some(Chroma::I444) => "4:4:4",
@@ -2586,7 +2637,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
                 LoginConfigHandler::refresh()
             }
-            ViewerVideoRefreshRequest::Display(display) => {
+            ViewerVideoRefreshRequest::Display(display) | ViewerVideoRefreshRequest::KeyFrame(display) => {
                 if let Some(thread) = self.video_threads.get(&display) {
                     if !thread.media_thread.begin_refresh() {
                         log::error!(
@@ -2596,7 +2647,12 @@ impl<T: InvokeUiSession> Remote<T> {
                         return false;
                     }
                 }
-                LoginConfigHandler::refresh_display(display)
+                let is_wish = matches!(request, ViewerVideoRefreshRequest::Display(_));
+                if is_wish || self.video_receipts != Some(VideoReceipts::Exact) {
+                    LoginConfigHandler::refresh_display(display)
+                } else {
+                    LoginConfigHandler::needs_key_frame(display)
+                }
             }
         };
         match peer.send(&message).await {
@@ -2672,6 +2728,9 @@ impl<T: InvokeUiSession> Remote<T> {
 
     /// Gives up the rest of what is on its way if it may not be sent any more.
     async fn recheck_clips(&mut self, peer: &mut Stream) -> ResultType<()> {
+        if self.clips_out.is_flooded() {
+            hbb_common::bail!(wire::FLOODED);
+        }
         if self.clips_out.is_empty() {
             return Ok(());
         }
@@ -3756,6 +3815,10 @@ impl<T: InvokeUiSession> Remote<T> {
     // The controlled end can consider auto fps as the maximum decoding fps.
     #[inline]
     fn fps_control(&mut self, real_fps_map: HashMap<usize, i32>) -> bool {
+        if self.video_receipts == Some(VideoReceipts::Exact) {
+            // The host learns how far the decoders are, limits the rate by itself, and lets no queue arise here.
+            return true;
+        }
         self.video_threads.iter_mut().for_each(|(k, v)| {
             let real_fps = real_fps_map.get(k).cloned().unwrap_or_default();
             if real_fps == 0 {
@@ -3877,7 +3940,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     self.handler.on_error("Video decoder stopped unexpectedly");
                     return false;
                 }
-                if let Err(err) = self.handler.refresh_video(*display as _) {
+                if let Err(err) = self.handler.request_key_frame(*display) {
                     log::error!(
                         "failed to admit viewer backlog refresh for display {display}: {err}"
                     );
@@ -3950,7 +4013,12 @@ impl<T: InvokeUiSession> Remote<T> {
                 return false;
             }
         };
-        let Some(msg_in) = self.clips_in.receive(msg_in) else {
+        let whole = self.clips_in.receive(msg_in);
+        if self.clips_in.take_news_of_files() {
+            #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+            clipboard::answer_is_coming(self.client_conn_id);
+        }
+        let Some(msg_in) = whole else {
             return true;
         };
         {
@@ -3984,9 +4052,20 @@ impl<T: InvokeUiSession> Remote<T> {
                     let mut receipt_message = Message::new();
                     match receipts {
                         VideoReceipts::Exact => {
+                            let thread = self.video_threads.get(&display).map(|video| &video.media_thread);
+                            let (waits, oldest) = match thread {
+                                _ if !self.wanted_displays.contains(&display) => (false, None),
+                                Some(thread) => (!thread.takes_at_once(), thread.oldest_waiting()),
+                                // It gets a decoder, unless the host has removed the display meanwhile.
+                                None => (self.peer_info.video_display_allowed(display), None),
+                            };
+                            let oldest = waits.then(|| oldest.unwrap_or(vf.generation));
                             let tracker = &mut self.video_frame_receipt_tracker;
                             match tracker.admit(display, vf.generation) {
-                                Ok(receipt) => receipt_message.set_video_frame_receipt(receipt),
+                                Ok(mut receipt) => {
+                                    receipt.taken = tracker.taken(display, oldest);
+                                    receipt_message.set_video_frame_receipt(receipt);
+                                }
                                 Err(err) => {
                                     log::warn!("rejecting remote video identity: {err}");
                                     self.handler
@@ -4057,7 +4136,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             log::warn!(
                                 "viewer video backlog lost freshness; requesting a fresh keyframe"
                             );
-                            if let Err(err) = self.handler.refresh_video(display as _) {
+                            if let Err(err) = self.handler.request_key_frame(display) {
                                 log::error!(
                                     "failed to admit viewer video recovery for display {display}: {err}"
                                 );
@@ -4071,6 +4150,10 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.handler.on_error("Video decoder stopped unexpectedly");
                             return false;
                         }
+                    }
+                    // It may have been dropped, or the decoder is faster than this.
+                    if !self.tell_what_decoders_took(peer).await {
+                        return false;
                     }
                 }
                 // R-T15c: the server no longer sends `Hash` (CPace is the sole authenticator); the
@@ -4882,6 +4965,16 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 }
                 Some(message::Union::MessageBox(msgbox)) => {
+                    // Not one of a dialog's few places: it is a line on the display, and each has one.
+                    if msgbox.title == client::NO_PICTURE {
+                        let display = usize::try_from(msgbox.display).ok().and_then(|display| display.checked_sub(1));
+                        let display = display.filter(|display| self.peer_info.video_display_announced(*display));
+                        let now = std::time::Instant::now();
+                        let reason = crate::peer_text::bound_peer_notification_details(msgbox.text);
+                        self.no_picture_because.insert(display, (reason, now));
+                        self.tell_missing_pictures(now);
+                        return true;
+                    }
                     let Some(msgbox) = self.peer_text_gate.admit_message_box(msgbox) else {
                         return true;
                     };
@@ -5474,7 +5567,7 @@ impl<T: InvokeUiSession> Remote<T> {
         match thread.media_thread.admit_control(VideoControl::Reset) {
             VideoControlAdmission::Accepted => true,
             VideoControlAdmission::RefreshRequired => {
-                if let Err(err) = self.handler.refresh_video(display as _) {
+                if let Err(err) = self.handler.request_key_frame(display) {
                     log::error!(
                         "failed to admit post-reset video refresh for display {display}: {err}"
                     );
@@ -5505,37 +5598,191 @@ impl<T: InvokeUiSession> Remote<T> {
         for (display, thread) in &self.video_threads {
             if !self.wanted_displays.contains(display) {
                 // False means that the decoder has ended, so there is nothing to free.
-                thread.media_thread.begin_refresh();
+                thread.media_thread.release();
             }
         }
     }
 
-    /// Asks for a picture of each display that had no memory, as soon as others have given enough back.
-    fn show_what_fits_again(&self) {
-        for (display, video) in &self.video_threads {
-            let wanted = video.next_try.load(Ordering::Relaxed);
-            if wanted != 0 && scrap::picture_memory::taken() < wanted {
-                if let Err(err) = self.handler.refresh_video(*display as _) {
-                    log::error!("failed to ask for display {display} again: {err}");
+    /// Asks for a picture of each display that had no memory, as soon as so much is free as it needs. Each try costs the other
+    /// viewers a key frame, so the next one waits longer if this one fails as well.
+    fn show_what_fits_again(&mut self, now: std::time::Instant) {
+        const FIRST_PAUSE: Duration = Duration::from_secs(2);
+        const LONGEST_PAUSE: Duration = Duration::from_secs(60);
+        if self.video_threads.values().any(|video| video.picture.needs.load(Ordering::Relaxed) > 0) {
+            // What was freed since then may still be kept for this program, and would not count as free. Most of it is freed in the
+            // first seconds.
+            if self.lacks_memory_for < 10 || self.lacks_memory_for % 10 == 0 {
+                hbb_common::give_back::give_back_to_the_system();
+            }
+            self.lacks_memory_for += 1;
+        } else {
+            self.lacks_memory_for = 0;
+        }
+        let taken = scrap::picture_memory::taken();
+        for (display, video) in self.video_threads.iter_mut() {
+            let needs = video.picture.needs.load(Ordering::Relaxed);
+            if needs == 0 {
+                video.next_try = None;
+                continue;
+            }
+            // Other pictures have given something back since the last try, so it says nothing any more.
+            let last_try = video.next_try.take().filter(|last| taken >= last.taken);
+            let (at, pause) = last_try.as_ref().map_or((now, FIRST_PAUSE), |last| (last.next, last.pause));
+            if now < at || scrap::picture_memory::room() < needs {
+                video.next_try = last_try;
+                continue;
+            }
+            video.next_try = Some(FailedTry { next: now + pause, pause: (pause * 2).min(LONGEST_PAUSE), taken });
+            if let Err(err) = self.handler.request_key_frame(*display) {
+                log::error!("failed to ask for display {display} again: {err}");
+            }
+            // The next one looks at what this one leaves.
+            break;
+        }
+    }
+
+    /// The host lets no more frames wait here than the decoders take in a round trip. For that it has to know how far they
+    /// are. If a decoder takes each frame at once, the receipts have said so already, and this sends nothing.
+    async fn tell_what_decoders_took(&mut self, peer: &mut Stream) -> bool {
+        if self.video_receipts != Some(VideoReceipts::Exact) {
+            return true;
+        }
+        let tracker = &mut self.video_frame_receipt_tracker;
+        let displays: Vec<_> = tracker.last_generation.keys().copied().collect();
+        for display in displays {
+            let oldest = self.video_threads.get(&display).and_then(|video| video.media_thread.oldest_waiting());
+            let told = tracker.told.get(&display).copied().unwrap_or(0);
+            let taken = tracker.taken(display, oldest);
+            if taken == told {
+                continue;
+            }
+            let mut message = Message::new();
+            message.set_video_frame_receipt(VideoFrameReceipt { display: display as _, taken, ..Default::default() });
+            if let Err(err) = peer.send(&message).await {
+                log::warn!("The host does not learn what the decoder has taken: {err}");
+                self.handler.on_error("Failed to acknowledge remote video frame");
+                return false;
+            }
+        }
+        true
+    }
+
+    /// A picture that stands still looks alive, and its user would type into it. So a display that is watched and gets no new one
+    /// says that on itself, with the reason, if there is one: from this computer or from the host. A screen that rests has its last
+    /// picture, and that is fresh.
+    fn tell_missing_pictures(&mut self, now: std::time::Instant) {
+        const SOON: Duration = Duration::from_secs(3);
+        const GENERAL: &str = "There is no new picture at the moment. What you see here may be old.";
+        // A lost request would leave a screen that rests covered for good. Each one costs the other viewers a key frame, and with an
+        // older host a new capture.
+        const FIRST_PAUSE: Duration = Duration::from_secs(5);
+        const LONGEST_PAUSE: Duration = Duration::from_secs(60);
+        if !self.is_connected || self.silence.is_away() || !(self.handler.is_default() || self.handler.is_view_camera()) {
+            // The window says that the other computer does not answer.
+            return;
+        }
+        let last_shown = |display: &usize| self.video_threads.get(display).and_then(|video| *video.picture.last_shown.lock().unwrap());
+        let last_of_all = self.video_threads.keys().filter_map(last_shown).max();
+        self.has_shown_pictures |= last_of_all.is_some();
+        // A picture that came later is the better answer.
+        self.no_picture_because.retain(|display, (_, since)| {
+            display.as_ref().map_or(last_of_all, last_shown).map_or(true, |shown| shown < *since)
+        });
+        // Each one that lacks a picture, with the reason.
+        let missing: HashMap<usize, Option<String>> = self.wanted_displays.iter().filter_map(|display| {
+            let video = self.video_threads.get(display);
+            let is_fresh = video.map_or(false, |video| {
+                video.picture.is_fresh.load(Ordering::Relaxed)
+                    && !video.media_thread.awaits_key_frame()
+                    && video.media_thread.stuck_for(now) < SOON
+            });
+            let own = video.and_then(|video| video.picture.reason.lock().unwrap().clone());
+            let of_host = || self.no_picture_because.get(&Some(*display)).or_else(|| self.no_picture_because.get(&None));
+            let reason = own.or_else(|| of_host().map(|(reason, _)| reason.clone()));
+            (!is_fresh || reason.is_some()).then(|| (*display, reason))
+        }).collect();
+        let window = &self.handler.ui_handler;
+        for (display, reason) in &missing {
+            let missing = self.missing_pictures.entry(*display).or_insert(MissingPicture { asks: now + SOON, pause: FIRST_PAUSE, is_late: false, asked: 0 });
+            missing.is_late |= now >= missing.asks;
+            // Until the first one the window waits for it with a dialog.
+            if reason.is_some() || missing.is_late && self.has_shown_pictures {
+                window.picture_note(*display, Some(reason.as_deref().unwrap_or(GENERAL)));
+            }
+            // Another picture would not help. Without memory here `show_what_fits_again` asks when there is some.
+            let is_ours = self.video_threads.get(display).map_or(false, |video| {
+                video.picture.reason.lock().unwrap().is_some() || video.media_thread.stuck_for(now) >= SOON
+            });
+            if now >= missing.asks && self.has_shown_pictures && !is_ours {
+                missing.asks = now + missing.pause;
+                missing.pause = (missing.pause * 2).min(LONGEST_PAUSE);
+                missing.asked += 1;
+                // Two questions have brought none, so something is wrong with the capture that the host has not noticed.
+                let result = match missing.asked {
+                    3 => self.handler.refresh_video(*display as _),
+                    _ => self.handler.request_key_frame(*display),
+                };
+                if let Err(err) = result {
+                    log::error!("failed to ask for a new picture of display {display}: {err}");
                 }
             }
+        }
+        self.missing_pictures.retain(|display, _| {
+            let is_missing = missing.contains_key(display);
+            if !is_missing {
+                window.picture_note(*display, None);
+            }
+            is_missing
+        });
+    }
+
+    /// A decoder that hangs would stop its display for good, because the host waits for it. The next frame gets a new one.
+    /// Each that hangs keeps its memory, so this happens only a few times.
+    fn replace_hung_decoders(&mut self, now: std::time::Instant) {
+        const HANGS_AFTER: Duration = Duration::from_secs(10);
+        const MOST: usize = 3;
+        let hangs = |video: &VideoThread| video.media_thread.stuck_for(now) >= HANGS_AFTER;
+        if self.hung_decoders == MOST {
+            for video in self.video_threads.values().filter(|video| hangs(video)) {
+                let reason = "The video decoder of this computer hangs again and again. Close this program and start it once more.";
+                *video.picture.reason.lock().unwrap() = Some(reason.to_owned());
+            }
+            return;
+        }
+        let Some(display) = self.video_threads.iter().find(|(_, video)| hangs(video)).map(|(display, _)| *display) else {
+            return;
+        };
+        self.hung_decoders += 1;
+        if let Some(video) = self.video_threads.remove(&display) {
+            video.media_thread.abandon();
+        }
+        if let Some(attempt) = &self.recording {
+            attempt.forget_writer(display);
+        }
+        // The host learns that nothing waits there any more.
+        self.decoder_progress.notify_one();
+        if let Err(err) = self.handler.request_key_frame(display) {
+            log::error!("failed to ask for display {display} after its decoder hung: {err}");
         }
     }
 
     async fn new_video_thread(&mut self, display: usize, peer: &mut Stream) -> bool {
         let (video_sender, video_receiver) = client::video_mailbox();
+        video_sender.tell_progress_to(self.decoder_progress.clone());
         let decode_fps = Arc::new(RwLock::new(None));
         let frame_count = Arc::new(RwLock::new(0));
         let handler = self.handler.ui_handler.clone();
         let decoder_frame_count = frame_count.clone();
-        let next_try = Arc::new(AtomicUsize::new(0));
+        let picture = Arc::new(client::PictureState::default());
         let thread = crate::client::start_video_thread(
             self.handler.clone(),
             display,
             video_receiver,
             decode_fps.clone(),
             self.chroma.clone(),
-            next_try.clone(),
+            picture.clone(),
+            // An older host would send more meanwhile, and all of that would wait.
+            self.video_receipts == Some(VideoReceipts::Exact),
             move |display: usize,
                   data: &mut scrap::ImageRgb,
                   _texture: *mut c_void,
@@ -5552,7 +5799,8 @@ impl<T: InvokeUiSession> Remote<T> {
             decode_fps,
             frame_count,
             fps_control: Default::default(),
-            next_try,
+            picture,
+            next_try: None,
         };
         self.video_threads.insert(display, video_thread);
         if let Some(attempt) = &self.recording {
@@ -6778,11 +7026,32 @@ struct FpsControl {
     inactive_counter: usize,
 }
 
+struct MissingPicture {
+    /// When to ask the host for one, and how long to wait after that.
+    asks: std::time::Instant,
+    pause: Duration,
+    /// How often that was.
+    asked: usize,
+    /// It has been missing for some seconds.
+    is_late: bool,
+}
+
+/// The last time that a display without memory was asked for.
+struct FailedTry {
+    next: std::time::Instant,
+    /// Before the one after that.
+    pause: Duration,
+    /// What all pictures took then.
+    taken: usize,
+}
+
 struct VideoThread {
     media_thread: OwnedVideoThread,
     decode_fps: Arc<RwLock<Option<usize>>>,
     frame_count: Arc<RwLock<usize>>,
     fps_control: FpsControl,
     // Bytes that must be free before the display can be shown, or zero (`client::NoPicture`).
-    next_try: Arc<AtomicUsize>,
+    picture: Arc<client::PictureState>,
+    /// When it may be asked for again, and how long the pause after that is.
+    next_try: Option<FailedTry>,
 }

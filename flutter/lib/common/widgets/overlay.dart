@@ -600,6 +600,74 @@ class SilenceNotice extends StatelessWidget {
   }
 }
 
+/// Covers a display and says why, for as long as it gets no new picture. An old
+/// one that stands still looks alive, and somebody would type into it.
+class PictureNote extends StatelessWidget {
+  const PictureNote(this.notes, this.display,
+      {required this.takesInput, super.key});
+
+  final RxMap<int, String> notes;
+  final int display;
+
+  /// What is typed and clicked here goes to the remote computer, also while its
+  /// picture is covered. That can be what it needs, to wake its screen.
+  final bool Function() takesInput;
+
+  @override
+  Widget build(BuildContext context) {
+    // The mouse still reaches the remote computer.
+    return IgnorePointer(
+      child: Obx(() {
+        final note = notes[display];
+        if (note == null) return const SizedBox.shrink();
+        return Container(
+          color: Colors.black.withOpacity(0.8),
+          alignment: Alignment.center,
+          padding: const EdgeInsets.all(12),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Text(
+                [
+                  translate(note),
+                  if (takesInput())
+                    translate(
+                        'Mouse and keyboard still reach the other computer.'),
+                ].join(' '),
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white, fontSize: 15),
+              ),
+            ),
+          ),
+        );
+      }),
+    );
+  }
+}
+
+/// The [PictureNote] of a window that shows one display, in a [Stack]. Where it
+/// shows several, each of them has its own.
+class PictureNotice extends StatelessWidget {
+  const PictureNotice(this.ffi, {super.key});
+
+  final FFI ffi;
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned.fill(
+      child: Obx(() {
+        final notes = ffi.ffiModel.pictureNotes;
+        final display = ffi.ffiModel.pi.currentDisplay;
+        return notes.containsKey(display) && display != kAllDisplayValue
+            ? PictureNote(notes, display,
+                takesInput: ffi.ffiModel.takesInput)
+            : const SizedBox.shrink();
+      }),
+    );
+  }
+}
+
 class QualityMonitor extends StatelessWidget {
   final QualityMonitorModel qualityMonitorModel;
   QualityMonitor(this.qualityMonitorModel);

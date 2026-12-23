@@ -49,3 +49,15 @@ int FlutterRgbaRendererPluginTryNotifyPending(void* texture_rgba) {
     return 0;
   }
 }
+
+int FlutterRgbaRendererPluginIsPending(void* texture_rgba) {
+  if (texture_rgba == nullptr) {
+    return 0;
+  }
+  try {
+    return static_cast<TextureRgba*>(texture_rgba)->IsFramePending() ? 1 : 0;
+  } catch (...) {
+    // Exceptions must never cross the C ABI used by Rust.
+    return 0;
+  }
+}

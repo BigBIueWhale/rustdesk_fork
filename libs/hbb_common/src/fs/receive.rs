@@ -155,6 +155,10 @@ fn open_saved(folder: &Folder, part: &OsStr) -> Option<File> {
     }
 }
 
+/// Whoever opens a part to look at it has it for that moment. Whoever wants to go on with it waits for this, instead of
+/// believing that it is gone.
+static LOOKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// A part that a job of this process writes. The connection of that job can be lost without a notice, and the
 /// sender connects again. Then the new job asks for the part, and the old one lets go at its next tick, see
 /// `TransferJob::tick`. A job that writes meanwhile is alive and keeps it.
@@ -253,7 +257,7 @@ impl Lease {
 }
 
 /// Removes old parts, and those of another version of `name`.
-fn remove_leftovers(folder: &Folder, name: &OsStr) -> io::Result<()> {
+fn remove_leftovers(folder: &Folder, name: &OsStr, now: SystemTime) -> io::Result<()> {
     let of_this_file = format!("{}.", name.to_string_lossy());
     let started = Instant::now();
     folder.each_name(&mut |part| {
@@ -267,9 +271,11 @@ fn remove_leftovers(folder: &Folder, name: &OsStr) -> io::Result<()> {
             }
         }
         if !is_part_name(&part) { return true; }
+        let _looking = LOOKING.lock().unwrap();
         let Some(file) = open_saved(folder, &part) else { return true };
-        let age = file.metadata().and_then(|found| found.modified()).ok()
-            .and_then(|time| SystemTime::now().duration_since(time).ok()).unwrap_or_default();
+        // A whole part already has the time of the file of the sender.
+        let last_used = file.metadata().ok().and_then(|found| found.modified().ok().max(found.created().ok()));
+        let age = last_used.and_then(|time| now.duration_since(time).ok()).unwrap_or_default();
         let shown = part.to_string_lossy();
         if age > PART_LIFETIME || shown.len() == of_this_file.len() + 16 + PART_SUFFIX.len()
             && shown.starts_with(&of_this_file) {
@@ -321,13 +327,18 @@ pub(super) fn inspect(target: &Target, digest: &FileDigest, waits_since: Option<
     };
     let part = part_name(&name, &part_key(&name, digest));
     let existing = folder.existing(&name)?;
+    let _looking = LOOKING.lock().unwrap();
     let saved = match open_saved(&folder, &part) {
         // The whole file is here, so nobody needs a part of it.
         Some(file) if existing.as_ref().map_or(false, |existing| existing.is_like(digest)) => {
             if let Err(error) = folder.remove(&part, &file) { log::warn!("cannot remove {part:?}: {error}"); }
             0
         }
-        Some(part) => part.metadata()?.len(),
+        Some(part) => {
+            // From now on it is not an old one, so nobody removes it before the job goes on with it.
+            filetime::set_file_handle_times(&part, None, Some(filetime::FileTime::now())).ok();
+            part.metadata()?.len()
+        }
         None if Lease::find(&folder, &part).map_or(false, |lease| lease.ask(target.connection, waits_since)) =>
             return Err(io::ErrorKind::WouldBlock.into()),
         None => 0,
@@ -389,7 +400,10 @@ impl Incoming {
         // So that the file is not sent in vain.
         if existing.is_some() { folder.can_replace(&name)?; }
         let known = part_name(&name, &part_key(&name, digest));
-        if let Some(saved) = open_saved(&folder, &known) { folder.remove(&known, &saved)?; }
+        {
+            let _looking = LOOKING.lock().unwrap();
+            if let Some(saved) = open_saved(&folder, &known) { folder.remove(&known, &saved)?; }
+        }
         // The first name can be taken, by another transfer of the same file or by another account.
         let mut failure = None;
         for (is_known, part) in [(true, known), (false, random_part_name(&name)), (false, random_part_name(OsStr::new("")))] {
@@ -425,7 +439,11 @@ impl Incoming {
     pub(super) fn resume(target: &Target, digest: &FileDigest, offset: u64) -> io::Result<Self> {
         let (folder, name) = target.open(false)?;
         let part = part_name(&name, &part_key(&name, digest));
-        let file = open_saved(&folder, &part).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound,
+        let file = {
+            let _looking = LOOKING.lock().unwrap();
+            open_saved(&folder, &part)
+        };
+        let file = file.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound,
             "the part of this file that arrived earlier is gone"))?;
         let available = file.metadata()?.len();
         if offset > available || available > digest.size {
@@ -597,7 +615,7 @@ impl Incoming {
         super::sync_file(&self.file)?;
         let other = self.publish(true)?;
         // A directory that cannot be read cannot be searched.
-        if self.cleans { remove_leftovers(&self.folder, &self.name).ok(); }
+        if self.cleans { remove_leftovers(&self.folder, &self.name, SystemTime::now()).ok(); }
         Ok(other)
     }
 
@@ -716,7 +734,7 @@ impl Group {
                 continue;
             }
             if incoming.cleans {
-                if let Err(error) = remove_leftovers(&incoming.folder, &incoming.name) {
+                if let Err(error) = remove_leftovers(&incoming.folder, &incoming.name, SystemTime::now()) {
                     log::warn!("cannot look for earlier parts of received files: {error}");
                 }
             }
@@ -1137,8 +1155,10 @@ mod tests {
     fn old_parts_disappear_and_other_files_stay() {
         let dir = Dir::new();
         let old = filetime::FileTime::from_unix_time(1, 0);
+        let later = SystemTime::now() + PART_LIFETIME + Duration::from_secs(60);
         for name in ["old", "new"] { interrupt(&dir.file(name)); }
         filetime::set_file_mtime(dir.part("old"), old).unwrap();
+        filetime::set_file_mtime(dir.part("new"), later.into()).unwrap();
         for name in ["x.part", "x.0123456789abcdef.part", ".rustdesk.part", "x.0123.rustdesk.part"] {
             std::fs::write(dir.0.join(name), b"").unwrap();
             filetime::set_file_mtime(dir.0.join(name), old).unwrap();
@@ -1147,7 +1167,11 @@ mod tests {
         let version = dir.0.join(part_name(OsStr::new("file"), &part_key(OsStr::new("file"), &FileDigest { size: 9, modified: 9 })));
         std::fs::write(&version, b"").unwrap();
         receive(&dir.file("file"), b"abcdef").unwrap();
-        assert!(!dir.part("old").exists() && !version.exists() && dir.part("new").exists());
+        // It was made just now, whatever time it has.
+        assert!(dir.part("old").exists() && !version.exists() && dir.part("new").exists());
+        let folder = Folder::open(&dir.0, Path::new(""), false, None).unwrap();
+        remove_leftovers(&folder, OsStr::new("file"), later).unwrap();
+        assert!(!dir.part("old").exists() && dir.part("new").exists());
         assert_eq!(dir.names().len(), 6);
     }
 
@@ -1330,6 +1354,40 @@ mod tests {
         let (saved, existing) = inspect(&next, &DIGEST, long_ago).unwrap();
         assert!(saved == 0 && existing.unwrap().is_like(&DIGEST));
         assert_eq!(dir.names(), ["file"]);
+    }
+
+    /// When a file has got its name, somebody looks for old parts beside it, while the next file goes on.
+    #[test]
+    fn looking_for_old_parts_does_not_take_one_away() {
+        let dir = Dir::new();
+        let target = dir.file("file");
+        interrupt(&target);
+        let folder = Folder::open(&dir.0, Path::new(""), false, None).unwrap();
+        let is_done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| while !is_done.load(Ordering::Relaxed) {
+                remove_leftovers(&folder, OsStr::new("other"), SystemTime::now()).unwrap();
+            });
+            let failure = (0..500).find_map(|attempt| {
+                let found = inspect(&target, &DIGEST, None).unwrap().0;
+                let resumed = Incoming::resume(&target, &DIGEST, 3);
+                (found != 3 || resumed.is_err()).then(|| (attempt, found, resumed.err()))
+            });
+            is_done.store(true, Ordering::Relaxed);
+            assert!(failure.is_none(), "{failure:?}");
+        });
+        assert_eq!(dir.names().len(), 1);
+        // The program was killed when the whole file was here and had its old time, but not its name.
+        let whole = Incoming::resume(&target, &DIGEST, 3).unwrap();
+        whole.stream(3).unwrap().write_all(b"def").unwrap();
+        whole.complete(6, time()).unwrap();
+        whole.crash();
+        remove_leftovers(&folder, OsStr::new("other"), SystemTime::now()).unwrap();
+        let used = || std::fs::metadata(dir.part("file")).unwrap().modified().unwrap();
+        assert!(used().elapsed().unwrap() > PART_LIFETIME);
+        assert_eq!(inspect(&target, &DIGEST, None).unwrap().0, 6);
+        // A job has just asked for it, so it is not an old one, whenever it was made.
+        assert!(used().elapsed().unwrap() < PART_LIFETIME);
     }
 
     /// Two jobs had the same file, because the first one did not know that its connection was dead.

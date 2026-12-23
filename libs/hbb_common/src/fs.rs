@@ -3088,7 +3088,7 @@ impl TransferJob {
             Ok(inspected) => {
                 // The answer of the user can take a while, and a file that is skipped does not wait for the others.
                 if let DigestCheckResult::NeedConfirm(found) = &inspected {
-                    if found.is_identical { self.note_earlier_file(digest.file_num); }
+                    if found.is_identical && found.transferred_size == 0 { self.note_earlier_file(digest.file_num); }
                     self.begin_saving().await?;
                 }
                 Ok((inspected, path))
@@ -8584,6 +8584,8 @@ mod tests {
             };
             for mut job in dead { job.drive_ends(&mut unheard).await; }
             let told = end.unwrap_or_default();
+            // Nobody else has touched the parts.
+            assert!(!told.contains("arrived earlier is gone"), "round {round}, {attempts} attempts, upload {upload}: {told}");
             let mut arrived: HashMap<Vec<u8>, usize> = HashMap::new();
             let mut parts = Vec::new();
             for entry in get_recursive_files(&get_string(&to), true).unwrap() {

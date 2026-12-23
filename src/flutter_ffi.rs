@@ -878,6 +878,14 @@ pub fn session_ask_for_phone_clip(session_id: SessionID) -> SyncReturn<()> {
     SyncReturn(())
 }
 
+/// The app of a phone goes to the background, or comes back. It counts for the connections after this one as well.
+pub fn session_set_pictures_seen(session_id: SessionID, seen: bool) -> SyncReturn<()> {
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        session.set_pictures_seen(seen);
+    }
+    SyncReturn(())
+}
+
 pub fn session_input_key(
     session_id: SessionID,
     client_owner_id: SessionID,

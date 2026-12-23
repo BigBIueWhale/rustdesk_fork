@@ -717,6 +717,145 @@ async fn a_decoder_asks_for_a_key_frame_and_the_user_for_a_new_capture() {
     }
 }
 
+fn capture(displays: CaptureDisplays) -> Message {
+    let mut misc = Misc::new();
+    misc.set_capture_displays(displays);
+    let mut message = Message::new();
+    message.set_misc(misc);
+    message
+}
+
+/// The host shall send these displays.
+fn shows(displays: &[i32]) -> Message { capture(CaptureDisplays { set: displays.to_vec(), ..Default::default() }) }
+
+/// The host shall send these displays no more.
+fn rests(displays: &[i32]) -> Message { capture(CaptureDisplays { sub: displays.to_vec(), ..Default::default() }) }
+
+/// What the viewer has sent about its displays and with the mouse.
+async fn sent_for_pictures(remote: &mut TestRemote, viewer: &mut Stream, host: &mut Stream, message: &Message) -> Vec<Message> {
+    let sent = exchange(remote, viewer, host, message).await;
+    let is_relevant = |message: &Message| match &message.union {
+        Some(message::Union::MouseEvent(_)) => true,
+        Some(message::Union::Misc(misc)) => matches!(misc.union, Some(misc::Union::CaptureDisplays(_) | misc::Union::SwitchDisplay(_))),
+        _ => false,
+    };
+    sent.into_iter().filter(is_relevant).collect()
+}
+
+/// The app of a phone is in the background. Neither the decoder nor the network has anything to do then.
+#[tokio::test(flavor = "current_thread")]
+async fn displays_that_nobody_sees_rest_until_somebody_does() {
+    let (mut viewer, mut host) = keyed_pair().await;
+    let mut remote = remote(ConnType::DEFAULT_CONN);
+    remote.recording_requested = false;
+    remote.peer_info.display_count = 3;
+    remote.peer_info.announced_displays = 3;
+    let session = remote.handler.clone();
+    let nothing = Message::new();
+    remote.want_displays(&[2, 0]);
+    // The system says several times that the app is hidden, and also that it is there when it had not been away.
+    for (seen, wanted) in [(true, 2), (false, 0), (false, 0), (true, 2), (true, 2)] {
+        session.pictures_unseen.store(!seen, Ordering::Release);
+        assert!(remote.handle_msg_from_ui(Data::PicturesSeen, &mut viewer).await);
+        assert_eq!(remote.wanted_displays.len(), wanted);
+    }
+    assert_eq!(sent_for_pictures(&mut remote, &mut viewer, &mut host, &nothing).await, [rests(&[0, 2]), shows(&[0, 2])]);
+
+    // Another choice meanwhile is shown later, and not at once. The host begins with a display that it is switched to.
+    session.pictures_unseen.store(true, Ordering::Release);
+    assert!(remote.handle_msg_from_ui(Data::PicturesSeen, &mut viewer).await);
+    let switch = client::DisplaySelectionSwitch::new(1, 0, 0);
+    let select = client::DisplaySelectionCommand::selection(Some(switch), vec![1], client::DisplaySelectionRefresh::All).unwrap();
+    assert!(remote.handle_msg_from_ui(Data::DisplaySelection(select), &mut viewer).await);
+    assert!(remote.wanted_displays.is_empty());
+    let sent = sent_for_pictures(&mut remote, &mut viewer, &mut host, &nothing).await;
+    assert_eq!((sent.len(), &sent[0], &sent[2]), (3, &rests(&[0, 2]), &rests(&[1])));
+    session.pictures_unseen.store(false, Ordering::Release);
+    assert!(remote.handle_msg_from_ui(Data::PicturesSeen, &mut viewer).await);
+    assert_eq!(remote.wanted_displays, HashSet::from([1]));
+    assert_eq!(sent_for_pictures(&mut remote, &mut viewer, &mut host, &nothing).await, [shows(&[1])]);
+
+    // Whoever records wants all of it, and when he has stopped, the pictures rest as well.
+    remote.recording_requested = true;
+    session.pictures_unseen.store(true, Ordering::Release);
+    assert!(remote.handle_msg_from_ui(Data::PicturesSeen, &mut viewer).await);
+    assert_eq!(remote.wanted_displays, HashSet::from([1]));
+    assert!(remote.handle_msg_from_ui(Data::RecordScreen(false), &mut viewer).await);
+    assert!(remote.wanted_displays.is_empty());
+    assert_eq!(sent_for_pictures(&mut remote, &mut viewer, &mut host, &nothing).await, [rests(&[1])]);
+}
+
+/// A phone in the background often loses its connection. The next one must not send pictures that nobody sees.
+#[tokio::test(flavor = "current_thread")]
+async fn a_new_connection_in_the_background_begins_without_pictures() {
+    use crate::viewer_pipeline_smoke_tests::ViewerPipelineUi;
+
+    let mut session = Session::<ViewerPipelineUi>::default();
+    session.ui_handler = ViewerPipelineUi::with_display_count(16);
+    {
+        let mut lc = session.lc.write().unwrap();
+        lc.id = "127.0.0.1".to_owned();
+        lc.conn_type = ConnType::DEFAULT_CONN;
+    }
+    let connects = || {
+        let (sender, receiver) = client::viewer_command_channel();
+        let (_, refresh) = viewer_video_refresh_channel();
+        let mut remote = Remote::new(session.clone(), receiver, sender, refresh);
+        remote.recording_requested = false;
+        remote
+    };
+    let (picture, _) = client::video_handler_tests::visible_and_hidden_frames();
+    let picture_of = |display, generation| {
+        let mut message = Message::new();
+        message.set_video_frame(VideoFrame { display, generation, ..picture.clone() });
+        message
+    };
+
+    // The connection is lost while the app is in the background, and there is none when the system says so.
+    session.pictures_unseen.store(true, Ordering::Release);
+    let (mut viewer, mut host) = keyed_pair().await;
+    let mut remote = connects();
+    // Nothing is known of any display yet.
+    assert!(remote.handle_msg_from_ui(Data::PicturesSeen, &mut viewer).await);
+    assert_eq!(sent_for_pictures(&mut remote, &mut viewer, &mut host, &login(2)).await, [rests(&[2])]);
+    // One was on its way already. It is confirmed, and nothing decodes it.
+    assert!(sent_for_pictures(&mut remote, &mut viewer, &mut host, &picture_of(2, 1)).await.is_empty());
+    assert!(remote.video_threads.is_empty() && remote.wanted_displays.is_empty());
+    // What else waits for the first picture, such as the privacy mode, does not wait for this.
+    assert!(remote.first_frame);
+    // The window misses its first picture and wants to wake the screen there with a click.
+    assert!(remote.handle_msg_from_ui(Data::WakingClick, &mut viewer).await);
+    assert!(tokio::time::timeout(Duration::from_millis(400), remote.receiver.recv()).await.is_err());
+    // Then it asks for what it showed before the connection was lost.
+    let select = client::DisplaySelectionCommand::capture_set(vec![0, 3]).unwrap();
+    assert!(remote.handle_msg_from_ui(Data::DisplaySelection(select), &mut viewer).await);
+    assert_eq!(sent_for_pictures(&mut remote, &mut viewer, &mut host, &Message::new()).await, [rests(&[0, 3])]);
+
+    // The owner comes back, and the pictures with him.
+    session.pictures_unseen.store(false, Ordering::Release);
+    assert!(remote.handle_msg_from_ui(Data::PicturesSeen, &mut viewer).await);
+    assert_eq!(sent_for_pictures(&mut remote, &mut viewer, &mut host, &Message::new()).await, [shows(&[0, 3])]);
+    for display in [0, 3] {
+        exchange(&mut remote, &mut viewer, &mut host, &picture_of(display, 2)).await;
+    }
+    assert_eq!(remote.video_threads.len(), 2);
+
+    // The host has restarted meanwhile, and one of two displays is gone. It would end a session that asks for that one.
+    session.pictures_unseen.store(true, Ordering::Release);
+    assert!(remote.handle_msg_from_ui(Data::PicturesSeen, &mut viewer).await);
+    (remote.peer_info.display_count, remote.peer_info.announced_displays) = (1, 1);
+    session.pictures_unseen.store(false, Ordering::Release);
+    assert!(remote.handle_msg_from_ui(Data::PicturesSeen, &mut viewer).await);
+    assert_eq!(sent_for_pictures(&mut remote, &mut viewer, &mut host, &Message::new()).await, [rests(&[0, 3]), shows(&[0])]);
+
+    // A connection with the app in front begins as ever.
+    let (mut viewer, mut host) = keyed_pair().await;
+    let mut remote = connects();
+    assert!(sent_for_pictures(&mut remote, &mut viewer, &mut host, &login(1)).await.is_empty());
+    assert_eq!(remote.wanted_displays, HashSet::from([1]));
+    assert!(!remote.first_frame);
+}
+
 /// An old picture that stands still looks alive.
 #[tokio::test(flavor = "current_thread")]
 async fn a_display_without_a_new_picture_says_so_until_it_has_one() {

@@ -46,7 +46,10 @@ private const val FIELD = -1
  * Nobody sees which key is pressed, so a small window shows how many digits there were. The digits
  * themselves are not shown or logged. All calls but [touched] are on the main thread.
  */
-internal class PinPad(private val service: AccessibilityService) {
+internal class PinPad(
+    private val service: AccessibilityService,
+    private val asksForPassword: () -> Boolean,
+) {
     companion object {
         @Volatile
         var current: PinPad? = null
@@ -144,6 +147,11 @@ internal class PinPad(private val service: AccessibilityService) {
     }
 
     private fun opened() {
+        if (asksForPassword()) {
+            // It is no pad. The field gets what is typed from now on.
+            forget()
+            return
+        }
         state = State.OPEN
         row = FIELD
         column = 1

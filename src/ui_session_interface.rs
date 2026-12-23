@@ -85,6 +85,8 @@ pub struct Session<T: InvokeUiSession> {
     pub close_requested: Arc<AtomicBool>,
     pub close_notify: Arc<tokio::sync::Notify>,
     pub(crate) terminal_output: Arc<crate::terminal_flow::ShownOutput>,
+    /// The app of a phone is in the background. That often costs the connection, and the next one has to know it as well.
+    pub(crate) pictures_unseen: Arc<AtomicBool>,
     /// The next round begins as soon as the network is back.
     pub(crate) again: Arc<Mutex<Option<Again>>>,
     // Indicate whether the session is reconnected.
@@ -458,6 +460,14 @@ impl<T: InvokeUiSession> Session<T> {
     pub fn is_port_forward(&self) -> bool {
         let conn_type = self.lc.read().unwrap().conn_type;
         conn_type == ConnType::PORT_FORWARD || conn_type == ConnType::RDP
+    }
+
+    /// Whether somebody sees the pictures. Without that they rest.
+    #[cfg(feature = "flutter")]
+    pub fn set_pictures_seen(&self, seen: bool) {
+        self.pictures_unseen.store(!seen, Ordering::Release);
+        // A connection that is only being made looks for itself when it begins.
+        self.send(Data::PicturesSeen);
     }
 
     pub(crate) fn bind_initial_display_owner(

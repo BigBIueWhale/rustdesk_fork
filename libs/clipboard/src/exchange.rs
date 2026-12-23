@@ -30,6 +30,11 @@ const RESPONSE_OK: i32 = 1;
 const FILE_CONTENTS_SIZE: i32 = 1;
 const FILE_CONTENTS_SIZE_BYTES: usize = std::mem::size_of::<u64>();
 
+/// Whoever asks for the list of the same copy again gets the same one while the last question or piece is not older than this:
+/// a paste may go on, a tool may have asked in between, or an answer may come late. After that the copied folders are looked into
+/// anew, because the clipboard holds only where they are.
+pub(crate) const SAME_LIST_FOR: Duration = Duration::from_secs(120);
+
 /// The longest any local paste waits for its answer.
 const RESPONSE_DEADLINE: Duration = Duration::from_secs(30);
 /// An answer that comes in pieces may take longer, but not for ever: it holds up the program that pastes, and what waits behind it.
@@ -144,6 +149,19 @@ impl FileClipboardExchange {
         self.served.clone()
     }
 
+    #[cfg(feature = "unix-file-copy-paste")]
+    pub(crate) fn announced_files(&self) -> Option<AnnouncedFiles> {
+        self.announced.as_ref().map(|announced| announced.files.clone())
+    }
+
+    /// `former` was made anew, unless something else has been copied since.
+    #[cfg(feature = "unix-file-copy-paste")]
+    pub(crate) fn renew(&mut self, former: &AnnouncedFiles, files: AnnouncedFiles) {
+        if let Some(announced) = self.announced.as_mut().filter(|now| std::sync::Arc::ptr_eq(&now.files, former)) {
+            announced.files = files;
+        }
+    }
+
     /// The local clipboard moved on to something else than files.
     #[cfg(not(feature = "unix-file-copy-paste"))]
     pub(crate) fn retire_announcement(&mut self) {
@@ -201,7 +219,9 @@ impl FileClipboardExchange {
                 Some(descriptor_format_id) => self.announce(descriptor_format_id, ()),
                 None => self.retire_announcement(),
             },
-            // The C code answers through here, and with success only once its list is complete.
+            // The C code answers through here, and with success only once its list is complete. Others say themselves which list
+            // they send.
+            #[cfg(not(feature = "unix-file-copy-paste"))]
             ClipboardFile::FormatDataResponse {
                 msg_flags: RESPONSE_OK,
                 ..
@@ -565,6 +585,13 @@ mod tests {
         });
     }
 
+    /// The C code of Windows answers for itself, and the others say which list it is.
+    fn send_list(exchange: &mut FileClipboardExchange) {
+        exchange.record_local(&LIST);
+        #[cfg(feature = "unix-file-copy-paste")]
+        exchange.serve();
+    }
+
     /// The Windows order: a request can be admitted and then fail in the C code, so only the list
     /// that goes out makes its files readable.
     #[test]
@@ -574,7 +601,7 @@ mod tests {
         copy_files(&mut exchange);
         assert!(exchange.admit(&REQUEST).is_ok());
         assert!(exchange.admit(&read).is_err(), "nothing was sent yet");
-        exchange.record_local(&LIST);
+        send_list(&mut exchange);
         assert!(exchange.admit(&read).is_ok());
 
         exchange.retire();
@@ -587,7 +614,7 @@ mod tests {
         });
         assert!(exchange.admit(&read).is_err());
 
-        exchange.record_local(&LIST);
+        send_list(&mut exchange);
         assert!(exchange.admit(&read).is_ok());
         assert!(exchange.admit(&REQUEST).is_ok());
         assert!(

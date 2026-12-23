@@ -1,5 +1,33 @@
 use std::io;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Why a phone gives no picture, or an old one. The numbers are those of `CaptureTrouble` in Kotlin.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CaptureTrouble {
+    ScreenOff = 1,
+    /// Nobody has allowed the screen capture, or Android has ended it, and Input Control is off.
+    NotAllowed = 2,
+    /// Android refuses the pictures of Input Control.
+    Refused = 3,
+}
+
+impl CaptureTrouble {
+    /// `None` for a number that has no meaning.
+    pub(crate) fn from_kotlin(number: i32) -> Option<Option<Self>> {
+        match number {
+            0 => Some(None),
+            1 => Some(Some(Self::ScreenOff)),
+            2 => Some(Some(Self::NotAllowed)),
+            3 => Some(Some(Self::Refused)),
+            _ => None,
+        }
+    }
+}
+
+/// A capture that starts anew, for example because the phone was turned, or that wakes the screen for a viewer who has just come,
+/// is over it sooner.
+const TROUBLE_LASTS: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum BeginGeneration {
@@ -126,6 +154,7 @@ pub(crate) struct GenerationOwnedVideoFrame {
     /// Shared only with a reader that is comparing or copying it.
     pixels: Arc<Vec<u8>>,
     sequence: u64,
+    trouble: Option<(CaptureTrouble, Instant)>,
 }
 
 enum UnreadFrame {
@@ -139,6 +168,7 @@ impl GenerationOwnedVideoFrame {
         match self.owner.begin(generation) {
             BeginGeneration::New => {
                 self.restart(false);
+                self.trouble = None;
                 true
             }
             BeginGeneration::Current => true,
@@ -151,7 +181,25 @@ impl GenerationOwnedVideoFrame {
             return false;
         }
         self.restart(false);
+        self.trouble = None;
         true
+    }
+
+    /// The service says this whenever it may have changed, also if it has not.
+    pub(crate) fn set_trouble(&mut self, generation: u64, trouble: Option<CaptureTrouble>, now: Instant) -> bool {
+        if !self.owner.admits(generation) {
+            return false;
+        }
+        if self.trouble.map(|(trouble, _)| trouble) != trouble {
+            self.trouble = trouble.map(|trouble| (trouble, now));
+        }
+        true
+    }
+
+    /// What has kept the capture from giving pictures for some time now.
+    pub(crate) fn lasting_trouble(&self, generation: u64, now: Instant) -> Option<CaptureTrouble> {
+        let (trouble, since) = self.trouble.filter(|_| self.owner.admits(generation))?;
+        (now.saturating_duration_since(since) >= TROUBLE_LASTS).then_some(trouble)
     }
 
     pub(crate) fn set_enable(&mut self, generation: u64, value: bool) -> bool {
@@ -269,11 +317,46 @@ pub(crate) fn read_video_frame(
 #[cfg(test)]
 mod tests {
     use super::{
-        read_video_frame, BeginGeneration, FrameRawGenerationOwner, GenerationOwnedScreenSize,
+        read_video_frame, BeginGeneration, CaptureTrouble, FrameRawGenerationOwner, GenerationOwnedScreenSize,
         GenerationOwnedVideoFrame, UnreadFrame, VideoFrameRefusal,
     };
     use std::io::ErrorKind::WouldBlock;
     use std::sync::{Arc, Mutex, MutexGuard};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn trouble_counts_once_it_lasts_and_ends_with_its_service() {
+        use CaptureTrouble::{NotAllowed, ScreenOff};
+        let start = Instant::now();
+        let at = |seconds: f32| start + Duration::from_secs_f32(seconds);
+        let mut slot = GenerationOwnedVideoFrame::default();
+        assert!(!slot.set_trouble(7, Some(ScreenOff), at(0.0)));
+        assert!(slot.begin_generation(7));
+
+        // The phone is turned: its capture ends and starts at once.
+        assert!(slot.set_trouble(7, Some(NotAllowed), at(0.0)));
+        assert_eq!(slot.lasting_trouble(7, at(0.5)), None);
+        assert!(slot.set_trouble(7, None, at(0.5)));
+        assert_eq!(slot.lasting_trouble(7, at(9.0)), None);
+
+        // The screen goes off, and what is said again does not begin anew.
+        assert!(slot.set_trouble(7, Some(ScreenOff), at(10.0)));
+        assert!(slot.set_trouble(7, Some(ScreenOff), at(10.9)));
+        assert_eq!(slot.lasting_trouble(7, at(10.9)), None);
+        assert_eq!(slot.lasting_trouble(7, at(11.0)), Some(ScreenOff));
+        // Neither an old service nor the next one has it.
+        assert!(!slot.set_trouble(6, None, at(12.0)));
+        assert_eq!(slot.lasting_trouble(6, at(12.0)), None);
+        assert!(slot.retire_generation(7) && slot.begin_generation(8));
+        assert_eq!(slot.lasting_trouble(8, at(20.0)), None);
+
+        let known = [None, Some(ScreenOff), Some(NotAllowed), Some(CaptureTrouble::Refused)];
+        for (number, trouble) in (0..).zip(known) {
+            assert_eq!(CaptureTrouble::from_kotlin(number), Some(trouble));
+            assert!(trouble.map_or(true, |trouble| trouble as i32 == number));
+        }
+        assert_eq!((CaptureTrouble::from_kotlin(4), CaptureTrouble::from_kotlin(-1)), (None, None));
+    }
 
     #[test]
     fn successor_cannot_bypass_exact_generation_retirement() {

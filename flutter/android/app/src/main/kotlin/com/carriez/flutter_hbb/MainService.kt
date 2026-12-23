@@ -84,16 +84,16 @@ class MainService : Service() {
     @Synchronized
     fun rustPointerInput(connectionId: Int, kind: Int, mask: Int, x: Int, y: Int): Boolean {
         val owner = controlledInputOwner(connectionId) ?: return false
+        // turn on screen with LEFT_DOWN when screen off. That needs no Input Control.
+        if (!powerManager.isInteractive && (kind == 0 || mask == LEFT_DOWN)) {
+            Log.d(logTag, "Turn on Screen")
+            turnScreenOn()
+            return true
+        }
         // Input Control can be off, or come back later than this service after a crash. Input is
         // dropped until then. False would end the session.
         val inputService = InputService.ctx ?: return true
         if (!inputService.registerInputOwner(owner)) {
-            return true
-        }
-        // turn on screen with LEFT_DOWN when screen off
-        if (!powerManager.isInteractive && (kind == 0 || mask == LEFT_DOWN)) {
-            Log.d(logTag, "Turn on Screen")
-            turnScreenOn()
             return true
         } else {
             return when (kind) {
@@ -383,6 +383,35 @@ class MainService : Service() {
         }
     }
 
+    /**
+     * A viewer lacks a picture, or asks for a new one. The screen capture gives one only when something changes, and with each
+     * new surface. Pictures of Input Control come by themselves.
+     */
+    @Keep
+    @Synchronized
+    fun rustRenewPicture() {
+        val display = virtualDisplay
+        if (!captureActive || screenshots != null || display == null || !powerManager.isInteractive) {
+            return
+        }
+        val formerReader = imageReader
+        val formerSurface = surface
+        surface = createSurface() ?: return
+        try {
+            display.setSurface(surface)
+        } catch (e: RuntimeException) {
+            Log.w(logTag, "The screen capture does not go on, and begins anew", e)
+            formerReader?.close()
+            formerSurface?.release()
+            stopCapturePipeline(keepReusableDisplay = false)
+            startCapture()
+            return
+        }
+        formerReader?.close()
+        // After the reader, as in stopCapturePipeline.
+        formerSurface?.release()
+    }
+
     private var serviceThread: HandlerThread? = null
     private var serviceHandler: Handler? = null
     @Volatile
@@ -499,8 +528,13 @@ class MainService : Service() {
     private var attemptPause = FIRST_ATTEMPT_PAUSE_MILLIS
     private var startedAt = 0L // or 0 while the service cannot accept connections
 
-    private val unlockReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = onUnlocked()
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != Intent.ACTION_SCREEN_ON) {
+                InputService.ctx?.lockScreenIsOver()
+            }
+            if (intent.action == Intent.ACTION_USER_PRESENT) onUnlocked() else screenChanged()
+        }
     }
 
     // notification
@@ -831,8 +865,11 @@ class MainService : Service() {
         }
         updateScreenInfo(resources.configuration.orientation)
         initNotification()
-        // A protected broadcast of the system, so no other app can send it.
-        registerReceiver(unlockReceiver, IntentFilter(Intent.ACTION_USER_PRESENT))
+        // Protected broadcasts of the system, so no other app can send them.
+        registerReceiver(screenReceiver, IntentFilter(Intent.ACTION_USER_PRESENT).apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        })
     }
 
     private fun startServiceCallbackThread(): Boolean {
@@ -889,7 +926,7 @@ class MainService : Service() {
         destroying = true
         current = null
         mainHandler.removeCallbacks(nextAttempt)
-        unregisterReceiver(unlockReceiver)
+        unregisterReceiver(screenReceiver)
         PermissionRequestTransparentActivity.dismissAll()
         val generation = nativeServerGeneration
         quiesceControlledConnectionAdmission(generation, "MainService destruction")
@@ -1210,7 +1247,29 @@ class MainService : Service() {
         }
         updateScreenInfo(resources.configuration.orientation)
         captureActive = startScreenCapture() || startScreenshots()
+        tellCaptureTrouble()
         checkMediaPermission()
+    }
+
+    /**
+     * A screen that rests gives no pictures either, so only this service knows why there are none. The viewers read it on the
+     * picture, which may be old by then.
+     */
+    @Synchronized
+    private fun tellCaptureTrouble() {
+        val trouble = captureTrouble(
+            isWanted = captureRequested,
+            isScreenOn = powerManager.isInteractive,
+            isActive = captureActive,
+            isRefused = screenshots?.isRefused == true,
+        )
+        FFI.setCaptureTrouble(nativeServerGeneration, trouble.ordinal)
+    }
+
+    @Synchronized
+    private fun screenChanged() {
+        tellCaptureTrouble()
+        screenshots?.start()
     }
 
     /** Shows the screen through Input Control while Android gives no screen capture. */
@@ -1222,7 +1281,11 @@ class MainService : Service() {
         }
         Log.i(logTag, "Without a screen capture, Input Control shows the screen")
         var pixels: PixelBuffer? = null
-        screenshots = ScreenshotCapture(handler) { picture ->
+        screenshots = ScreenshotCapture(
+            handler,
+            isScreenOn = { powerManager.isInteractive },
+            refusedChanged = { tellCaptureTrouble() },
+        ) { picture ->
             val (width, height) = SCREEN_INFO
             val buffer = pixels?.takeIf { it.width == width && it.height == height }
                 ?: PixelBuffer(width, height).also { pixels = it }
@@ -1319,6 +1382,7 @@ class MainService : Service() {
         captureActive = false
         screenshots?.stop()
         screenshots = null
+        tellCaptureTrouble()
         if (keepReusableDisplay) {
             try {
                 virtualDisplay?.setSurface(null)

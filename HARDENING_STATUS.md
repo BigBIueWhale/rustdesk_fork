@@ -217,12 +217,12 @@ directions.
   itself. A packet that wakes a computer stays in the own network then. (tested with proxies that cut off, change or never end their answer, and with a tunnel over two outages; never with a real proxy of a company)
 - A login that the proxy refuses is sent once, whatever the program has open: every session, search, tunnel and the wait for a computer that wakes ends
   with the sentence that names the proxy, and asks again only after a click or new settings. A few wrong ones would lock the account of the user at his
-  company. One place in the program says when the next login may go out. SOCKS5: after the answer to the one before. HTTP: after the answer, or after three
-  seconds of silence, because such a proxy answers only when it has found the computer. If it has accepted the login within a minute, two may be without an
-  answer, and then one more every half second up to four. For two seconds after an accepted login nobody waits. Somebody listens to each answer for up to a
-  minute, also when the connection has been given up, so a proxy that waits ten seconds before it refuses gets one login with SOCKS5 and about four with
-  HTTP. A program that runs twice sends it twice. (tested) The login is a user name and a password (`Basic`, RFC 1929), unencrypted. NTLM and Kerberos do
-  not work, and the message says so.
+  company. One place in the program says when the next login may go out. SOCKS5: after the answer to the one before, or after ten seconds of silence. HTTP:
+  after the answer, or after three seconds of silence, because such a proxy answers only when it has found the computer. If it has accepted one that was sent
+  within the last minute, two may be without an answer. Within two seconds after a right login everything goes out at once, also if the password is changed in
+  these two seconds. Somebody listens for each answer for up to a minute, also when the connection has been given up, so a proxy that waits nine seconds before
+  it refuses gets one login with SOCKS5 and four at most with HTTP. A program that runs twice sends it twice. (tested) The login is a user name and a password
+  (`Basic`, RFC 1929), unencrypted. NTLM and Kerberos do not work, and the message says so.
 - Through an HTTP proxy that is silent about a computer that is away, its return is noticed up to three seconds and a pause later than R-F5 says. (tested:
   within five seconds)
 - The choice of the proxy is in a file of its own, which every connection reads. Without the file, connections are direct. If it cannot be read, that is tried

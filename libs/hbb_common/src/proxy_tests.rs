@@ -448,6 +448,113 @@ fn a_login_that_was_right_before_does_not_go_out_many_times_at_once() {
     });
 }
 
+/// Answers the connections of a viewer in turn: after each pause with that text. Counts the logins, and the connections that are
+/// still open.
+async fn http_in_turn(answers: Vec<(Duration, &'static str)>) -> (Proxy, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let proxy = Proxy::new(&format!("http://{}", listener.local_addr().unwrap()), "me", "secret").unwrap();
+    let (logins, open): (Arc<AtomicUsize>, Arc<AtomicUsize>) = Default::default();
+    let (count, now_open) = (logins.clone(), open.clone());
+    tokio::spawn(async move {
+        for (pause, answer) in answers {
+            let (mut viewer, _) = listener.accept().await.unwrap();
+            let (count, now_open) = (count.clone(), now_open.clone());
+            tokio::spawn(async move {
+                let mut part = [0; 1024];
+                if viewer.read(&mut part).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                count.fetch_add(1, Ordering::SeqCst);
+                now_open.fetch_add(1, Ordering::SeqCst);
+                if tokio::time::timeout(pause, viewer.read(&mut part)).await.is_err() {
+                    viewer.write_all(answer.as_bytes()).await.ok();
+                    viewer.read(&mut part).await.ok();
+                }
+                now_open.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+    });
+    (proxy, logins, open)
+}
+
+/// The proxy has looked for a computer that is away, and says so when the password has been changed long ago.
+#[tokio::test]
+async fn a_late_answer_to_an_old_login_does_not_hide_a_refusal() {
+    let seconds = Duration::from_secs;
+    let (proxy, logins, _) = http_in_turn(vec![(seconds(4), "HTTP/1.1 503 No\r\n\r\n"), (seconds(2), "HTTP/1.1 407 No\r\n\r\n")]).await;
+    let first = proxy.connect("away.example", 6_000, true);
+    let second = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // Sent after three seconds, refused after five, and the first one is answered in between.
+        proxy.connect("home.example", 6_000, true).await
+    };
+    let (first, second) = tokio::join!(first, second);
+    assert!(first.err().unwrap().to_string().ends_with("cannot reach the remote computer."));
+    assert!(second.err().unwrap().downcast_ref::<ProxyError>().unwrap().needs_user());
+    for _ in 0..5 {
+        assert!(proxy.connect("home.example", 1_000, false).await.err().unwrap().downcast_ref::<ProxyError>().unwrap().needs_user());
+    }
+    assert_eq!(logins.load(Ordering::SeqCst), 2);
+}
+
+/// A search gives up two connections a second. Nobody needs those whose login is settled.
+#[tokio::test]
+async fn a_connection_that_was_given_up_is_closed_when_its_login_is_settled() {
+    let minute = Duration::from_secs(60);
+    let answers = vec![(minute, ""), (minute, ""), (Duration::ZERO, "HTTP/1.1 200 OK\r\n\r\n")];
+    let (proxy, logins, open) = http_in_turn(answers).await;
+    let is_open = |expected| {
+        let open = open.clone();
+        async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(open.load(Ordering::SeqCst), expected);
+        }
+    };
+    for given_up in [1, 2] {
+        assert!(proxy.connect("away.example", 3_200, false).await.is_err());
+        is_open(given_up).await;
+    }
+    // This one is right, so those before were as well, or do not matter any more.
+    let connection = proxy.connect("home.example", 5_000, true).await.unwrap();
+    is_open(1).await;
+    drop(connection);
+    is_open(0).await;
+    assert_eq!(logins.load(Ordering::SeqCst), 3);
+
+    // SOCKS5 has answered the login, and says nothing about the computer.
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let proxy = Proxy::new(&format!("socks5://{}", listener.local_addr().unwrap()), "me", "secret").unwrap();
+    let silent = async {
+        let (mut viewer, _) = listener.accept().await.unwrap();
+        let _: [u8; 4] = read(&mut viewer).await.unwrap();
+        viewer.write_all(&[5, 2]).await.unwrap();
+        viewer.read(&mut [0; 64]).await.unwrap();
+        viewer.write_all(&[1, 0]).await.unwrap();
+        let begun = Instant::now();
+        viewer.read_to_end(&mut Vec::new()).await.ok();
+        begun.elapsed()
+    };
+    let (connection, closed_after) = tokio::join!(proxy.connect("away.example", 500, false), silent);
+    assert!(connection.is_err() && closed_after < Duration::from_secs(2), "{closed_after:?}");
+}
+
+/// The user has changed the settings while the former ones wait for their refusal.
+#[tokio::test]
+async fn what_comes_late_for_the_former_settings_says_nothing_about_the_new_ones() {
+    let (former, _, _) = http_in_turn(vec![(Duration::from_secs(1), "HTTP/1.1 407 No\r\n\r\n")]).await;
+    let (new, _, _) = http_in_turn(vec![(Duration::ZERO, "HTTP/1.1 200 OK\r\n\r\n"); 2]).await;
+    let late = tokio::spawn({ let former = former.clone(); async move { former.connect("home.example", 5_000, true).await.is_err() } });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let begun = Instant::now();
+    let first = new.connect("home.example", 5_000, true).await.unwrap();
+    assert!(begun.elapsed() < Duration::from_secs(1), "it waited for the former one");
+    let accepted = with_login(&new, |login| login.accepted);
+    assert!(late.await.unwrap() && former.unless_refused().is_err());
+    assert!(accepted.is_some() && with_login(&new, |login| login.accepted) == accepted);
+    let second = new.connect("home.example", 5_000, true).await.unwrap();
+    drop((first, second));
+}
+
 /// The session of a window that is behind others can stop to ask for its connection without giving it up.
 #[cfg(target_os = "linux")]
 #[test]
@@ -519,7 +626,7 @@ fn many_connections_to_a_computer_that_is_away_do_not_keep_another_waiting() {
             assert!(connect_as_viewer("home.example", 18_000).await.is_ok());
             let waited = begun.elapsed();
             println!("ANOTHER_COMPUTER_WAITED {waited:?}");
-            assert!(waited < PATIENCE + Duration::from_secs(1), "{waited:?}");
+            assert!(waited < HTTP_SILENCE + Duration::from_secs(1), "{waited:?}");
         });
     });
 }

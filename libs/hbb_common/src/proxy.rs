@@ -18,6 +18,7 @@ use sodiumoxide::base64;
 use std::{
     collections::BTreeMap,
     fmt,
+    future::Future,
     io,
     net::IpAddr,
     sync::{
@@ -41,20 +42,25 @@ const LONGEST_ANSWER: usize = 8 * 1024;
 /// So long an HTTP proxy that has accepted a login counts as one that accepts it. It says so only together with what it has to
 /// say about the computer, which can take long.
 const TRUSTED_HTTP: Duration = Duration::from_secs(60);
-/// So long after an accepted login nobody waits, so that a browser can open many connections through a tunnel. SOCKS5 has an
-/// answer of its own for the login, so there it costs little to let the first one try it again afterwards.
+/// So long after a login that was accepted nobody waits, so that a browser can open many connections through a tunnel. SOCKS5
+/// has an answer of its own for the login, so there it costs little to let the first one try it again afterwards.
 const FRESH: Duration = Duration::from_secs(2);
+/// So many logins may be without an answer then. A refusal often takes two seconds.
+const MOST_UNANSWERED: usize = 2;
 /// After so long without an answer from an HTTP proxy, the next login may follow. It is probably looking for a computer that is
 /// away, and can be silent for minutes.
-const PATIENCE: Duration = Duration::from_secs(3);
-/// The same while the login counts as accepted, for as many as `MOST_UNANSWERED`.
-const SHORT_PATIENCE: Duration = Duration::from_millis(500);
-const MOST_UNANSWERED: usize = 4;
+const HTTP_SILENCE: Duration = Duration::from_secs(3);
+/// SOCKS5 has only the login to answer. After this, the connection is probably dead.
+const SOCKS5_SILENCE: Duration = Duration::from_secs(10);
 /// So long somebody listens for the answer to a login, also if the connection has been given up before. Some proxies wait
 /// before they refuse one.
 const LISTENS: Duration = Duration::from_secs(60);
 /// A proxy may hang up a connection that has said nothing for so long.
 const STALE: Duration = Duration::from_secs(5);
+/// For another one then, while others may wait behind.
+const REDIAL: Duration = Duration::from_secs(3);
+/// For the first answer of SOCKS5, before the login is sent.
+const GREETING: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {
@@ -121,123 +127,135 @@ impl fmt::Display for ProxyError {
 
 impl std::error::Error for ProxyError {}
 
-/// What the proxy has said about a login. In a company this is often the one of the user for everything there, and a few
-/// wrong attempts lock it. So all connections of the program share this: a login that was refused is not sent again until
-/// the user changes the settings or tries again himself.
-struct Known {
-    refused: Option<(Proxy, Failure)>,
-    accepted: Option<(Proxy, Instant)>,
-    /// Logins that were sent and have no answer yet, each with a number of its own.
-    unanswered: Vec<(u64, Proxy, Instant)>,
+/// What a proxy has said about a login. In a company this is often the one of the user for everything there, and a few wrong
+/// attempts lock it. So all connections of the program share this: a login that was refused is not sent again until the user
+/// changes the settings or tries again himself.
+struct Login {
+    /// With the user name and the password. Other settings are another login, and nothing of the one counts for the other.
+    proxy: Proxy,
+    refused: Option<Failure>,
+    /// When the last one was sent that was accepted. The answer can come a minute later, and says nothing about that minute.
+    accepted: Option<Instant>,
+    /// Those that were sent and have no answer yet, each with a number of its own.
+    unanswered: Vec<(u64, Instant)>,
 }
 
-static KNOWN: Mutex<Known> = Mutex::new(Known { refused: None, accepted: None, unanswered: Vec::new() });
+static LOGINS: Mutex<Vec<Login>> = Mutex::new(Vec::new());
 /// There is an answer, or nobody waits for one any more.
 static NEWS: Notify = Notify::const_new();
 
-/// The user wants to try the settings once more, or has changed them.
-pub fn may_log_in_again() {
-    KNOWN.lock().unwrap().refused = None;
+/// What is known about the login that this proxy gets.
+fn with_login<T>(proxy: &Proxy, action: impl FnOnce(&mut Login) -> T) -> T {
+    let mut logins = LOGINS.lock().unwrap();
+    let index = logins.iter().position(|login| login.proxy == *proxy).unwrap_or_else(|| {
+        logins.push(Login { proxy: proxy.clone(), refused: None, accepted: None, unanswered: Vec::new() });
+        logins.len() - 1
+    });
+    action(&mut logins[index])
 }
 
-impl Known {
-    /// How long ago this login was accepted the last time.
-    fn accepted_for(&self, proxy: &Proxy, now: Instant) -> Option<Duration> {
-        self.accepted.as_ref().filter(|(accepted, _)| accepted == proxy).map(|(_, at)| now.duration_since(*at))
-    }
-
-    /// When the logins without an answer were sent. Those with other settings say nothing about this one.
-    fn unanswered<'a>(&'a self, proxy: &'a Proxy) -> impl Iterator<Item = Instant> + 'a {
-        self.unanswered.iter().filter(move |(_, sent, _)| sent == proxy).map(|(_, _, at)| *at)
-    }
-
-    fn patience(&self, proxy: &Proxy, now: Instant) -> Duration {
-        let unanswered = self.unanswered(proxy).count();
-        let is_trusted = self.accepted_for(proxy, now).map_or(false, |time| time < TRUSTED_HTTP);
-        if is_trusted && unanswered < MOST_UNANSWERED { SHORT_PATIENCE } else { PATIENCE }
-    }
-
-    fn next(&self, proxy: &Proxy, now: Instant) -> Next {
-        if let Some((_, failure)) = self.refused.as_ref().filter(|(refused, _)| refused == proxy) {
-            return Next::Never(*failure);
-        }
-        let Some(last_sent) = self.unanswered(proxy).max() else { return Next::Now };
-        if self.accepted_for(proxy, now).map_or(false, |time| time < FRESH) {
-            return Next::Now;
-        }
-        let patience = self.patience(proxy, now);
-        match proxy.kind {
-            Kind::Socks5 => Next::AfterAnAnswer,
-            Kind::Http if patience == SHORT_PATIENCE && self.unanswered(proxy).count() < 2 => Next::Now,
-            Kind::Http if now.duration_since(last_sent) >= patience => Next::Now,
-            Kind::Http => Next::At(last_sent + patience),
-        }
-    }
+/// The user wants to try the settings once more, or has changed them.
+pub fn may_log_in_again() {
+    let mut logins = LOGINS.lock().unwrap();
+    // The former ones are of no use any more, except for an answer that is still on its way.
+    logins.retain(|login| !login.unanswered.is_empty());
+    logins.iter_mut().for_each(|login| login.refused = None);
 }
 
 /// When the next login may be sent.
 enum Next {
     Now,
     At(Instant),
-    AfterAnAnswer,
     /// It was refused.
     Never(Failure),
+}
+
+impl Login {
+    fn next(&self, now: Instant) -> Next {
+        if let Some(failure) = self.refused {
+            return Next::Never(failure);
+        }
+        let Some(last_sent) = self.unanswered.iter().map(|(_, at)| *at).max() else { return Next::Now };
+        let was_right_within = |time| self.accepted.map_or(false, |at| now.duration_since(at) < time);
+        let is_http = self.proxy.kind == Kind::Http;
+        let silence = if is_http { HTTP_SILENCE } else { SOCKS5_SILENCE };
+        if was_right_within(FRESH)
+            || is_http && was_right_within(TRUSTED_HTTP) && self.unanswered.len() < MOST_UNANSWERED
+            || now.duration_since(last_sent) >= silence
+        {
+            return Next::Now;
+        }
+        Next::At(last_sent + silence)
+    }
 }
 
 /// A login on its way. It counts until there is an answer, or until this goes.
 struct Sent {
     number: u64,
+    proxy: Proxy,
     at: Instant,
     /// Its other end learns when this goes.
     _is_open: oneshot::Sender<()>,
 }
 
 impl Sent {
-    /// Notes the login if it may be sent now, or says when that is (see `Known::next`). As long as there is no answer, or none
-    /// for a while, this one keeps the place of its computer: the next one to the same does not come into the common line.
+    /// Notes the login if it may be sent now, or says when that is. As long as there is no answer, or none for a while, this one
+    /// keeps the place of its computer: the next one to the same does not come into the common line.
     fn if_allowed(proxy: &Proxy, place: &mut Option<OwnedSemaphorePermit>) -> Result<Self, Next> {
         static NUMBER: AtomicU64 = AtomicU64::new(0);
-        let now = Instant::now();
-        let mut known = KNOWN.lock().unwrap();
-        match known.next(proxy, now) {
-            Next::Now => {}
-            next => return Err(next),
-        }
+        let at = Instant::now();
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        with_login(proxy, |login| match login.next(at) {
+            Next::Now => Ok(login.unanswered.push((number, at))),
+            next => Err(next),
+        })?;
         let (is_open, answered) = oneshot::channel();
-        let new = Self { number: NUMBER.fetch_add(1, Ordering::Relaxed), at: now, _is_open: is_open };
-        known.unanswered.push((new.number, proxy.clone(), now));
-        let patience = known.patience(proxy, now);
         if let Some(place) = place.take() {
             tokio::spawn(async move {
-                timeout(patience, answered).await.ok();
+                timeout(HTTP_SILENCE, answered).await.ok();
                 drop(place);
             });
         }
-        Ok(new)
+        Ok(Self { number, proxy: proxy.clone(), at, _is_open: is_open })
     }
 
     /// Remembers what the answer says about the login.
-    fn learn(self, proxy: &Proxy, answer: &Result<(), Failure>) {
-        let mut known = KNOWN.lock().unwrap();
-        match answer {
-            // Not if another one was right since then.
-            Err(failure @ (Failure::LoginNeeded | Failure::OtherLogin)) => {
-                let is_old = known.accepted.as_ref().map_or(false, |(accepted, at)| accepted == proxy && *at > self.at);
-                if !is_old {
-                    known.refused = Some((proxy.clone(), *failure));
-                    known.accepted = None;
-                }
+    fn learn(self, answer: &Result<(), Failure>) {
+        with_login(&self.proxy, |login| match answer {
+            // Not if one that was sent later was right.
+            Err(failure @ (Failure::LoginNeeded | Failure::OtherLogin)) if login.accepted.map_or(true, |at| at <= self.at) => {
+                login.refused = Some(*failure);
+                login.accepted = None;
             }
             // It has looked for the computer.
-            Ok(()) | Err(Failure::ComputerNotReached) => known.accepted = Some((proxy.clone(), Instant::now())),
+            Ok(()) | Err(Failure::ComputerNotReached) => login.accepted = login.accepted.max(Some(self.at)),
             Err(_) => {}
+        })
+    }
+
+    /// Returns when nobody needs to listen for the answer any more: it is there, or a login that was sent later was right.
+    fn is_settled(&self) -> impl Future<Output = ()> {
+        let (proxy, number, sent_at) = (self.proxy.clone(), self.number, self.at);
+        async move {
+            loop {
+                let news = NEWS.notified();
+                tokio::pin!(news);
+                news.as_mut().enable();
+                let is_settled = with_login(&proxy, |login| {
+                    login.unanswered.iter().all(|(other, _)| *other != number) || login.accepted.map_or(false, |at| at > sent_at)
+                });
+                if is_settled {
+                    return;
+                }
+                news.await;
+            }
         }
     }
 }
 
 impl Drop for Sent {
     fn drop(&mut self) {
-        KNOWN.lock().unwrap().unanswered.retain(|(number, ..)| *number != self.number);
+        with_login(&self.proxy, |login| login.unanswered.retain(|(number, _)| *number != self.number));
         NEWS.notify_waiters();
     }
 }
@@ -367,6 +385,7 @@ impl Proxy {
                 return;
             }
         };
+        let is_settled = sent.as_ref().map(Sent::is_settled);
         let answer = {
             let answer = self.ask(&mut socket, &host, port, sent);
             tokio::pin!(answer);
@@ -378,8 +397,11 @@ impl Proxy {
                 Some(answer) => answer,
                 None => {
                     tell.send(Err(Failure::NoAnswer)).ok();
-                    if self.login.is_some() {
-                        timeout(LISTENS, answer).await.ok();
+                    if let Some(is_settled) = is_settled {
+                        tokio::select! {
+                            _ = timeout(LISTENS, answer) => {}
+                            _ = is_settled => {}
+                        }
                     }
                     return;
                 }
@@ -418,7 +440,7 @@ impl Proxy {
                 tokio::pin!(news);
                 news.as_mut().enable();
                 if dialled.elapsed() > STALE {
-                    socket = self.dial(PATIENCE).await?;
+                    socket = self.dial(REDIAL).await?;
                     dialled = Instant::now();
                 }
                 match Sent::if_allowed(self, &mut place) {
@@ -430,7 +452,7 @@ impl Proxy {
                             _ = news => {}
                         }
                     }
-                    Err(Next::Now | Next::AfterAnAnswer) => news.await,
+                    Err(Next::Now) => {}
                 }
             }
         };
@@ -446,10 +468,7 @@ impl Proxy {
     }
 
     fn unless_refused(&self) -> Result<(), Failure> {
-        match &KNOWN.lock().unwrap().refused {
-            Some((refused, failure)) if refused == self => Err(*failure),
-            _ => Ok(()),
-        }
+        with_login(self, |login| login.refused.map_or(Ok(()), Err))
     }
 
     /// Asks for `host`. When this returns, the next byte is the first one of the other computer.
@@ -462,7 +481,7 @@ impl Proxy {
     ) -> Result<(), Failure> {
         let learn = |answer: Result<(), Failure>| {
             if let Some(sent) = sent {
-                sent.learn(self, &answer);
+                sent.learn(&answer);
             }
             answer
         };
@@ -487,7 +506,7 @@ impl Proxy {
             read(proxy).await
         };
         // The others wait until the login is answered, but not for a proxy that does not even greet.
-        let method = timeout(PATIENCE, greeting).await.map_err(|_| Failure::NoAnswer)??;
+        let method = timeout(GREETING, greeting).await.map_err(|_| Failure::NoAnswer)??;
         match (method, &self.login) {
             ([VERSION, WITHOUT_LOGIN], _) => {}
             ([VERSION, WITH_LOGIN], Some((user, password))) => {

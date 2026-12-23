@@ -32,15 +32,38 @@ static PACKAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/viewer.bin"));
 
 #[cfg(windows)]
 fn main() {
-    let code = beside_a_window(|| {
-        run().unwrap_or_else(|err| {
+    // Nothing may come before these two. build.rs delay-loads the DLLs that Windows would otherwise look for beside this
+    // file, and each window makes Windows load more of them.
+    let Ok(dlls) = system_dlls::Only::from_here_on() else {
+        std::process::exit(1);
+    };
+    if let Err(err) = protection::refuse_dll_redirection() {
+        tell(dlls, &err, MB_ICONERROR);
+        std::process::exit(1);
+    }
+    let code = beside_a_window(dlls, move || {
+        run(dlls).unwrap_or_else(|err| {
             if !windows_is_ending() {
-                tell(&err, MB_ICONERROR);
+                tell(dlls, &err, MB_ICONERROR);
             }
             1
         })
     });
     std::process::exit(code);
+}
+
+#[cfg(windows)]
+mod system_dlls {
+    /// The proof that Windows takes DLLs only from its own folder. Whoever opens a window asks for it, and there is no
+    /// other way to get one. So the compiler refuses a window that comes too early.
+    #[derive(Clone, Copy)]
+    pub(crate) struct Only(());
+
+    impl Only {
+        pub(crate) fn from_here_on() -> Result<Self, String> {
+            crate::protection::search_system32_only().map(Self)
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -50,10 +73,7 @@ fn main() {
 }
 
 #[cfg(windows)]
-fn run() -> Result<i32, String> {
-    // First, because build.rs delay-loads the DLLs that Windows would otherwise look for beside this file.
-    protection::search_system32_only()?;
-    protection::refuse_dll_redirection()?;
+fn run(dlls: system_dlls::Only) -> Result<i32, String> {
     let files = viewer_package::read(PACKAGE)?;
     end_after_the_program();
     let account = own_folder::Account::of_this_process()?;
@@ -78,7 +98,7 @@ fn run() -> Result<i32, String> {
     drop(folder);
     if had_something && !windows_is_ending() {
         // He may just have copied it to take it along.
-        tell("What you copied in the viewer or on the other computer has been removed from the clipboard.", MB_ICONINFORMATION);
+        tell(dlls, "What you copied in the viewer or on the other computer has been removed from the clipboard.", MB_ICONINFORMATION);
     }
     result
 }
@@ -93,7 +113,7 @@ fn windows_is_ending() -> bool {
 /// Does the work in another thread. Windows ends a program without a window at once when the user logs off, but lets one with
 /// a window finish.
 #[cfg(windows)]
-fn beside_a_window(work: impl FnOnce() -> i32 + Send + 'static) -> i32 {
+fn beside_a_window(_: system_dlls::Only, work: impl FnOnce() -> i32 + Send + 'static) -> i32 {
     use std::{
         sync::{Condvar, Mutex},
         time::Duration,
@@ -215,7 +235,7 @@ fn explain(err: &std::io::Error) -> String {
 }
 
 #[cfg(windows)]
-fn tell(text: &str, icon: MESSAGEBOX_STYLE) {
+fn tell(_: system_dlls::Only, text: &str, icon: MESSAGEBOX_STYLE) {
     use windows::{
         core::w,
         Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_OK},

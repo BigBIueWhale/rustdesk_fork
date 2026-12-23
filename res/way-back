@@ -21,6 +21,8 @@ settings=$(readlink -m /root/.config/rustdesk)
 began=/run/rustdesk/trial-began
 
 [ -e "$state" ] || exit 0
+# If anything goes wrong from here on, even the wait for the lock, a crash much later must not lead back.
+[ "$1" != passed ] || rm -f "$began"
 # If systemd gives up a call that takes too long, that one goes on beside the next one. No other account can enter this folder
 # and hold the lock.
 exec 9>/run/rustdesk/way-back.lock
@@ -125,8 +127,6 @@ case "$1" in
         go_back "$2"
         ;;
     passed)
-        # If anything here fails, a crash much later must not lead back.
-        rm -f "$began"
         if ! is_called_by_installed_version; then
             # The other version needs the former one for its own trial. If dpkg takes it back, this one is the one to keep the next
             # time (see the preinst script). What was set in it stays in any case.

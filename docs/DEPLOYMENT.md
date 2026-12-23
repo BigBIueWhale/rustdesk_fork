@@ -45,6 +45,8 @@ the window of the program.
   another 15 seconds whether the service stays. If either fails, the version before comes back by itself, with its settings, after five minutes
   at most. The start page and the first viewer say so. The reason is in the event log of Windows, under *Application*:
   `Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='RustDesk'} -MaxEvents 3 | % { $_.Properties.Value }`
+- **If another program has a file of RustDesk open** and Windows cannot end it, the update waits for five minutes at most, and you can connect
+  meanwhile. After that it is refused, and nothing has changed. The event log names the program. End it, or restart Windows, and update again.
 - **If the power fails** during an update, the version before is back about a minute after Windows has started. Then update once more.
 
 ### Without a monitor

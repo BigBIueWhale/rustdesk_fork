@@ -200,8 +200,8 @@ directions.
   server that ends at every start, a program that takes the port or holds the files, settings in use; with the power cut from the beginning to two
   seconds after the end, also with a bad version installed by setup. Hibernation is only tested, and Windows 10 was not tried)
 - On Windows, a program that has files of RustDesk open and that Windows cannot end delays an update for five minutes at most. After that, the
-  update is refused and names the program. Windows stops the service before that, so it is started again for the time of the waiting. (not used
-  yet; without this start, nobody could connect while an update waited)
+  update is refused and names the program. Windows stops the service before that, so it is started again for the time of the waiting. (used: a
+  file held for 70 seconds and one held for longer than the five minutes, each time with five seconds in which nobody could connect)
 - The old version ends everything in its RustDesk terminal when it is updated. If `apt` runs there, the new package starts the
   same command once more outside of it before anything has changed. `dpkg -i` cannot do that, nor can `apt` without `apt-utils`:
   then nobody can connect until a restart. The viewer says so in every terminal that it opens on such a computer. (used on

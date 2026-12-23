@@ -193,8 +193,9 @@ pub(super) struct FramePacer {
     took: f64,
     /// What of that the line was busy with the frame itself.
     busy: f64,
-    /// The same, with every ordinary delay. For a line that is not full.
-    beyond: f64,
+    /// So many bytes in so many seconds: what the line carries at least, for whoever wants to send more. Small frames are through it
+    /// faster than anybody can see. So they say nothing about it, unless it has become slow.
+    carries: (f64, f64),
 }
 
 impl Default for FramePacer {
@@ -229,7 +230,7 @@ impl Default for FramePacer {
             bytes: 0.0,
             took: 0.0,
             busy: 0.0,
-            beyond: 0.0,
+            carries: (0.0, 0.0),
         }
     }
 }
@@ -337,8 +338,8 @@ impl FramePacer {
     /// knows it now: no frames have arrived in the last seconds, or something else is on the line as well.
     pub(super) fn time_for(&self, bytes: usize, now: Instant) -> Option<Duration> {
         let is_fresh = self.recent.back().map_or(false, |(arrived, ..)| now < *arrived + KNOWN_FOR);
-        let is_known = is_fresh && self.bytes > 0.0 && !self.is_beside_other_data();
-        is_known.then(|| Duration::from_secs_f64(self.beyond * bytes as f64 / self.bytes))
+        let is_known = is_fresh && self.carries.0 > 0.0 && !self.is_beside_other_data();
+        is_known.then(|| Duration::from_secs_f64(self.carries.1 * bytes as f64 / self.carries.0))
     }
 
     /// How many bytes the line carries in a second, rather too few than too many. Beside a paste that is what both have taken lately.
@@ -348,6 +349,11 @@ impl FramePacer {
         }
         const MANY: usize = 1_000_000;
         self.time_for(MANY, now).map(|time| MANY as f32 / time.as_secs_f32().max(0.001))
+    }
+
+    /// Whether the line carries no more than that. A fast one is seldom busy for long enough to tell.
+    pub(super) fn is_most(&self) -> bool {
+        self.is_beside_other_data() || self.carries.1 > LATE.as_secs_f64()
     }
 
     /// When something else was on the line for the last time.
@@ -517,7 +523,12 @@ impl FramePacer {
         self.bytes = self.bytes * KEPT + frame.bytes as f64;
         self.took = self.took * KEPT + took.as_secs_f64();
         self.busy = self.busy * KEPT + busy.as_secs_f64();
-        self.beyond = self.beyond * KEPT + beyond.as_secs_f64();
+        let (bytes, seconds) = (frame.bytes as f64, beyond.max(LATE).as_secs_f64());
+        if beyond > LATE {
+            self.carries = (self.carries.0 * KEPT + bytes, self.carries.1 * KEPT + seconds);
+        } else if bytes * self.carries.1 >= self.carries.0 * seconds {
+            self.carries = (bytes, seconds);
+        }
         self.recent.push_back((received, frame.display, busy));
         while self.recent.front().map_or(false, |(arrived, ..)| *arrived + Duration::from_secs(1) < received) {
             self.recent.pop_front();
@@ -650,7 +661,7 @@ impl FramePacer {
     }
 
     fn forget_the_line(&mut self) {
-        (self.frames, self.bytes, self.took, self.busy, self.beyond) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        (self.frames, self.bytes, self.took, self.busy, self.carries) = (0.0, 0.0, 0.0, 0.0, (0.0, 0.0));
         self.recent.clear();
     }
 

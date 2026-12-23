@@ -113,6 +113,8 @@ struct UserData {
     decoder_fps: Option<u32>,
     /// How many bytes its line carries in a second, from there as well.
     line_speed: Option<f32>,
+    /// The same, if it is known to carry no more.
+    line_is_full: Option<f32>,
     delay: UserDelay,
     record: bool,
     silent: bool,
@@ -449,6 +451,12 @@ impl VideoQoS {
         }
     }
 
+    pub fn user_line_is_full(&mut self, id: i32, at: Option<f32>) {
+        if let Some(user) = self.users.get_mut(&id) {
+            user.line_is_full = at;
+        }
+    }
+
     /// How much of a resting picture may go now, so that a letter that is typed next does not wait longer than `PART_TAKES` for it on
     /// the slowest line. It becomes as sharp as the viewers have chosen, also if the line is too slow for a moving picture like that.
     pub(super) fn part(&self) -> Part {
@@ -469,7 +477,7 @@ impl VideoQoS {
         if let Some(user) = self.users.get_mut(&id) {
             // The paste goes on, too.
             user.delay = UserDelay { fps: user.delay.fps, beside_other_data: user.delay.beside_other_data, ..Default::default() };
-            user.line_speed = None;
+            (user.line_speed, user.line_is_full) = (None, None);
         }
     }
 
@@ -760,13 +768,13 @@ impl VideoQoS {
             .unwrap_or_default()
     }
 
-    /// With this quality, the bitrate of all displays would just fit into the slowest line, as far as the lines are known.
+    /// With this quality, the bitrate of all displays would just fit into the slowest line, if one is known to be slow.
     fn ratio_that_fits(&self) -> f32 {
         let bitrate = self.total_bitrate() as f32 * 1000.0;
         let share = self.pacing_users().filter_map(|user| {
             // Beside a paste the pictures get a third.
             let share = if user.delay.beside_other_data.is_some() { 0.33 } else { FULL_LINE };
-            user.line_speed.map(|bytes| bytes * 8.0 * share)
+            user.line_is_full.map(|bytes| bytes * 8.0 * share)
         });
         share.reduce(f32::min).filter(|_| bitrate > 0.0).map_or(f32::MAX, |fits| self.ratio * fits / bitrate)
     }
@@ -2080,7 +2088,11 @@ mod tests {
             }
         }
         // At 700 kbit/s for the chosen quality. Of a line that is known, four fifths are for the pictures, or a third beside a paste.
-        for (line, paste, share) in [(500, false, 400.0 / 700.0), (4_000, false, 1.0), (500, true, 0.0), (1_600, true, 528.0 / 700.0)] {
+        // One that has never been full says nothing.
+        for (line, is_full, paste, share) in [
+            (500, true, false, 400.0 / 700.0), (500, false, false, 1.0), (4_000, true, false, 1.0),
+            (500, true, true, 0.0), (1_600, true, true, 528.0 / 700.0),
+        ] {
             let mut qos = healthy_controller().with_a_display();
             store_test_bitrate(&mut qos, 700);
             let chosen = qos.ratio();
@@ -2090,6 +2102,7 @@ mod tests {
             }
             let low = qos.ratio();
             qos.user_line_speed(7, line as f32 * 125.0);
+            qos.user_line_is_full(7, is_full.then_some(line as f32 * 125.0));
             for _ in 0..10 {
                 match paste {
                     true => qos.user_delay_beside_other_data(7, beside(0.0, 12.0), false),

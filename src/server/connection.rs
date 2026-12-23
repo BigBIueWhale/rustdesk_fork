@@ -6814,8 +6814,11 @@ impl Connection {
             if let (Some(rate), Some(video)) = (pictures.new_decoder_rate(), conn.video_peer()) {
                 video.update_qos(|qos, id| qos.user_decoder_rate(id, rate));
             }
-            if let (Some(speed), Some(video)) = (pictures.new_line_speed(), conn.video_peer()) {
-                video.update_qos(|qos, id| qos.user_line_speed(id, speed));
+            if let (Some((speed, is_most)), Some(video)) = (pictures.new_line_speed(), conn.video_peer()) {
+                video.update_qos(|qos, id| {
+                    qos.user_line_speed(id, speed);
+                    qos.user_line_is_full(id, is_most.then_some(speed));
+                });
             }
             // Whatever was switched off was handled in an earlier round.
             if let Err(err) = conn.recheck_clips().await {

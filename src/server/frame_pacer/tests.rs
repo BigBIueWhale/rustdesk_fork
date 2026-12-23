@@ -695,10 +695,13 @@ enum Content {
     Typing,
     /// Again and again for 25 seconds: typing, nothing, a page that is new as a whole, scrolling, a video, typing.
     InTurns,
+    /// Every six seconds a page that is new as a whole, and letters behind it. Between them the picture rests.
+    Pages { becomes_sharp: bool, beside_a_paste: bool },
 }
 
 impl Content {
     const TURN: f64 = 25.0;
+    const PAGE: f64 = 6.0;
 
     /// The bytes of a picture that is made now, if anything has changed since the one of `last`. So many as the encoder makes with
     /// the quality from before.
@@ -720,7 +723,20 @@ impl Content {
                     _ => typed(),
                 }
             }
+            Self::Pages { .. } => {
+                let (turn, every) = (now % Self::PAGE, self.a_letter_every());
+                match last < now - turn {
+                    true => Some(Self::A_PAGE),
+                    false => ((now / every).floor() > (last / every).floor() && turn < 5.0).then_some(3_000),
+                }
+            }
         }
+    }
+
+    const A_PAGE: usize = 72_000;
+
+    fn a_letter_every(self) -> f64 {
+        if matches!(self, Self::Pages { .. }) { 0.6 } else { 0.2 }
     }
 
     fn is_typing(self, now: f64) -> bool {
@@ -728,8 +744,16 @@ impl Content {
             Self::Video(_) => false,
             Self::Typing => true,
             Self::InTurns => now % Self::TURN < 5.0 || now % Self::TURN >= 20.5,
+            Self::Pages { .. } => now % Self::PAGE >= 0.6,
         }
     }
+}
+
+enum Arrives {
+    Probe,
+    /// Of the pacer, just before a frame.
+    Question(i64),
+    Frame(u64),
 }
 
 /// Of the time after a move in the middle of a paste.
@@ -745,6 +769,8 @@ struct Shared {
     allowed: f64,
     /// While somebody types, compared with before the paste.
     quality: f64,
+    /// The longest time until a new page or letter was sharp.
+    sharp_after: f64,
 }
 
 /// The pieces of a paste and the pictures delay each other, and each side decides by itself how much of it is under way. After ten
@@ -754,7 +780,7 @@ struct Shared {
 /// If the paste goes to the host, the line in the other direction is the busy one, and the receipts and answers wait there.
 fn share_a_line(mbits: f64, round_trip_ms: f64, content: Content, is_upload: bool, ends: f64) -> Shared {
     const PIECE: usize = 64 * 1024 + 20;
-    const PASTE_BEGINS: f64 = 5.0;
+    let paste_begins = if matches!(content, Content::Pages { beside_a_paste: false, .. }) { f64::MAX } else { 5.0 };
     const MOVES: f64 = 10.0;
     const COUNTS_FROM: f64 = 15.0;
     let (start, start_of_paste) = (Instant::now(), std::time::Instant::now());
@@ -762,19 +788,21 @@ fn share_a_line(mbits: f64, round_trip_ms: f64, content: Content, is_upload: boo
     let paste_at = |seconds: f64| start_of_paste + Duration::from_secs_f64(seconds);
     let takes = |bytes: usize| bytes as f64 * 8.0 / (mbits * 1e6);
     let (mut pacer, mut paste) = (FramePacer::default(), crate::clipboard::wire::Way::default());
-    let (mut now, mut line_is_free, mut captured) = (0.0f64, 0.0f64, 0.0f64);
+    let (mut now, mut line_is_free, mut captured, mut looked) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
     let mut line_back_is_free = 0.0f64;
-    // What arrives at the viewer when: a frame and the question before it, or a probe.
-    let mut at_the_viewer: VecDeque<(f64, Option<(Option<i64>, u64)>)> = VecDeque::new();
-    let (mut generation, mut unconfirmed, mut has_moved) = (0, 0, false);
+    // What arrives at the viewer when.
+    let mut at_the_viewer: VecDeque<(f64, Arrives)> = VecDeque::new();
+    let (mut generation, mut arrived, mut unconfirmed, mut has_moved) = (0, 0, 0, false);
     let mut confirmations: VecDeque<(f64, usize)> = VecDeque::new();
-    let mut receipts: VecDeque<(f64, Option<i64>, u64)> = VecDeque::new();
+    let mut receipts: VecDeque<(f64, Arrives)> = VecDeque::new();
     let (mut ages, mut letters, mut pasted, mut rates) = (Vec::new(), Vec::new(), 0, Vec::new());
     let mut qos = crate::server::video_qos::VideoQoS::settled(std::iter::once(7), round_trip_ms as u32).with_a_display();
     let before = f64::from(qos.ratio());
     let (mut quality, mut made, mut next_adjusted, mut while_typing) = (before, 0, 3.0, before);
     // When the probe on its way was sent, and when its answer is here.
     let (mut probe, mut next_probe): (Option<(f64, f64)>, f64) = (None, 0.5);
+    // What the viewer sees coarser than it could be, and since when. The capture waits for a rest before it sends a part of that.
+    let (mut coarse, mut coarse_since, mut changed, mut next_part, mut sharp_after) = (0, 0.0, 0.0f64, 0.0f64, 0.0f64);
     while now < ends {
         if !has_moved && now >= MOVES {
             has_moved = true;
@@ -789,8 +817,8 @@ fn share_a_line(mbits: f64, round_trip_ms: f64, content: Content, is_upload: boo
             line_back_is_free = line_back_is_free.max(now) + takes(MESSAGE);
             let arrives = line_back_is_free + round_trip_ms / 2000.0;
             match what {
-                Some((question, generation)) => receipts.push_back((arrives, question, generation)),
-                None => probe = probe.map(|(sent, _)| (sent, arrives)),
+                Arrives::Probe => probe = probe.map(|(sent, _)| (sent, arrives)),
+                what => receipts.push_back((arrives, what)),
             }
         }
         if let Some((sent, _)) = probe.filter(|(_, answered)| *answered <= now) {
@@ -815,18 +843,21 @@ fn share_a_line(mbits: f64, round_trip_ms: f64, content: Content, is_upload: boo
             paste.learn(unconfirmed, paste_at(now));
         }
         while receipts.front().map_or(false, |(time, ..)| *time <= now) {
-            let (_, answer, generation) = receipts.pop_front().unwrap();
-            if let Some(answer) = answer {
-                pacer.answer(answer, at(now));
+            match receipts.pop_front().unwrap().1 {
+                Arrives::Frame(generation) => {
+                    assert!(pacer.receipt(0, generation, at(now)));
+                    pacer.taken(0, generation, true, at(now));
+                    arrived = generation;
+                }
+                Arrives::Question(number) => assert!(pacer.answer(number, at(now))),
+                Arrives::Probe => unreachable!(),
             }
-            assert!(pacer.receipt(0, generation, at(now)));
-            pacer.taken(0, generation, true, at(now));
         }
         let mut sends = |bytes: usize| {
             line_is_free = line_is_free.max(now) + takes(bytes);
             line_is_free
         };
-        if now >= PASTE_BEGINS && unconfirmed <= paste.limit(true, paste_at(now)) {
+        if now >= paste_begins && unconfirmed <= paste.limit(true, paste_at(now)) {
             let leaves = if is_upload {
                 line_back_is_free = line_back_is_free.max(now) + takes(PIECE);
                 line_back_is_free
@@ -844,7 +875,7 @@ fn share_a_line(mbits: f64, round_trip_ms: f64, content: Content, is_upload: boo
             match probe {
                 None => {
                     probe = Some((now, f64::MAX));
-                    at_the_viewer.push_back((sends(MESSAGE) + round_trip_ms / 2000.0, None));
+                    at_the_viewer.push_back((sends(MESSAGE) + round_trip_ms / 2000.0, Arrives::Probe));
                 }
                 Some((sent, _)) => qos.user_delay_response_elapsed(7, ((now - sent) * 1000.0) as u128),
             }
@@ -855,22 +886,57 @@ fn share_a_line(mbits: f64, round_trip_ms: f64, content: Content, is_upload: boo
             true => pacer.lets_go(0, at(now)),
             false => pacer.holds_back(0, interval, at(now)),
         }
-        let is_due = is_open && now >= captured + interval.as_secs_f64() - 0.000_5;
-        if let Some(bytes) = content.change(captured, now).filter(|_| is_due) {
-            // When what it shows has happened. A letter is typed at each fifth of a second.
-            let happened = if content.is_typing(now) { ((captured / 0.2).floor() + 1.0) * 0.2 } else { now };
+        // The capture looks so often whether something has changed.
+        let is_due = is_open && now >= looked + interval.as_secs_f64() - 0.000_5;
+        if is_due {
+            looked = now;
+        }
+        if let Some(speed) = pacer.bytes_per_second(at(now)) {
+            qos.user_line_speed(7, speed);
+            qos.user_line_is_full(7, pacer.is_most().then_some(speed));
+        }
+        let change = content.change(captured, now);
+        let part = matches!(content, Content::Pages { becomes_sharp: true, .. })
+            .then(|| qos.part().bytes.max(1_000).min(coarse))
+            .filter(|bytes| *bytes > 0 && change.is_none() && now >= next_part.max(changed + 0.3) && (arrived == generation || now >= captured + 1.0));
+        if let Some(bytes) = change.or(part).filter(|_| is_due) {
+            // When what it shows has happened.
+            let every = content.a_letter_every();
+            let happened = if content.is_typing(now) { ((captured / every).floor() + 1.0) * every } else { now };
             captured = now;
             generation += 1;
-            made += 1;
-            let bytes = (bytes as f64 * quality / before) as usize * (60 + generation as usize * 37 % 80) / 100;
+            let varies = 60 + generation as usize * 37 % 80;
+            let bytes = match part {
+                Some(bytes) => {
+                    next_part = now + 0.2;
+                    coarse -= bytes;
+                    if coarse == 0 && now >= COUNTS_FROM {
+                        sharp_after = sharp_after.max(now - coarse_since);
+                    }
+                    bytes * varies / 100
+                }
+                None => {
+                    (made, changed) = (made + 1, now);
+                    if bytes == Content::A_PAGE {
+                        (coarse, coarse_since) = (100_000, now);
+                    } else {
+                        coarse_since = if coarse == 0 { now } else { coarse_since };
+                        coarse += 1_500;
+                    }
+                    (bytes as f64 * quality / before) as usize * varies / 100
+                }
+            };
             let question = pacer.send(0, generation, bytes, at(now));
             pacer.written();
+            if let Some(number) = question {
+                at_the_viewer.push_back((sends(MESSAGE) + round_trip_ms / 2000.0, Arrives::Question(number)));
+            }
             let leaves = sends(bytes);
-            at_the_viewer.push_back((leaves + round_trip_ms / 2000.0, Some((question, generation))));
+            at_the_viewer.push_back((leaves + round_trip_ms / 2000.0, Arrives::Frame(generation)));
             if now >= COUNTS_FROM {
                 rates.push(qos.fps());
                 ages.push(leaves + round_trip_ms / 2000.0 - now);
-                if content.is_typing(now) {
+                if part.is_none() && content.is_typing(now) {
                     letters.push(leaves + round_trip_ms / 1000.0 - happened);
                 }
             }
@@ -889,6 +955,7 @@ fn share_a_line(mbits: f64, round_trip_ms: f64, content: Content, is_upload: boo
         share_of_paste: takes(pasted) / counted,
         allowed: rates.iter().sum::<u32>() as f64 / rates.len() as f64,
         quality: if content.is_typing(0.0) { while_typing } else { quality } / before,
+        sharp_after,
     }
 }
 
@@ -959,6 +1026,27 @@ fn text_beside_a_paste_stays_sharp() {
     assert!(lines.iter().all(|(good, _)| *good), "\n{text}");
 }
 
+/// A page that rests becomes sharp in parts. They are on the line when the next letter is typed.
+#[test]
+fn a_letter_does_not_wait_for_the_sharp_parts_of_a_page() {
+    let mut lines = Vec::new();
+    for (mbits, round_trip_ms, beside_a_paste, later) in [
+        (1.0, 80.0, false, 0.15), (2.0, 40.0, false, 0.15), (4.0, 80.0, false, 0.15), (50.0, 20.0, false, 0.15),
+        (1.0, 80.0, true, 0.25), (4.0, 80.0, true, 0.15), (50.0, 20.0, true, 0.15),
+    ] {
+        let [without, with] = [false, true]
+            .map(|becomes_sharp| share_a_line(mbits, round_trip_ms, Content::Pages { becomes_sharp, beside_a_paste }, false, 105.0));
+        lines.push((
+            // The last one has too little left for that while somebody types.
+            with.letter <= without.letter + later && (with.sharp_after > 0.0 || mbits == 1.0 && beside_a_paste),
+            format!("{mbits} Mbit/s, {round_trip_ms} ms, paste {beside_a_paste}: 95 % of the letters within {:.2} s, and {:.2} s without the parts; {:.0} and {:.0} pictures were allowed; sharp after {:.1} s at most; the paste has {:.0} and {:.0} % of the line", with.letter, without.letter, with.allowed, without.allowed, with.sharp_after, with.share_of_paste * 100.0, without.share_of_paste * 100.0),
+        ));
+    }
+    let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
+    println!("{text}");
+    assert!(lines.iter().all(|(good, _)| *good), "\n{text}");
+}
+
 /// A viewer 20 ms away. Each frame goes when the one before has arrived, and the line needs `busy` for it.
 struct Exchange {
     pacer: FramePacer,
@@ -1011,13 +1099,37 @@ fn the_time_for_so_many_bytes_is_known_on_a_line_that_is_not_full() {
     assert!((650_000.0..840_000.0).contains(&alone), "20 KB in 24 ms: {alone}");
     exchange.pacer.sends_other_data(65_536, exchange.now);
     assert_eq!(exchange.pacer.time_for(20_000, exchange.now), None, "a paste takes a part of it");
-    // It has filled the line for a while.
+    // A paste has filled the line for a while.
     for _ in 0..30 {
         exchange.now += ms(100);
         exchange.pacer.sends_other_data(65_536, exchange.now);
     }
     let beside = exchange.pacer.bytes_per_second(exchange.now).unwrap();
     assert!((600_000.0..700_000.0).contains(&beside), "65 KB in 100 ms: {beside}");
+}
+
+/// A letter of 3 KB is through a line of 1 Mbit/s in 24 ms, and an ordinary delay is as long. So it says nothing about a line that has
+/// carried a page, and a fast one does not seem slow after somebody has typed.
+#[test]
+fn small_frames_do_not_make_a_line_seem_fast_or_slow() {
+    let ms = Duration::from_millis;
+    let mut exchange = Exchange::new();
+    let mut speed = |count, bytes, busy| {
+        exchange.frames(count, bytes, ms(busy));
+        (exchange.pacer.bytes_per_second(exchange.now).unwrap(), exchange.pacer.is_most())
+    };
+    let speeds = [
+        // At 1 Mbit/s, letters, a page, and letters again.
+        (speed(30, 3_000, 24), 60_000.0..130_000.0, false),
+        (speed(1, 72_000, 576), 110_000.0..130_000.0, true),
+        (speed(60, 3_000, 24), 110_000.0..130_000.0, true),
+        // At 50 Mbit/s.
+        (speed(1, 72_000, 11), 2_000_000.0..6_250_000.0, false),
+        (speed(60, 3_000, 0), 2_000_000.0..6_250_000.0, false),
+        // Now the line is slow, and letters alone can tell that.
+        (speed(20, 3_000, 120), 20_000.0..40_000.0, true),
+    ];
+    assert!(speeds.iter().all(|((speed, is_most), expected, most)| expected.contains(speed) && is_most == most), "{speeds:?}");
 }
 
 #[test]

@@ -484,6 +484,8 @@ struct VideoFrameAckRound {
     // acknowledged must not restore the shared capture barrier.
     progressed: bool,
     prepared: Option<Instant>,
+    /// Those that the last frame has not reached yet. A new look at the screen does not change that.
+    under_way: HashSet<i32>,
 }
 
 impl VideoFrameAckRound {
@@ -529,6 +531,7 @@ impl VideoFrameAckState {
         );
         round.progressed = false;
         round.prepared = Some(Instant::now());
+        round.under_way = connection_ids.clone();
         self.changed.notify_all();
         Ok(())
     }
@@ -552,6 +555,7 @@ impl VideoFrameAckState {
 
     fn retire_connection(&self, connection_id: i32) -> bool {
         let mut round = self.round.lock().unwrap();
+        round.under_way.remove(&connection_id);
         let removed = round.targets.remove(&connection_id).is_some();
         if removed {
             self.changed.notify_all();
@@ -564,6 +568,7 @@ impl VideoFrameAckState {
         if round.generation != generation {
             return false;
         }
+        round.under_way.remove(&connection_id);
         let Some(state) = round.targets.get_mut(&connection_id) else {
             return false;
         };
@@ -581,11 +586,25 @@ impl VideoFrameAckState {
     /// too, and nobody has to make more of them for it.
     fn can_take_the_next(&self, connection_id: i32) {
         let mut round = self.round.lock().unwrap();
+        round.under_way.remove(&connection_id);
         if let Some(state) = round.targets.get_mut(&connection_id) {
             *state = VideoFrameTargetState::Acknowledged;
             round.progressed = true;
             self.changed.notify_all();
         }
+    }
+
+    fn arrived(&self, generation: u64, connection_id: i32) {
+        let mut round = self.round.lock().unwrap();
+        if round.generation == generation {
+            round.under_way.remove(&connection_id);
+        }
+    }
+
+    /// Whether every viewer has the last frame. One that is silent does not hold up the others for ever.
+    fn is_free(&self) -> bool {
+        let round = self.round.lock().unwrap();
+        round.under_way.is_empty() || round.prepared.map_or(true, |prepared| prepared.elapsed() >= Duration::from_secs(1))
     }
 
     /// `patience` is how long after the frame the slower viewers may hold up the others.
@@ -673,6 +692,10 @@ impl VideoFrameController {
         self.state.prepare(connection_ids, generation)
     }
 
+    pub(super) fn is_free(&self) -> bool {
+        self.state.is_free()
+    }
+
     pub(super) fn wait_for_progress(&self, timeout: Duration, patience: Duration) -> bool {
         self.state.wait_for_progress(timeout, patience)
     }
@@ -731,6 +754,13 @@ pub fn notify_video_frame_fetched(
         if let Some(tm) = frame_tm {
             log::trace!("Channel recv latency: {}", tm.elapsed().as_secs_f32());
         }
+    }
+}
+
+/// This viewer has the frame.
+pub(super) fn video_frame_arrived(source: VideoSource, display_idx: usize, generation: u64, conn_id: i32) {
+    if let Some(state) = video_frame_ack_state(VideoFrameStreamKey { source, display_idx }) {
+        state.arrived(generation, conn_id);
     }
 }
 
@@ -1585,7 +1615,8 @@ fn run(
                     }
                     try_gdi += 1;
                 }
-                let part = (Instant::now() >= next_part.max(changed_at + REST))
+                // Behind a paste several parts could wait for each other, and then a letter waits for all of them.
+                let part = (Instant::now() >= next_part.max(changed_at + REST) && frame_controller.is_free())
                     .then(|| VIDEO_QOS.lock().unwrap().part())
                     .filter(|part| encoder.is_unfinished(part.quality));
                 if !yuv.is_empty() && (frame_pending || part.is_some()) {
@@ -2494,6 +2525,40 @@ mod video_frame_ack_tests {
             None,
         );
         assert!(controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
+    }
+
+    /// The next part of a resting picture goes only then. That viewers can take another frame is not enough.
+    #[test]
+    fn the_way_is_free_when_every_viewer_has_the_last_frame_or_is_silent() {
+        let _test = ACK_TEST_LOCK.lock().unwrap();
+        let (source, display) = (VideoSource::Monitor, 10_010);
+        let controller = VideoFrameController::new(source, display).unwrap();
+        assert!(controller.is_free());
+        let first = prepare(&controller, &ids(&[41, 42]), 1);
+        for viewer in [41, 42] {
+            notify_video_frame_fetched(source, display, first, viewer, None);
+        }
+        assert!(controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
+        controller.reset();
+        video_frame_arrived(source, display, first, 41);
+        assert!(!controller.is_free());
+        video_frame_arrived(source, display, first, 42);
+        assert!(controller.is_free());
+
+        let second = prepare(&controller, &ids(&[41, 42, 43, 44]), 2);
+        video_frame_arrived(source, display, first, 41);
+        // One has another connection now, one has left, and one gets a newer frame instead.
+        go_on_without_the_last_frame(source, display, 42);
+        retire_video_frame_connection(43);
+        retire_video_frame_round(source, display, second, 44);
+        assert!(!controller.is_free(), "a receipt for the frame before");
+        video_frame_arrived(source, display, second, 41);
+        assert!(controller.is_free());
+
+        prepare(&controller, &ids(&[41]), 3);
+        assert!(!controller.is_free());
+        controller.state.round.lock().unwrap().prepared = Instant::now().checked_sub(Duration::from_secs(1));
+        assert!(controller.is_free());
     }
 
     #[test]

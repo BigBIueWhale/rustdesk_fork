@@ -22,8 +22,8 @@ pub(super) struct VideoDelivery {
     sent_bytes: u64,
     /// What the rate control was told of the viewer's decoders.
     decoder_rate: u32,
-    /// And of the line, in bytes a second.
-    line_speed: Option<f32>,
+    /// And of the line, in bytes a second, and whether it carries no more.
+    line_speed: Option<(f32, bool)>,
 }
 
 impl VideoDelivery {
@@ -148,7 +148,8 @@ impl VideoDelivery {
         if receipt.taken != 0 {
             self.pacer.taken(display, receipt.taken, receipt.taken == receipt.generation, now);
         }
-        if expected {
+        if let (true, Some(source)) = (expected, source) {
+            video_service::video_frame_arrived(source, display, receipt.generation, self.connection_id);
             self.trace("complete", display, receipt.generation);
         }
         expected
@@ -160,11 +161,11 @@ impl VideoDelivery {
         (std::mem::replace(&mut self.decoder_rate, rate) != rate).then_some(rate)
     }
 
-    /// How many bytes the line carries in a second, if that is clearly another number than before.
-    pub(super) fn new_line_speed(&mut self) -> Option<f32> {
-        let speed = self.pacer.bytes_per_second(Instant::now())?;
-        let is_new = self.line_speed.map_or(true, |before| (speed - before).abs() > before / 8.0);
-        is_new.then(|| *self.line_speed.insert(speed))
+    /// How many bytes the line carries in a second, if that is clearly another number than before, and whether it carries no more.
+    pub(super) fn new_line_speed(&mut self) -> Option<(f32, bool)> {
+        let (speed, is_most) = (self.pacer.bytes_per_second(Instant::now())?, self.pacer.is_most());
+        let is_new = self.line_speed.map_or(true, |(before, was_most)| is_most != was_most || (speed - before).abs() > before / 8.0);
+        is_new.then(|| *self.line_speed.insert((speed, is_most)))
     }
 
     /// Returns whether this was the answer to a question of the pacer, and not to a latency probe.

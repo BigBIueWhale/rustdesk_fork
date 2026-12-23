@@ -7,6 +7,8 @@ use hbb_common::{log, message_proto::*};
 use hbb_common::{bail, ResultType};
 #[cfg(not(target_os = "android"))]
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(not(target_os = "android"))]
+pub(crate) mod age;
 #[cfg(any(target_os = "android", test))]
 mod android_clip;
 #[cfg(target_os = "android")]
@@ -65,6 +67,9 @@ pub const CLIPBOARD_INTERVAL: u64 = 333;
 
 // This format is used to store the flag in the clipboard.
 const RUSTDESK_CLIPBOARD_OWNER_FORMAT: &'static str = "dyn.com.rustdesk.owner";
+/// When it was copied, see `age::mark`.
+#[cfg(not(target_os = "android"))]
+const COPIED_FORMAT: &str = "dyn.com.rustdesk.copied";
 
 #[cfg(not(target_os = "android"))]
 enum ClipboardUpdateRequest {
@@ -355,6 +360,44 @@ pub(crate) fn is_set_by_us(ctx: &mut Option<ClipboardContext>) -> bool {
         .is_some_and(|ctx| ctx.inner.is_set_by_us(RUSTDESK_CLIPBOARD_OWNER_FORMAT))
 }
 
+/// Whether the clip is files of another computer. They come without a mark of ours, but a window of ours offers them:
+/// that of the viewer, or that of the connection manager, which works for the host. The host runs as the system, and
+/// sees the window but no files. Our other windows only copy text.
+#[cfg(target_os = "windows")]
+fn are_files_by_us() -> bool {
+    use winapi::um::winuser::{GetClipboardOwner, GetWindowThreadProcessId, IsClipboardFormatAvailable, CF_UNICODETEXT};
+    let mut process = 0;
+    unsafe {
+        if IsClipboardFormatAvailable(CF_UNICODETEXT) != 0 {
+            return false;
+        }
+        GetWindowThreadProcessId(GetClipboardOwner(), &mut process);
+    }
+    process != 0 && crate::ipc::runs_our_program(process)
+}
+
+/// What a program of ours has noted about its clip. Another clip has no such mark, and is not read.
+#[cfg(not(target_os = "android"))]
+fn read_mark(ctx: &mut Option<ClipboardContext>) -> Option<Vec<u8>> {
+    if ctx.is_none() {
+        *ctx = ClipboardContext::new().ok();
+    }
+    let read = ctx.as_mut()?.inner.get_formats(&[ClipboardFormat::Special(COPIED_FORMAT)]).ok()?;
+    read.into_iter().find_map(|item| match item {
+        ClipboardData::Special((format, mark)) if format == COPIED_FORMAT => Some(mark),
+        _ => None,
+    })
+}
+
+/// Whether nothing is on the clipboard. This reads nothing.
+#[cfg(not(any(target_os = "android", target_os = "linux")))]
+fn is_empty(ctx: &mut Option<ClipboardContext>) -> bool {
+    if ctx.is_none() {
+        *ctx = ClipboardContext::new().ok();
+    }
+    ctx.as_mut().is_some_and(|ctx| ctx.inner.is_empty())
+}
+
 #[cfg(not(target_os = "android"))]
 pub fn check_clipboard(
     ctx: &mut Option<ClipboardContext>,
@@ -364,6 +407,73 @@ pub fn check_clipboard(
     let (msg, _) = read_clipboard_message(ctx, side, force)?;
     found_copy(None);
     Some(msg)
+}
+
+/// The clip that is here, whoever has copied it, for a viewer that asks for it.
+#[cfg(not(any(target_os = "android", target_os = "windows")))]
+pub(crate) fn read_for_viewer(ctx: &mut Option<ClipboardContext>) -> Option<Message> {
+    read_clipboard_message(ctx, ClipboardSide::Host, true).map(|(msg, _)| msg)
+}
+
+/// What only programs with the same clipboard have in common. Each user who is logged in has one. Windows counts its
+/// changes, and on Linux it is the socket of the desktop.
+#[cfg(target_os = "windows")]
+fn same_clipboard() -> Option<String> {
+    Some(unsafe { winapi::um::winuser::GetClipboardSequenceNumber() }.to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn same_clipboard() -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let variable = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    let socket = match variable("WAYLAND_DISPLAY") {
+        // A full path stands for itself.
+        Some(name) => std::path::PathBuf::from(variable("XDG_RUNTIME_DIR")?).join(name),
+        None => socket_of_x11(variable("DISPLAY")?.to_str()?)?,
+    };
+    let socket = std::fs::metadata(socket).ok()?;
+    Some(format!("{}:{}:{}", socket.dev(), socket.ino(), socket.ctime()))
+}
+
+/// Of a display on this computer, like `:0` or `:0.0`.
+#[cfg(target_os = "linux")]
+fn socket_of_x11(display: &str) -> Option<std::path::PathBuf> {
+    let number: u16 = display.strip_prefix(':')?.split('.').next()?.parse().ok()?;
+    Some(format!("/tmp/.X11-unix/X{number}").into())
+}
+
+/// What this host tells a viewer on the same computer: since when the clip is there. It runs from the login on, and a
+/// viewer mostly from the moment in which its user wants to connect. Neither Windows nor Wayland says it, and on X11
+/// not every program does.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn told_mark() -> Option<String> {
+    #[cfg(not(target_os = "macos"))]
+    return Some(format!("{} {}", same_clipboard()?, crate::encode64(age::mark_of_clip()?)));
+    #[cfg(target_os = "macos")]
+    None
+}
+
+/// What the host on this computer says, if it means the same clipboard.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn ask_host_for_mark() -> Option<Vec<u8>> {
+    if crate::common::is_server() {
+        return None;
+    }
+    let told = crate::ipc::get_config(crate::ipc::CLIP_MARK_CONFIG_NAME).ok()??;
+    let (clipboard, mark) = told.split_once(' ')?;
+    (same_clipboard()? == clipboard).then(|| crate::decode64(mark).ok()).flatten()
+}
+
+/// Whether nothing is on the clipboard. Not for the host itself, see `has_local_files`.
+#[cfg(target_os = "windows")]
+pub(crate) fn has_nothing() -> bool { is_empty(&mut None) }
+
+/// Whether files of this computer are on the clipboard. This reads nothing. The host itself must not ask: it runs as
+/// the system, and to that Windows shows a clipboard with files as an empty one. Its connection manager can.
+#[cfg(target_os = "windows")]
+pub(crate) fn has_local_files() -> bool {
+    use winapi::um::winuser::{IsClipboardFormatAvailable, CF_HDROP};
+    unsafe { IsClipboardFormatAvailable(CF_HDROP) != 0 }
 }
 
 #[cfg(target_os = "linux")]
@@ -498,6 +608,91 @@ mod native_clipboard_limit_tests {
             let pasted = super::native_clipboard_data_from_multi_clipboards(received.clipboards);
             assert_eq!(format!("{pasted:?}"), format!("{expected:?}"));
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_display_of_another_computer_has_no_socket_here() {
+        for (display, socket) in [(":0", Some("/tmp/.X11-unix/X0")), (":15.0", Some("/tmp/.X11-unix/X15")),
+            ("localhost:10.0", None), ("", None), (":", None), (":../../run/x", None)] {
+            assert_eq!(super::socket_of_x11(display), socket.map(Into::into), "{display}");
+        }
+    }
+
+    /// Only one test at a time can use the clipboard of Windows.
+    #[cfg(target_os = "windows")]
+    static REAL_CLIPBOARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Two viewers of one host: what the first one has brought is the newest copy for the second one, if it asks.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_viewer_that_asks_gets_what_another_one_has_brought() {
+        let _turn = REAL_CLIPBOARD.lock().unwrap();
+        let text = vec![super::ClipboardData::Text("of the first viewer".to_owned())];
+        super::set_native_clipboard_data(text, super::ClipboardSide::Host).unwrap();
+        assert!(super::check_clipboard_cm(false).unwrap().clipboards.is_empty(), "nobody has copied anything here");
+        let clips = super::check_clipboard_cm(true).unwrap().clipboards;
+        assert!(matches!(&clips[..], [clip] if clip.format.enum_value() == Ok(ClipboardFormat::Text)), "{clips:?}");
+    }
+
+    /// The window belongs to this program. Nobody else gets the clipboard meanwhile, because it stays open.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn files_of_another_computer_are_known_by_the_window_that_offers_them() {
+        let _turn = REAL_CLIPBOARD.lock().unwrap();
+        use std::ptr::null_mut;
+        use winapi::um::winuser::*;
+        let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let begin = |owner| {
+            let is_open = (0..200).any(|_| unsafe { OpenClipboard(owner) } != 0
+                || { std::thread::sleep(std::time::Duration::from_millis(20)); false });
+            assert!(is_open && unsafe { EmptyClipboard() } != 0);
+        };
+        unsafe {
+            let files = RegisterClipboardFormatW(wide("FileGroupDescriptorW").as_ptr());
+            let window = CreateWindowExW(0, wide("STATIC").as_ptr(), null_mut(), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(),
+                null_mut(), null_mut());
+            assert!(files != 0 && !window.is_null());
+            // As files are offered: they are only made when somebody pastes.
+            begin(window);
+            SetClipboardData(files, null_mut());
+            assert!(super::are_files_by_us());
+            // A viewer beside this program has brought them. They are not older than the clip before, and perhaps not new.
+            assert_eq!(super::clipboard_listener::change_by_somebody(|_| None), super::age::Change::TakenOver);
+            // Copied from a field of our window.
+            SetClipboardData(CF_UNICODETEXT, null_mut());
+            assert!(!super::are_files_by_us());
+            CloseClipboard();
+            begin(null_mut());
+            SetClipboardData(files, null_mut());
+            assert!(!super::are_files_by_us());
+            CloseClipboard();
+            DestroyWindow(window);
+        }
+    }
+
+    /// The password manager empties the clipboard after some seconds.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_secret_that_is_taken_back_does_not_stay_on_the_other_computer() {
+        use super::{wire, ClipboardData};
+        use hbb_common::message_proto::Message;
+        let empty = || ClipboardData::Text(String::new());
+        let mark = || ClipboardData::Special((super::SENSITIVE_MARK.0.to_owned(), super::SENSITIVE_MARK.1.to_vec()));
+        let mut data = vec![empty()];
+        super::drop_empty_text(&mut data);
+        assert!(data.is_empty());
+        let mut data = vec![mark(), empty()];
+        super::drop_empty_text(&mut data);
+        let mut message = Message::new();
+        message.set_multi_clipboards(super::proto::create_multi_clipboards(data).unwrap());
+        assert!(wire::is_taken_back(&message) && wire::brings_copy(&message));
+        let received = sanitize_multi_clipboards_for_native_proto(message.take_multi_clipboards().clipboards).unwrap();
+        let there = super::native_clipboard_data_from_multi_clipboards(received.clipboards);
+        assert_eq!(format!("{there:?}"), format!("{:?}", [empty(), mark()]));
+        let secret = vec![mark(), ClipboardData::Text("password".to_owned())];
+        message.set_multi_clipboards(super::proto::create_multi_clipboards(secret).unwrap());
+        assert!(!wire::is_taken_back(&message));
     }
 
     #[test]
@@ -762,8 +957,9 @@ pub fn try_empty_clipboard_files(side: ClipboardSide, conn_id: i32) {
     });
 }
 
+/// What a viewer has brought here counts only if `also_brought` is set.
 #[cfg(target_os = "windows")]
-pub fn check_clipboard_cm() -> ResultType<MultiClipboards> {
+pub fn check_clipboard_cm(also_brought: bool) -> ResultType<MultiClipboards> {
     let mut ctx = CLIPBOARD_CTX.lock().unwrap();
     if ctx.is_none() {
         match ClipboardContext::new() {
@@ -776,7 +972,7 @@ pub fn check_clipboard_cm() -> ResultType<MultiClipboards> {
         }
     }
     if let Some(ctx) = ctx.as_mut() {
-        let content = ctx.get(ClipboardSide::Host, false)?;
+        let content = ctx.get(ClipboardSide::Host, also_brought)?;
         let clipboards = proto::create_multi_clipboards(content)?;
         Ok(clipboards)
     } else {
@@ -837,7 +1033,7 @@ fn set_native_clipboard_data_(
     }
     if let Some(ctx) = ctx.as_mut() {
         to_update_data = append_owner_marker(to_update_data, side);
-        ctx.inner.set_formats(&to_update_data)?;
+        ctx.set_marked(&to_update_data)?;
         log::debug!("{} updated on {}", CLIPBOARD_NAME, side);
         Ok(())
     } else {
@@ -870,20 +1066,39 @@ fn mark_as_sensitive(data: &mut Vec<ClipboardData>) {
     }
 }
 
+/// Nobody has copied an empty text. But a password manager puts one in the place of its secret after a while,
+/// and the secret must not stay on the other computer then.
+#[cfg(not(target_os = "android"))]
+fn drop_empty_text(data: &mut Vec<ClipboardData>) {
+    if !data.iter().any(|item| sensitive_mark(item) == Some(true)) {
+        data.retain(|item| !matches!(item, ClipboardData::Text(text) if text.is_empty()));
+    }
+}
+
 /// Copies a password of ours, and asks clipboard histories and the cloud not to keep it.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn copy_secret(text: String) -> ResultType<()> {
-    let mut data = vec![ClipboardData::Text(text)];
-    mark_as_sensitive(&mut data);
+    age::brings(age::just_now());
+    let data = secret_of_ours(text);
     let mut ctx = CLIPBOARD_CTX.lock().unwrap();
     let _lock = ARBOARD_MTX.lock().unwrap();
     if ctx.is_none() {
         *ctx = Some(ClipboardContext::new()?);
     }
     match ctx.as_mut() {
-        Some(ctx) => Ok(ctx.inner.set_formats(&data)?),
+        Some(ctx) => Ok(ctx.set_marked(&data)?),
         None => bail!("there is no clipboard"),
     }
+}
+
+/// Without the owner's mark, because the other computers may have it. But the mark of an earlier clip of ours must
+/// not stay for another program of ours.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn secret_of_ours(text: String) -> Vec<ClipboardData> {
+    let mut data = vec![ClipboardData::Text(text)];
+    mark_as_sensitive(&mut data);
+    data.push(ClipboardData::Special((COPIED_FORMAT.to_owned(), age::mark())));
+    data
 }
 
 /// A sender leaves out the pixels of a picture that it also has as a PNG. Many programs on Windows
@@ -923,6 +1138,7 @@ fn append_owner_marker(mut data: Vec<ClipboardData>, side: ClipboardSide) -> Vec
         RUSTDESK_CLIPBOARD_OWNER_FORMAT.to_owned(),
         side.get_owner_data(),
     )));
+    data.push(ClipboardData::Special((COPIED_FORMAT.to_owned(), age::mark())));
     data
 }
 
@@ -1025,6 +1241,7 @@ fn handle_clipboard_update_request(copy: u64, request: ClipboardUpdateRequest) {
             owner,
         } => update_clipboard_(multi_clipboards, side, &owner, copy),
         ClipboardUpdateRequest::SetScreenshot { png, completion } => {
+            age::brings(age::just_now());
             let result = set_native_clipboard_data(
                 vec![ClipboardData::Image(arboard::ImageData::png(
                     png.to_vec().into(),
@@ -1096,6 +1313,23 @@ impl ClipboardContext {
         }
 
         Ok(ClipboardContext { inner: board })
+    }
+
+    /// `data` has the mark that says when it was copied.
+    fn set_marked(&mut self, data: &[ClipboardData]) -> Result<(), arboard::Error> {
+        // On X11, only the owner knows what the clip has, and nobody may be asked at each copy: xclip can be told
+        // to end after the first question. The X server itself says what is on the window.
+        #[cfg(target_os = "linux")]
+        for item in data {
+            if let ClipboardData::Special((format, mark)) = item {
+                if format == COPIED_FORMAT {
+                    if let Err(error) = self.inner.note_on_window(COPIED_FORMAT, mark) {
+                        log::warn!("Other programs do not learn how old this clip is: {error}");
+                    }
+                }
+            }
+        }
+        self.inner.set_formats(data)
     }
 
     /// Returns nothing if a side is given and RustDesk has set this clipboard itself.
@@ -1172,8 +1406,7 @@ impl ClipboardContext {
     ) -> ResultType<Vec<ClipboardData>> {
         let _lock = ARBOARD_MTX.lock().unwrap();
         let mut data = self.get_formats(formats, (!force).then_some(side))?;
-        // Skip synchronizing empty text to the remote clipboard
-        data.retain(|c| !matches!(c, ClipboardData::Text(text) if text.is_empty()));
+        drop_empty_text(&mut data);
         Ok(data)
     }
 
@@ -1244,15 +1477,8 @@ impl ClipboardContext {
                     ""
                 }
                 .to_string();
-                self.inner
-                    .set_formats(&[
-                        ClipboardData::Text(clear_holder_text),
-                        ClipboardData::Special((
-                            RUSTDESK_CLIPBOARD_OWNER_FORMAT.to_owned(),
-                            side.get_owner_data(),
-                        )),
-                    ])
-                    .ok();
+                age::withdraws();
+                self.set_marked(&append_owner_marker(vec![ClipboardData::Text(clear_holder_text)], side)).ok();
             }
         }
     }
@@ -1284,7 +1510,8 @@ pub fn get_current_clipboard_msg(
     let newest = newest_copy();
     // Also what another peer has put here: people copy on one computer, connect to the next one and
     // paste there.
-    let (msg, clipboards) = read_clipboard_message(&mut None, side, true)?;
+    // What was copied elsewhere before may still be of use.
+    let (msg, clipboards) = read_clipboard_message(&mut None, side, true).filter(|(msg, _)| !wire::is_taken_back(msg))?;
     if newest_copy() != newest {
         // The listener has sent a newer clip in the meantime.
         return None;
@@ -1594,6 +1821,7 @@ pub mod clipboard_listener {
     use clipboard_master::{Master, Shutdown};
     #[cfg(target_os = "linux")]
     use self::linux::{Master, Shutdown};
+    use super::age::{self, Change};
     use hbb_common::{bail, log, ResultType};
     use std::{
         collections::HashMap,
@@ -1611,24 +1839,25 @@ pub mod clipboard_listener {
 
     #[cfg(target_os = "linux")]
     mod linux {
-        use super::{CallbackResult, ClipboardHandler};
+        use super::{age::{self, Change}, begins, change_by_somebody, CallbackResult, ClipboardHandler};
         use hbb_common::{libc, platform::x11_display::unix_display_name};
         use std::{
             cell::Cell,
-            fs::OpenOptions,
-            io::{self, IoSlice, Read},
+            fs::{File, OpenOptions},
+            io::{self, IoSlice, Read, Write},
             os::{fd::{AsRawFd, FromRawFd}, unix::{fs::{MetadataExt, OpenOptionsExt}, net::UnixStream}},
             path::PathBuf,
-            sync::{atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver, SyncSender}, Arc},
+            sync::{atomic::{AtomicBool, Ordering}, Arc},
             time::{Duration, Instant},
         };
         use x11rb_listener::{
             connection::Connection,
             protocol::{
                 xfixes,
-                xproto::{ConnectionExt, CreateWindowAux, WindowClass},
+                xproto::{AtomEnum, ConnectionExt, CreateWindowAux, EventMask, GetPropertyReply, PropMode, WindowClass},
                 Event,
             },
+            errors::ConnectionError,
             reexports::x11rb_protocol::{parse_display::{self, ConnectAddress}, xauth},
             rust_connection::{DefaultStream, PollMode, RustConnection, Stream},
             utils::RawFdContainer,
@@ -1644,21 +1873,38 @@ pub mod clipboard_listener {
         }
 
         pub enum Shutdown {
-            X11(SyncSender<()>, Arc<AtomicBool>),
+            X11(Arc<Stop>),
             Wayland(CancelHandle),
+        }
+
+        /// Ends the listener for X11, also while it waits for the server.
+        pub struct Stop {
+            is_set: AtomicBool,
+            event: File,
+        }
+
+        impl Stop {
+            fn new() -> io::Result<Self> {
+                let descriptor = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+                if descriptor < 0 { return Err(io::Error::last_os_error()); }
+                Ok(Self { is_set: AtomicBool::new(false), event: unsafe { File::from_raw_fd(descriptor) } })
+            }
+
+            fn is_set(&self) -> bool { self.is_set.load(Ordering::Acquire) }
+
+            fn set(&self) {
+                self.is_set.store(true, Ordering::Release);
+                // Nobody reads it, so every later wait ends at once too.
+                if let Err(error) = (&self.event).write_all(&1u64.to_ne_bytes()) {
+                    hbb_common::log::error!("The clipboard listener is not woken to end: {error}");
+                }
+            }
         }
 
         impl Drop for Shutdown {
             fn drop(&mut self) {
                 match self {
-                    Self::X11(sender, stopped) => {
-                        // Also cancel native I/O, which may not return to the event loop.
-                        stopped.store(true, Ordering::Release);
-                        // A disconnected receiver means the owned worker already retired.
-                        match sender.send(()) {
-                            Ok(()) | Err(_) => {}
-                        }
-                    }
+                    Self::X11(stop) => stop.set(),
                     Self::Wayland(handle) => handle.cancel(),
                 }
             }
@@ -1672,11 +1918,10 @@ pub mod clipboard_listener {
 
         pub struct X11Master<H> {
             connection: RustConnection<NativeStream>,
+            root: u32,
             window: u32,
             selection: u32,
             handler: H,
-            sender: SyncSender<()>,
-            receiver: Receiver<()>,
         }
 
         fn native_error(error: impl std::error::Error + Send + Sync + 'static) -> io::Error {
@@ -1686,7 +1931,7 @@ pub mod clipboard_listener {
         struct NativeStream {
             stream: DefaultStream,
             startup_deadline: Cell<Option<Instant>>,
-            stopped: Arc<AtomicBool>,
+            stop: Arc<Stop>,
         }
 
         fn check_startup_deadline(deadline: Instant) -> io::Result<()> {
@@ -1699,7 +1944,7 @@ pub mod clipboard_listener {
 
         impl NativeStream {
             fn check_live(&self) -> io::Result<()> {
-                if self.stopped.load(Ordering::Acquire) {
+                if self.stop.is_set() {
                     return Err(io::Error::new(io::ErrorKind::ConnectionAborted,
                         "X11 clipboard connection retired"));
                 }
@@ -1715,17 +1960,20 @@ pub mod clipboard_listener {
                 let mut events = 0;
                 if mode.readable() { events |= libc::POLLIN; }
                 if mode.writable() { events |= libc::POLLOUT; }
-                let mut socket = libc::pollfd { fd: self.stream.as_raw_fd(), events, revents: 0 };
+                let mut waits = [
+                    libc::pollfd { fd: self.stream.as_raw_fd(), events, revents: 0 },
+                    libc::pollfd { fd: self.stop.event.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+                ];
                 loop {
                     self.check_live()?;
-                    // A wait for the server ends early when the connection is retired.
-                    let timeout = self.startup_deadline.get().map(|deadline| {
-                        deadline.saturating_duration_since(Instant::now()).as_millis().clamp(1, 50)
-                    }).unwrap_or(50) as libc::c_int;
-                    let result = unsafe { libc::poll(&mut socket, 1, timeout) };
+                    // Without a deadline until something happens: an idle computer rests.
+                    let timeout = self.startup_deadline.get().map_or(-1, |deadline| {
+                        deadline.saturating_duration_since(Instant::now()).as_millis().clamp(1, 60_000) as libc::c_int
+                    });
+                    let result = unsafe { libc::poll(waits.as_mut_ptr(), waits.len() as _, timeout) };
                     if result > 0 {
                         self.check_live()?;
-                        if socket.revents & libc::POLLNVAL != 0 {
+                        if waits[0].revents & libc::POLLNVAL != 0 {
                             return Err(io::Error::new(io::ErrorKind::BrokenPipe,
                                 "X11 clipboard socket is unavailable"));
                         }
@@ -1897,7 +2145,7 @@ pub mod clipboard_listener {
             let (stream, (family, address)) = DefaultStream::from_unix_stream(socket)?;
             let (auth_name, auth_data) = native_authority(family, &address, parsed.display, deadline)?;
             let stream = NativeStream { stream, startup_deadline: Cell::new(Some(deadline)),
-                stopped: Arc::new(AtomicBool::new(false)) };
+                stop: Arc::new(Stop::new()?) };
             stream.check_live()?;
             let screen = usize::from(parsed.screen);
             let connection = RustConnection::connect_to_stream_with_auth_info(stream, screen, auth_name, auth_data)
@@ -1914,7 +2162,7 @@ pub mod clipboard_listener {
                             // Copied before anybody listened, so it is no news, as on X11.
                             let was_there = matches!(watcher.present(), Some(ClipboardEvent::Changed { .. }));
                             hbb_common::log::debug!("The desktop tells of copies. Something was there before: {was_there}");
-                            return Ok(Self::Wayland(WaylandMaster { watcher, handler }));
+                            return Ok(Self::Wayland(WaylandMaster { watcher, was_there, handler }));
                         }
                         // It is there and may only be slow. Through Xwayland, a session on Plasma would miss most copies.
                         Err(err @ WaylandError::WaylandCommunication(_)) => return Err(native_error(err)),
@@ -1934,7 +2182,7 @@ pub mod clipboard_listener {
                 }
                 let window = connection.generate_id().map_err(native_error)?;
                 connection.create_window(0, window, root, 0, 0, 1, 1, 0,
-                    WindowClass::INPUT_ONLY, 0, &CreateWindowAux::new())
+                    WindowClass::INPUT_ONLY, 0, &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE))
                     .map_err(native_error)?.check().map_err(native_error)?;
                 let selection = connection.intern_atom(false, b"CLIPBOARD")
                     .map_err(native_error)?.reply().map_err(native_error)?.atom;
@@ -1945,13 +2193,12 @@ pub mod clipboard_listener {
                     .map_err(native_error)?.check().map_err(native_error)?;
                 connection.stream().check_live()?;
                 connection.stream().startup_deadline.set(None);
-                let (sender, receiver) = mpsc::sync_channel(0);
-                Ok(Self::X11(X11Master { connection, window, selection, handler, sender, receiver }))
+                Ok(Self::X11(X11Master { connection, root, window, selection, handler }))
             }
 
             pub fn shutdown_channel(&self) -> Shutdown {
                 match self {
-                    Self::X11(master) => Shutdown::X11(master.sender.clone(), Arc::clone(&master.connection.stream().stopped)),
+                    Self::X11(master) => Shutdown::X11(Arc::clone(&master.connection.stream().stop)),
                     Self::Wayland(master) => Shutdown::Wayland(master.watcher.cancel_handle()),
                 }
             }
@@ -1966,38 +2213,245 @@ pub mod clipboard_listener {
 
         pub struct WaylandMaster<H> {
             watcher: Watcher,
+            was_there: bool,
             handler: H,
         }
 
         impl<H: ClipboardHandler> WaylandMaster<H> {
             fn run(&mut self) -> io::Result<()> {
-                while self.watcher.next_event().map_err(native_error)?.is_some() {
+                if self.was_there { begins() } else { age::begins_empty() }
+                loop {
+                    let is_there = match self.watcher.next_event().map_err(native_error)? {
+                        Some(event) => matches!(event, ClipboardEvent::Changed { .. }),
+                        None => return Ok(()),
+                    };
+                    age::changed(if is_there { change_by_somebody(crate::clipboard::read_mark) } else { Change::Gone });
                     match self.handler.on_clipboard_change() {
                         CallbackResult::Next => {}
                         CallbackResult::Stop => return Ok(()),
                         CallbackResult::StopWithError(error) => return Err(error),
                     }
                 }
-                Ok(())
             }
         }
 
+        /// How long this computer has slept since it was started. The clock of the X server stood still then.
+        fn slept() -> Option<u64> {
+            let millis = |clock| {
+                let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+                let is_read = unsafe { libc::clock_gettime(clock, &mut time) } == 0;
+                is_read.then(|| time.tv_sec as u64 * 1000 + time.tv_nsec as u64 / 1_000_000)
+            };
+            let awake = millis(libc::CLOCK_MONOTONIC)?;
+            Some(millis(libc::CLOCK_BOOTTIME)?.saturating_sub(awake))
+        }
+
+        enum Answer {
+            /// `None` if it has refused.
+            Given(Option<GetPropertyReply>),
+            /// It is not the owner any more.
+            Changed(xfixes::SelectionNotifyEvent),
+        }
+
+        /// What the owner of the clipboard has said.
+        enum Since {
+            Ago(u32),
+            /// Something that keeps clips has one of ours.
+            Marked(Vec<u8>),
+            Silence,
+            /// It is not the owner any more.
+            Changed(xfixes::SelectionNotifyEvent),
+        }
+
         impl<H: ClipboardHandler> X11Master<H> {
-            fn run(&mut self) -> io::Result<()> {
-                loop {
-                    // Continuous native traffic must not starve exact shutdown.
-                    match self.receiver.try_recv() {
-                        Ok(()) | Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
-                        Err(mpsc::TryRecvError::Empty) => {}
+            fn atom(&self, name: &str) -> io::Result<u32> {
+                let atom = self.connection.intern_atom(false, name.as_bytes()).map_err(native_error)?;
+                Ok(atom.reply().map_err(native_error)?.atom)
+            }
+
+            /// Whether the program that has `window` keeps the clips of others: a clipboard manager, or the desktop.
+            fn keeps_clips(&self, window: u32) -> io::Result<bool> {
+                let manager = self.connection.get_selection_owner(self.atom("CLIPBOARD_MANAGER")?).map_err(native_error)?
+                    .reply().map_err(native_error)?.owner;
+                let desktop = self.connection.get_property(false, self.root, self.atom("_NET_SUPPORTING_WM_CHECK")?,
+                    AtomEnum::WINDOW, 0, 1).map_err(native_error)?.reply().map_err(native_error)?;
+                let desktop = desktop.value32().and_then(|mut windows| windows.next()).unwrap_or(0);
+                // The upper bits of the name of a window belong to its program.
+                let program = |window: u32| window & !self.connection.setup().resource_id_mask;
+                Ok([manager, desktop].into_iter().any(|keeper| keeper != 0 && program(keeper) == program(window)))
+            }
+
+            /// Finds out since when the clipboard has what is there now. Only its owner knows that, and not every
+            /// program says it. Returns a change that has happened meanwhile.
+            fn look_back(&mut self) -> io::Result<Option<xfixes::SelectionNotifyEvent>> {
+                let owner = self.connection.get_selection_owner(self.selection).map_err(native_error)?
+                    .reply().map_err(native_error)?.owner;
+                if owner == 0 {
+                    age::begins_empty();
+                    return Ok(None);
+                }
+                if self.mark_of(owner)?.is_some_and(|mark| age::begins_with_mark(&mark)) {
+                    return Ok(None);
+                }
+                // The user may copy something meanwhile, so this must not take long.
+                self.connection.stream().startup_deadline.set(Some(Instant::now() + Duration::from_millis(500)));
+                let since = self.ask_since();
+                self.connection.stream().startup_deadline.set(None);
+                let is_known = match since {
+                    Ok(Since::Ago(millis)) => {
+                        let at_least = u64::from(millis);
+                        // It may have taken the clip from a program that has ended.
+                        let at_most = if self.keeps_clips(owner)? { None } else { slept().map(|slept| at_least + slept) };
+                        age::begins_with(at_least, at_most);
+                        at_most.is_some()
                     }
-                    // Waits in the stream, which looks for the shutdown while it does. The user may paste
-                    // right after the copy, so a change must not go unnoticed for half a second.
-                    let event = self.connection.wait_for_event();
-                    if self.connection.stream().stopped.load(Ordering::Acquire) { return Ok(()); }
+                    Ok(Since::Marked(mark)) => age::begins_with_mark(&mark),
+                    Ok(Since::Changed(event)) => return Ok(Some(event)),
+                    Ok(Since::Silence) => false,
+                    Err(ConnectionError::IoError(error)) if error.kind() == io::ErrorKind::TimedOut => false,
+                    Err(error) => return Err(native_error(error)),
+                };
+                if !is_known {
+                    if let Some(mark) = crate::clipboard::ask_host_for_mark() {
+                        age::begins_with_mark(&mark);
+                    }
+                }
+                Ok(None)
+            }
+
+            /// Asks the owner of the clipboard for `target`.
+            fn ask_owner(&self, target: u32, property: u32) -> Result<Answer, ConnectionError> {
+                let connection = &self.connection;
+                connection.convert_selection(self.window, self.selection, target, property, 0u32)?;
+                // Whoever waits for an event has to send the question himself.
+                connection.flush()?;
+                loop {
+                    match connection.wait_for_event()? {
+                        Event::XfixesSelectionNotify(event)
+                            if event.window == self.window && event.selection == self.selection =>
+                        {
+                            return Ok(Answer::Changed(event));
+                        }
+                        Event::SelectionNotify(event) if event.requestor == self.window => {
+                            if event.property != property { return Ok(Answer::Given(None)); }
+                            // No program has a thousand formats.
+                            let value = connection.get_property(true, self.window, property, AtomEnum::ANY, 0, 1000)?;
+                            return match value.reply() {
+                                Ok(reply) => Ok(Answer::Given(Some(reply))),
+                                Err(x11rb_listener::errors::ReplyError::ConnectionError(error)) => Err(error),
+                                Err(_) => Ok(Answer::Given(None)),
+                            };
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            /// Asks the owner since when it has the clipboard.
+            fn ask_since(&self) -> Result<Since, ConnectionError> {
+                let connection = &self.connection;
+                let atom = |name: &str| -> Result<Option<u32>, ConnectionError> {
+                    match connection.intern_atom(false, name.as_bytes())?.reply() {
+                        Ok(reply) => Ok(Some(reply.atom)),
+                        Err(x11rb_listener::errors::ReplyError::ConnectionError(error)) => Err(error),
+                        Err(_) => Ok(None),
+                    }
+                };
+                let (Some(targets), Some(mark), Some(timestamp), Some(answer), Some(clock)) = (atom("TARGETS")?,
+                    atom(crate::clipboard::COPIED_FORMAT)?, atom("TIMESTAMP")?, atom("RUSTDESK_SINCE")?, atom("RUSTDESK_CLOCK")?)
+                else { return Ok(Since::Silence) };
+                let values = |reply: Option<GetPropertyReply>| -> Vec<u32> {
+                    reply.and_then(|reply| Some(reply.value32()?.collect())).unwrap_or_default()
+                };
+                // xclip gives its clip for every format, and waits until all of it was read. So only what is offered.
+                let offered = match self.ask_owner(targets, answer)? {
+                    Answer::Changed(event) => return Ok(Since::Changed(event)),
+                    Answer::Given(reply) => values(reply),
+                };
+                if offered.contains(&mark) {
+                    return Ok(match self.ask_owner(mark, answer)? {
+                        Answer::Changed(event) => Since::Changed(event),
+                        Answer::Given(reply) => reply.map_or(Since::Silence, |reply| Since::Marked(reply.value)),
+                    });
+                }
+                if !offered.contains(&timestamp) {
+                    return Ok(Since::Silence);
+                }
+                let since = match self.ask_owner(timestamp, answer)? {
+                    Answer::Changed(event) => return Ok(Since::Changed(event)),
+                    Answer::Given(reply) => match values(reply)[..] {
+                        // Zero is no time, but means "now".
+                        [since] if since != 0 => since,
+                        _ => return Ok(Since::Silence),
+                    },
+                };
+                // Such a change says what the clock of the server shows.
+                connection.change_property(PropMode::APPEND, self.window, clock, AtomEnum::STRING, 8, 0, &[])?;
+                connection.flush()?;
+                loop {
+                    match connection.wait_for_event()? {
+                        Event::XfixesSelectionNotify(event)
+                            if event.window == self.window && event.selection == self.selection =>
+                        {
+                            return Ok(Since::Changed(event));
+                        }
+                        Event::PropertyNotify(event) if event.window == self.window && event.atom == clock => {
+                            let ago = event.time.wrapping_sub(since);
+                            // The clock begins again after 49 days.
+                            return Ok(if ago <= i32::MAX as u32 { Since::Ago(ago) } else { Since::Silence });
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            fn note(&self, event: &xfixes::SelectionNotifyEvent) -> io::Result<()> {
+                let change = if event.owner == 0 || event.subtype != xfixes::SelectionEvent::SET_SELECTION_OWNER {
+                    Change::Gone
+                } else if self.keeps_clips(event.owner)? {
+                    Change::TakenOver
+                } else {
+                    let mark = self.mark_of(event.owner)?;
+                    change_by_somebody(|_| mark)
+                };
+                age::changed(change);
+                Ok(())
+            }
+
+            /// What another program of ours has noted on its window. This asks only the X server.
+            fn mark_of(&self, window: u32) -> io::Result<Option<Vec<u8>>> {
+                let mark = self.connection.get_property(false, window, self.atom(crate::clipboard::COPIED_FORMAT)?,
+                    AtomEnum::STRING, 0, 4).map_err(native_error)?;
+                match mark.reply() {
+                    Ok(mark) => Ok((mark.format == 8).then_some(mark.value)),
+                    Err(x11rb_listener::errors::ReplyError::ConnectionError(error)) => Err(native_error(error)),
+                    // The window is gone already.
+                    Err(_) => Ok(None),
+                }
+            }
+
+            fn run(&mut self) -> io::Result<()> {
+                let result = self.follow();
+                // The end of the connection is no fault then.
+                if self.connection.stream().stop.is_set() { return Ok(()); }
+                result
+            }
+
+            fn follow(&mut self) -> io::Result<()> {
+                age::begins();
+                let mut found = self.look_back()?;
+                loop {
+                    let event = match found.take() {
+                        Some(event) => Ok(Event::XfixesSelectionNotify(event)),
+                        None => self.connection.wait_for_event(),
+                    };
+                    // Not only in the wait: there may always be another event.
+                    if self.connection.stream().stop.is_set() { return Ok(()); }
                     match event.map_err(native_error)? {
                         Event::XfixesSelectionNotify(event)
                             if event.window == self.window && event.selection == self.selection =>
                         {
+                            self.note(&event)?;
                             match self.handler.on_clipboard_change() {
                                 CallbackResult::Next => {},
                                 CallbackResult::Stop => return Ok(()),
@@ -2011,6 +2465,32 @@ pub mod clipboard_listener {
                         _ => {},
                     }
                 }
+            }
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            use crate::wake_ups;
+
+            /// It runs from the start of the program, so it must not look around while nothing happens.
+            #[test]
+            fn a_listener_without_news_rests_and_ends_at_once() {
+                let (socket, _server) = UnixStream::pair().unwrap();
+                let (stream, _) = DefaultStream::from_unix_stream(socket).unwrap();
+                let stop = Arc::new(Stop::new().unwrap());
+                let stream = NativeStream { stream, startup_deadline: Cell::new(None), stop: Arc::clone(&stop) };
+                let (sender, thread) = std::sync::mpsc::channel();
+                let waiting = std::thread::spawn(move || {
+                    sender.send(wake_ups::this_thread()).unwrap();
+                    stream.poll(PollMode::Readable).map_err(|error| error.kind())
+                });
+                let threads = wake_ups::Threads::from([thread.recv().unwrap()]);
+                assert_eq!(wake_ups::in_a_second(&threads), 0);
+                let begin = Instant::now();
+                drop(Shutdown::X11(stop));
+                assert_eq!(waiting.join().unwrap(), Err(io::ErrorKind::ConnectionAborted));
+                assert!(begin.elapsed() < Duration::from_millis(40), "{:?}", begin.elapsed());
             }
         }
     }
@@ -2028,6 +2508,7 @@ pub mod clipboard_listener {
 
     struct CallbackState {
         change_pending: bool,
+        is_woken: bool,
         terminal: Option<CallbackTerminal>,
         receiver_alive: bool,
     }
@@ -2074,16 +2555,31 @@ pub mod clipboard_listener {
         identity: Option<Arc<SubscriptionIdentity>>,
     }
 
+    /// Ends the wait of a subscriber who has something else to do.
+    #[derive(Clone)]
+    pub struct Waker(Arc<CallbackMailbox>);
+
+    impl Waker {
+        pub fn wake(&self) {
+            self.0.state.lock().unwrap().is_woken = true;
+            self.0.ready.notify_one();
+        }
+    }
+
     impl CallbackReceiver {
+        pub fn waker(&self) -> Waker { Waker(Arc::clone(&self.mailbox)) }
+
+        /// Returns `None` also when somebody has woken it.
         pub fn recv_timeout(&self, timeout: Duration) -> Option<CallbackResult> {
             let state = self.mailbox.state.lock().unwrap();
             let (mut state, wait_result) = self
                 .mailbox
                 .ready
                 .wait_timeout_while(state, timeout, |state| {
-                    state.receiver_alive && !state.change_pending && state.terminal.is_none()
+                    state.receiver_alive && !state.change_pending && !state.is_woken && state.terminal.is_none()
                 })
                 .unwrap();
+            state.is_woken = false;
             if let Some(terminal) = state.terminal.take() {
                 return Some(match terminal {
                     CallbackTerminal::Stop => CallbackResult::Stop,
@@ -2151,6 +2647,75 @@ pub mod clipboard_listener {
         subscribers: Subscribers,
     }
 
+    /// The questions about a change need a connection of their own on Linux, so they are asked only if they matter.
+    static CTX: Mutex<Option<crate::clipboard::ClipboardContext>> = Mutex::new(None);
+
+    /// Who has put a clip there that has just come to the clipboard: this program, another one of ours on this
+    /// computer, or somebody who has copied something.
+    pub(super) fn change_by_somebody(read_mark: impl FnOnce(&mut Option<crate::clipboard::ClipboardContext>) -> Option<Vec<u8>>) -> Change {
+        let mut ctx = CTX.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        #[cfg(target_os = "windows")]
+        if crate::clipboard::are_files_by_us() {
+            // Otherwise a viewer on the same computer has brought them. It takes only what is newer than the clip before.
+            return if age::is_coming() { Change::Brought } else { Change::TakenOver };
+        }
+        if age::is_coming() && crate::clipboard::is_set_by_us(&mut ctx) {
+            return Change::Brought;
+        }
+        read_mark(&mut ctx).and_then(|mark| age::of_mark(&mark)).map_or(Change::Copied, Change::Marked)
+    }
+
+    /// Something is there that was copied before the listener has begun. The one for X11 finds out more itself.
+    fn begins() {
+        age::begins();
+        let mark = crate::clipboard::read_mark(&mut CTX.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        #[cfg(not(target_os = "macos"))]
+        let mark = mark.or_else(crate::clipboard::ask_host_for_mark);
+        if let Some(mark) = mark {
+            age::begins_with_mark(&mark);
+        }
+    }
+
+    /// Whether nothing is there. The listeners for Linux are told that with the change.
+    #[cfg(not(target_os = "linux"))]
+    fn is_cleared() -> bool {
+        // Windows shows only text to the system, as which the host runs. So it cannot say that nothing is there.
+        #[cfg(target_os = "windows")]
+        if crate::platform::is_root() {
+            return false;
+        }
+        crate::clipboard::is_empty(&mut CTX.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    }
+
+    const WATCH: &str = "clip-age";
+
+    /// Keeps a listener running, so that this program knows how old a clip is when a session begins. It only
+    /// notes when something changes.
+    pub(crate) fn watch() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        const LONGEST_PAUSE: Duration = Duration::from_secs(300);
+        let work = || {
+            let mut pause = Duration::from_secs(1);
+            loop {
+                match subscribe(WATCH.to_owned()) {
+                    Ok((_subscription, receiver)) => {
+                        pause = Duration::from_secs(1);
+                        while matches!(receiver.recv_timeout(LONGEST_PAUSE), None | Some(CallbackResult::Next)) {}
+                    }
+                    // There may be no display yet.
+                    Err(error) => log::debug!("nobody watches the clipboard: {error}"),
+                }
+                std::thread::sleep(pause);
+                pause = LONGEST_PAUSE.min(pause * 2);
+            }
+        };
+        ONCE.call_once(|| {
+            if let Err(error) = std::thread::Builder::new().name("rustdesk-clip-age".to_owned()).spawn(work) {
+                log::error!("nobody watches the clipboard: {error}");
+            }
+        });
+    }
+
     static CHANGES: AtomicU64 = AtomicU64::new(0);
 
     /// How often the clipboard has changed. Every change also wakes the subscribers.
@@ -2160,6 +2725,9 @@ pub mod clipboard_listener {
 
     impl ClipboardHandler for Handler {
         fn on_clipboard_change(&mut self) -> CallbackResult {
+            // The listeners for Linux have noted it, because they know more.
+            #[cfg(not(target_os = "linux"))]
+            age::changed(if is_cleared() { Change::Gone } else { change_by_somebody(crate::clipboard::read_mark) });
             CHANGES.fetch_add(1, Ordering::Relaxed);
             let mut registry = self.subscribers.lock().unwrap();
             if registry.terminal.is_some() {
@@ -2171,9 +2739,11 @@ pub mod clipboard_listener {
             CallbackResult::Next
         }
 
-        /// macOS does not tell when the clipboard changes. The user may paste right after the copy.
+        /// macOS does not tell when the clipboard changes. The user may paste right after the copy. Without a
+        /// session only the age of the clip counts.
         fn sleep_interval(&self) -> Duration {
-            Duration::from_millis(100)
+            let is_in_use = self.subscribers.lock().unwrap().subscribers.keys().any(|name| name != WATCH);
+            Duration::from_millis(if is_in_use { 100 } else { 1_000 })
         }
 
         fn on_clipboard_error(&mut self, error: io::Error) -> CallbackResult {
@@ -2318,6 +2888,7 @@ pub mod clipboard_listener {
         let mailbox = Arc::new(CallbackMailbox {
             state: Mutex::new(CallbackState {
                 change_pending: false,
+                is_woken: false,
                 terminal: None,
                 receiver_alive: true,
             }),
@@ -2387,7 +2958,11 @@ pub mod clipboard_listener {
                         return;
                     }
                     log::debug!("Clipboard listener started");
-                    if let Err(err) = master.run() {
+                    #[cfg(not(target_os = "linux"))]
+                    if is_cleared() { age::begins_empty() } else { begins() }
+                    let result = master.run();
+                    age::ends();
+                    if let Err(err) = result {
                         log::error!("Failed to run clipboard listener: {}", err);
                         notify_subscribers_terminal(
                             &subscribers,
@@ -2450,6 +3025,29 @@ pub mod clipboard_listener {
                 subscribers.lock().unwrap().terminal.as_deref(),
                 Some("Clipboard listener error: lost native peer")
             );
+        }
+
+        #[test]
+        fn a_subscriber_can_be_woken_before_and_while_it_waits() {
+            let (sender, receiver) = callback_mailbox(None);
+            let begin = std::time::Instant::now();
+            receiver.waker().wake();
+            assert!(receiver.recv_timeout(Duration::from_secs(20)).is_none());
+            let waker = receiver.waker();
+            let waking = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                waker.wake();
+            });
+            assert!(receiver.recv_timeout(Duration::from_secs(20)).is_none());
+            assert!(begin.elapsed() < Duration::from_secs(10));
+            waking.join().unwrap();
+            // It loses no change by that, and waits again afterwards.
+            receiver.waker().wake();
+            assert!(sender.notify_change());
+            assert!(matches!(receiver.recv_timeout(Duration::from_secs(20)), Some(CallbackResult::Next)));
+            let begin = std::time::Instant::now();
+            assert!(receiver.recv_timeout(Duration::from_millis(50)).is_none());
+            assert!(begin.elapsed() >= Duration::from_millis(50));
         }
 
         #[test]

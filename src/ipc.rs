@@ -77,7 +77,7 @@ use ipc_auth::active_uid;
 #[cfg(target_os = "macos")]
 pub(crate) use ipc_auth::authenticate_macos_cm_endpoint;
 #[cfg(target_os = "windows")]
-pub(crate) use ipc_auth::authenticate_windows_cm_endpoint;
+pub(crate) use ipc_auth::{authenticate_windows_cm_endpoint, runs_our_program};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) use ipc_auth::cm_launch_parent_has_ended;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2314,8 +2314,19 @@ pub enum Data {
     #[cfg(target_os = "windows")]
     ClipboardAnswerComes,
     ClipboardFileEnabled(bool),
+    /// The viewer wants the files that were copied before it came.
+    #[cfg(target_os = "windows")]
+    AnnounceCopiedFiles,
+    /// An answer to that: the list of the files comes next.
+    #[cfg(target_os = "windows")]
+    CopiedFilesFollow,
+    /// The other answer: what was copied are no files, or the session may not have them. Perhaps nothing is there at all.
+    #[cfg(target_os = "windows")]
+    NoCopiedFiles { is_empty: bool },
     #[cfg(target_os = "windows")]
     AuthorizedClipboardNonFile {
+        /// Also what a viewer has brought.
+        also_brought: bool,
         id: i32,
         conn_type: CmAuthConnType,
         cm_auth_token: String,
@@ -4155,6 +4166,7 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
                 MainConfigKey::PermanentPasswordIsCommon {} => {
                     Some(crate::password_rules::is_common_in_use().to_string())
                 }
+                MainConfigKey::ClipMark {} => crate::clipboard::told_mark(),
                 MainConfigKey::FormerPassword {} => crate::direct_service::former_password()
                     .map(|former| crate::password_rules::check_value(&former)),
                 MainConfigKey::UserOwnedPermanentPasswordWritable {} => Some(
@@ -7414,6 +7426,8 @@ async fn get_config_async(name: &str, ms_timeout: u64) -> ResultType<Option<Stri
 const PUBLIC_PORT_CONFIG_NAME: &str = "public-port";
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const FORMER_PASSWORD_CONFIG_NAME: &str = "former-password";
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) const CLIP_MARK_CONFIG_NAME: &str = "clip-mark";
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn main_config_key(name: &str) -> Option<MainConfigKey> {
@@ -7421,6 +7435,7 @@ fn main_config_key(name: &str) -> Option<MainConfigKey> {
         "permanent-password-set" => Some(MainConfigKey::PermanentPasswordSet {}),
         "permanent-password-is-common" => Some(MainConfigKey::PermanentPasswordIsCommon {}),
         FORMER_PASSWORD_CONFIG_NAME => Some(MainConfigKey::FormerPassword {}),
+        CLIP_MARK_CONFIG_NAME => Some(MainConfigKey::ClipMark {}),
         "permanent-password-user-owned-writable" => {
             Some(MainConfigKey::UserOwnedPermanentPasswordWritable {})
         }

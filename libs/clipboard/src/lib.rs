@@ -70,6 +70,9 @@ pub trait CliprdrServiceContext: Send + Sync {
     fn server_clip_file(&mut self, conn_id: i32, msg: ClipboardFile) -> Result<(), CliprdrError>;
     /// cancel the paste task.
     fn cancel(&mut self);
+    /// tell a connection about files that were copied before it was there.
+    #[cfg(target_os = "windows")]
+    fn announce_files(&mut self, conn_id: i32) -> Result<(), CliprdrError>;
     /// forget the local files a retired connection was reading.
     #[cfg(target_os = "windows")]
     fn release_files(&mut self, conn_id: i32);

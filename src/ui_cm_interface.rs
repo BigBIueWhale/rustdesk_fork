@@ -165,7 +165,7 @@ fn is_cm_egress_data(data: &Data) -> bool {
         | Data::FileTransferLog(_)
         | Data::VoiceCallCommand(_) => true,
         #[cfg(target_os = "windows")]
-        Data::ClipboardFile(_) => true,
+        Data::ClipboardFile(_) | Data::CopiedFilesFollow | Data::NoCopiedFiles { .. } => true,
         _ => false,
     }
 }
@@ -1476,6 +1476,23 @@ where
         .map_err(|_| hbb_common::anyhow::anyhow!("connection-manager response send timed out"))?
     }
 
+    /// Tells the viewer about files that were copied before it came. It has asked for them: they must not
+    /// replace something newer that was copied there. Returns whether there are any.
+    #[cfg(target_os = "windows")]
+    fn announce_copied_files(&self) -> bool {
+        let takes_files = self.file_transfer_enabled && self.file_transfer_enabled_peer;
+        let has_route = self.client_owner.as_ref().map_or(false, |o| o.cliprdr_route.is_some());
+        if !takes_files || !has_route || !crate::clipboard::has_local_files() {
+            return false;
+        }
+        let conn_id = self.conn_id;
+        let announced = ContextSend::proc(|context| Ok(context.announce_files(conn_id)?));
+        if let Err(error) = &announced {
+            log::error!("failed to announce the copied files to {conn_id}: {error}");
+        }
+        announced.is_ok()
+    }
+
     async fn run(&mut self) {
         self.run_with_authority_validator(
             |id, conn_type, cm_auth_token| async move {
@@ -1861,6 +1878,19 @@ where
                                         self.file_transfer_enabled_peer = _enabled;
                                     }
                                 }
+                                #[cfg(target_os = "windows")]
+                                Data::AnnounceCopiedFiles => {
+                                    // The list itself comes back through this loop, so it follows the answer.
+                                    let answer = if self.announce_copied_files() {
+                                        Data::CopiedFilesFollow
+                                    } else {
+                                        Data::NoCopiedFiles { is_empty: crate::clipboard::has_nothing() }
+                                    };
+                                    if let Err(error) = self.send_response(answer, None).await {
+                                        log::error!("the host does not learn whether there are files: {error}");
+                                        break;
+                                    }
+                                }
                                 Data::VoiceCallEvent(event) => {
                                     let Some(owner) = self.client_owner.as_ref().map(CmClientTaskOwner::owner) else {
                                         log::warn!("Rejected CM voice event before client-registry admission");
@@ -1872,7 +1902,7 @@ where
                                     }
                                 }
                                 #[cfg(target_os = "windows")]
-                                Data::AuthorizedClipboardNonFile { id, conn_type, cm_auth_token } => {
+                                Data::AuthorizedClipboardNonFile { also_brought, id, conn_type, cm_auth_token } => {
                                     let connection_authority = match validate_connection_authority(
                                         id,
                                         conn_type,
@@ -1912,7 +1942,7 @@ where
                                         }
                                         continue;
                                     }
-                                    let contents = crate::clipboard::check_clipboard_cm()
+                                    let contents = crate::clipboard::check_clipboard_cm(also_brought)
                                         .and_then(|multi| {
                                             ClipboardNonFile::prepare_contents(multi.clipboards)
                                                 .map_err(Into::into)
@@ -4215,6 +4245,26 @@ mod tests {
         .await
         .expect("authenticated CM file login must be admitted");
         (task, peer, ui)
+    }
+
+    /// It cannot see that itself on Windows, and the viewer waits for the answer.
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn the_host_learns_whether_files_were_copied() {
+        let (task, mut peer, _ui) = admitted_cm_raw_test(9_300_077, ipc::CmAuthConnType::Remote).await;
+        peer.send(&Data::AnnounceCopiedFiles).await.unwrap();
+        let answer = async {
+            loop {
+                match peer.next().await.unwrap() {
+                    Some(Data::CmReady | Data::ClipboardFile(clipboard::ClipboardFile::MonitorReady)) => {}
+                    answer => return answer,
+                }
+            }
+        };
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(5), answer).await.unwrap();
+        assert!(matches!(answer, Some(Data::NoCopiedFiles { .. })), "{answer:?}");
+        drop(peer);
+        tokio::time::timeout(std::time::Duration::from_secs(5), task).await.unwrap().unwrap();
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

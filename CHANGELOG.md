@@ -22,10 +22,10 @@ size and depth. One bad file no longer ends the job, an interrupted copy goes on
 files no longer wait for each other, also over a slow connection. After a power failure on either side the transfer goes on, and a file that has
 its name has its content. On a Windows computer, sticks with FAT and exFAT work now, too.
 
-**Copy and paste.** Clips up to 256 MiB, any number of files, what you had copied on your own computer before connecting, and from one remote
-computer to the next. A large clip no longer ends the session. A paste waits for the copy that belongs to it. Before several lines go to a
-program in the terminal that would run each at once, such as the command prompt of Windows, the viewer shows them and asks. On Windows, programs
-that read a pasted file in very large pieces work.
+**Copy and paste.** Clips up to 256 MiB, any number of files, and from one remote computer to the next. When you connect, the newest copy is on
+both sides, wherever you made it: what you copied at the office can be pasted at home. A large clip no longer ends the session. A paste waits for
+the copy that belongs to it. Before several lines go to a program in the terminal that would run each at once, such as the command prompt of
+Windows, the viewer shows them and asks. On Windows, programs that read a pasted file in very large pieces work.
 
 **Picture and input.** The picture stays fresh on a slow line, behind a far one, on a slow computer and while you copy something large.
 Four 4K displays no longer end the program or the service of a computer with little memory. A picture that stayed frozen while input worked is

@@ -505,6 +505,19 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 - A controlled phone sends the text that was copied on it when the user of the viewer leaves the picture. Only then the phone
   looks at its clipboard, because Android shows it only to the app that has the focus. A person at the phone reads "RustDesk
   pasted from your clipboard" then. (used from Linux with Android 14 and 16 in an emulator: 0.2 seconds)
+- When a session begins, the newest copy wins, whichever computer it is on. What was copied at the office can be pasted at home:
+  text, pictures, files and folders. The viewer says so, with the age. A clip keeps its age on its way, so nothing old comes
+  back after a reconnect or goes on to another computer, and in doubt the viewer keeps its own. This needs the same version on
+  both sides. (used between Linux desktops with X11, with two sessions, with an interruption of 75 seconds during which both sides
+  copied, and with a host as in a container, without service and logind: a quarter of a second after connecting. Used with Windows
+  11 as the host and as the viewer of a Linux computer, also in the first session after a start of the service, after the loss of the
+  connection manager and over an interruption)
+- A newer clip that the host cannot send, such as a drawing of one program, stays there; the older one of the viewer does not replace it.
+  (used on Linux and Windows)
+- A secret of a password manager keeps its mark on the other computer. When the manager puts an empty text with the same mark in its
+  place, as KeePassXC does, it disappears there as well, as long as the session lasts. (used with KeePassXC on Linux; on Windows with
+  the same formats, not with the program)
+- A program that hangs while it has the clipboard does not hold up the next copy. (used on Linux with X11)
 - Several computers: what was copied on one is there to paste on the next one that the user enters. Files are the exception.
 - A clip can have 256 MiB, on Windows 90 MiB for the list of files, which are about 159,000 files. Large ones travel in parts
   beside input and picture. A clip never ends a session.
@@ -535,8 +548,20 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 - A path of more than 259 characters inside of a copied folder can be pasted on Linux and macOS, also if it was copied on Windows. (used
   on Linux) On Windows it is left out and named, because the Explorer takes the list in a format that has no more room. The file
   transfer has no such limit.
-- What was copied on a controlled computer or phone before the login does not come to the viewer. The host only reports
-  what is copied from then on, and the clip that the viewer brings replaces the older one.
+- A controlled phone can give an older copy only if the viewer has nothing or something still older, and only when its user
+  leaves the picture. When a session begins, the phone gets the text of the viewer without being asked for its own: Android
+  would have to take the focus from the app in front for that.
+- A phone as the viewer does not ask for what was copied on the computer before; it sends its own text. An app that is not in
+  front sees an empty clipboard, so "nothing is here" must first be told apart from "Android does not say".
+- On macOS a program knows the age of a clip only from its own start. What was copied at the viewer before that wins over the clip of
+  the host, also if it is older. It is the same on Windows if the program is not installed, because then no host runs beside the viewer
+  that could say it.
+- A host on Windows takes what a viewer on the same computer has brought for newly copied: Windows does not show it our mark. A third
+  computer that connects then can get something older than its own clip. (read)
+- A password manager that only empties the clipboard, without a mark, does not take its secret back from the other computer.
+- Something that puts a clip back without saying so, such as the tools of a virtual machine, makes it look new.
+- After a password manager at the viewer has emptied the clipboard, that counts as the newest copy there: something older of the host does not
+  come by itself. A secret that the viewer has brought stays on the host if the session ends before the manager empties the clipboard.
 - A controlled phone sends its clipboard only while Input Control is on and the screen is unlocked. Pictures stay on it.
   Never used: a phone, Windows or macOS as the viewer of a phone from which something is copied.
 - The iOS viewer gets text only.

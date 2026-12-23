@@ -9,7 +9,7 @@ use hbb_common::{
     compress::{compress, try_decompress_with_limit},
     log,
     message_proto::{
-        cliprdr, clipboard_news::Kind, message, Clipboard, ClipboardFormat, ClipboardNews,
+        cliprdr, clipboard_news::Kind, message, ClipAge, Clipboard, ClipboardFormat, ClipboardNews,
         ClipboardPart, Cliprdr, CliprdrFileContentsResponse, CliprdrServerFormatDataResponse, Message, MultiClipboards,
     },
     protobuf::Message as _,
@@ -166,6 +166,67 @@ pub(crate) fn news(kind: Kind) -> Message {
     let mut message = Message::new();
     message.set_clipboard_news(ClipboardNews { kind: kind.into(), ..Default::default() });
     message
+}
+
+/// The news of a copy that was made some time ago.
+pub(crate) fn news_of_copy(age: ClipAge) -> Message {
+    let mut message = news(Kind::Copied);
+    message.mut_clipboard_news().age = Some(age).into();
+    message
+}
+
+/// Asks the host for its clip. `age` is that of the clip that the viewer has.
+pub(crate) fn wanted(age: ClipAge) -> Message {
+    let mut message = news(Kind::Wanted);
+    message.mut_clipboard_news().age = Some(age).into();
+    message
+}
+
+/// The answer to `wanted` without a clip. `age` is that of a clip that is there but cannot be sent.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn nothing_to_give(age: Option<ClipAge>) -> Message {
+    let mut message = news(Kind::Nothing);
+    message.mut_clipboard_news().age = age.into();
+    message
+}
+
+/// How old the clip is that the peer has but cannot send.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn age_of_kept_clip(message: &Message) -> Option<ClipAge> {
+    match &message.union {
+        Some(message::Union::ClipboardNews(news)) if is_nothing(message) => news.age.as_ref().cloned(),
+        _ => None,
+    }
+}
+
+/// Whether the peer has nothing to send.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn is_nothing(message: &Message) -> bool {
+    matches!(&message.union, Some(message::Union::ClipboardNews(news)) if news.kind.enum_value() == Ok(Kind::Nothing))
+}
+
+/// Whether a password manager has emptied the clipboard. That matters to whoever has the secret, and to nobody
+/// else.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn is_taken_back(message: &Message) -> bool {
+    matches!(&message.union, Some(message::Union::MultiClipboards(clips))
+        if clips.clipboards.iter().all(|clip| clip.sensitive && clip.content.is_empty()))
+}
+
+/// Whether a clip or files come to the clipboard with this message.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn brings_copy(message: &Message) -> bool {
+    is_clip(message) || is_file_announcement(message)
+}
+
+/// Whether the message announces a copy, and how old that is if it says so.
+pub(crate) fn age_of_copy(message: &Message) -> Option<Option<ClipAge>> {
+    match &message.union {
+        Some(message::Union::ClipboardNews(news)) if news.kind.enum_value() == Ok(Kind::Copied) => {
+            Some(news.age.as_ref().cloned())
+        }
+        _ => None,
+    }
 }
 
 /// Whether the peer has copied something, or brings it.

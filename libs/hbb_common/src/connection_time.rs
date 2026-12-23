@@ -47,6 +47,11 @@ impl BootTime {
         }
     }
 
+    /// All programs on this computer have the same, until it starts again.
+    pub fn as_millis(self) -> u64 {
+        self.0
+    }
+
     pub fn elapsed(self) -> io::Result<Duration> {
         Self::now()?
             .0

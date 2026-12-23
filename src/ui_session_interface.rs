@@ -406,6 +406,20 @@ impl SessionPermissionConfig {
     }
 }
 
+/// A host refuses a text of more than 1024 bytes. A letter, and the two signs that end a line on Windows, stay in one piece.
+fn typed_pieces(mut text: &str) -> impl Iterator<Item = &str> {
+    const LONGEST: usize = 1024;
+    std::iter::from_fn(move || {
+        let mut end = text.len().min(LONGEST);
+        while !text.is_char_boundary(end) || (text[..end].ends_with('\r') && text[end..].starts_with('\n')) {
+            end -= 1;
+        }
+        let (piece, rest) = text.split_at(end);
+        text = rest;
+        (!piece.is_empty()).then_some(piece)
+    })
+}
+
 impl<T: InvokeUiSession> Session<T> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn get_permission_config(&self) -> SessionPermissionConfig {
@@ -1089,8 +1103,7 @@ impl<T: InvokeUiSession> Session<T> {
         if self.sender.read().unwrap().is_none() {
             bail!("there is no connection at the moment");
         }
-        self.input_string(password);
-        Ok(())
+        self.input_string(password)
     }
 
     // R-B6: the Sciter `inline` chatbox (crate::ui::inline) is deleted with `mod ui`; the only
@@ -1322,12 +1335,21 @@ impl<T: InvokeUiSession> Session<T> {
         }
     }
 
-    pub fn input_string(&self, value: &str) {
-        let mut key_event = KeyEvent::new();
-        key_event.set_seq(value.to_owned());
-        let mut msg_out = Message::new();
-        msg_out.set_key_event(key_event);
-        self.send(Data::Message(msg_out));
+    pub fn input_string(&self, value: &str) -> ResultType<()> {
+        // The host ends the session if more is waiting for its keyboard than it has room for.
+        if value.len() > 64 * 1024 {
+            bail!("The text is too long to be typed. Copy it, or send it as a file.");
+        }
+        for piece in typed_pieces(value) {
+            let mut key_event = KeyEvent::new();
+            key_event.set_seq(piece.to_owned());
+            // A host of hardened.6 types nothing without it.
+            key_event.down = true;
+            let mut msg_out = Message::new();
+            msg_out.set_key_event(key_event);
+            self.send(Data::Message(msg_out));
+        }
+        Ok(())
     }
 
     #[cfg(any(target_os = "ios"))]

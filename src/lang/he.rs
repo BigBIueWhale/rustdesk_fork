@@ -671,5 +671,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("this cannot be typed as a password", "אי אפשר להקליד את זה כסיסמה."),
         ("there is no connection at the moment", "אין חיבור כרגע."),
         ("Type it", "הקלד"),
+        ("The text is too long to be typed. Copy it, or send it as a file.", "הטקסט ארוך מדי להקלדה. העתק אותו, או שלח אותו כקובץ."),
     ].iter().cloned().collect();
 }

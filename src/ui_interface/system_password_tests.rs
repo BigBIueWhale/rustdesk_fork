@@ -50,6 +50,7 @@ fn typed(receiver: &mut ViewerCommandReceiver) -> Vec<String> {
     while let Some(Some(Ok(command))) = receiver.recv().now_or_never() {
         let Data::Message(message) = command else { panic!("another command") };
         let Some(message::Union::KeyEvent(event)) = message.union else { panic!("no key") };
+        assert!(event.down && !event.press && event.modifiers.is_empty(), "the host does not type it");
         let Some(key_event::Union::Seq(text)) = event.union else { panic!("a key instead of text") };
         texts.push(text);
     }
@@ -72,6 +73,14 @@ fn click() {
     assert_eq!(typed(&mut here), [PASSWORD]);
     assert!(ffi::session_type_saved_system_password(mine).unwrap());
     assert_eq!(typed(&mut here), [PASSWORD]);
+    // A host takes 1024 bytes at once. No letter and no end of a line is cut.
+    let long = format!("{}\r\n{}é", "x".repeat(1023), "y".repeat(1023)).repeat(3);
+    ffi::session_input_string(mine, long.clone()).unwrap();
+    let pieces = typed(&mut here);
+    assert!(pieces.iter().all(|piece| piece.len() <= 1024 && !piece.ends_with('\r')), "{pieces:?}");
+    assert_eq!(pieces.concat(), long);
+    assert!(ffi::session_input_string(mine, "x".repeat(65 * 1024)).is_err());
+    assert!(typed(&mut here).is_empty());
     let computer = hbb_common::message_proto::PeerInfo { platform: "Linux".into(), ..Default::default() };
     session.lc.write().unwrap().handle_peer_info(&computer);
     assert!(typed(&mut here).is_empty());

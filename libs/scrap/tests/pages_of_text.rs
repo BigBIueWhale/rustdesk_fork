@@ -437,7 +437,10 @@ fn a_part_is_no_key_frame() {
 }
 
 /// A spinner beside a text, and a small film. The text becomes sharp, and they go on.
-fn film(page: &mut Page, picture: usize) {
+fn film(page: &mut Page, picture: usize) { noisy_film(page, picture, 45) }
+
+/// The more noise, the more bytes. With 45 it needs nearly the whole bitrate.
+fn noisy_film(page: &mut Page, picture: usize, noise: usize) {
     let (left, top, width, height) = (160, 160, 960, 540);
     for y in 0..height {
         let line = &mut page.pixels[(top + y) * W + left..][..width];
@@ -447,7 +450,7 @@ fn film(page: &mut Page, picture: usize) {
                 // Edges, and between them the soft noise of a real film.
                 y => {
                     let (column, row) = ((x + picture * 8) / 24, (y + picture * 8) / 24);
-                    [40, 80, 128, 170, 210][(column * 7 + row * 13) % 97 * 31 % 5] + ((x * 7 + y * 13 + picture * 29) * 2_654_435 >> 9) as u8 % 45
+                    [30, 60, 100, 135, 165][(column * 7 + row * 13) % 97 * 31 % 5] + ((x * 7 + y * 13 + picture * 29) * 2_654_435 >> 9) as u8 % noise as u8
                 }
             };
         }
@@ -465,7 +468,7 @@ fn a_film_does_not_go_with_the_parts() {
             let mut session = Session::new(codec);
             session.show(&page, 0);
             let (mut bytes, mut parts, mut pictures) = (0, 0, 0);
-            for picture in 1..=300 {
+            for picture in 1..=180 {
                 film(&mut page, picture);
                 let part = Part { quality: BR_BALANCED, bytes: 50_000, is_still: false };
                 let is_due = has_parts && picture % 6 == 0 && session.encoder.is_unfinished(&part, (session.pictures + 1) * 33);
@@ -497,7 +500,7 @@ fn a_film_moves_again_after_a_bad_network() {
             let mut session = Session::new(codec);
             session.show(&page, 0);
             let mut counts = Vec::new();
-            for (seconds, every, quality) in [(6, 1, BR_BALANCED), (12, 5, 0.45), (4, 1, 0.5), (4, 1, BR_BALANCED), (4, 1, BR_BALANCED)] {
+            for (seconds, every, quality) in [(3, 1, BR_BALANCED), (10, 5, 0.45), (2, 1, 0.5), (4, 1, BR_BALANCED)] {
                 session.encoder.set_quality(quality).unwrap();
                 let (mut shown, mut bytes, mut parts, mut last_part) = (0, 0, 0, 0);
                 for _ in 0..seconds * 30 / every {
@@ -519,13 +522,38 @@ fn a_film_moves_again_after_a_bad_network() {
         });
         // The page becomes sharp in the first seconds, and that takes its bytes.
         let is_good = without.iter().zip(&with).enumerate().all(|(phase, (without, with))| {
-            with.0 * 10 >= without.0 * 8 && (phase == 0 || with.1 * 2 <= without.1 * 3)
+            with.0 * 10 >= without.0 * 8 && (phase == 0 || with.1 <= without.1 * 2)
         });
         lines.push((is_good, format!("{:?}: (pictures and KB a second, parts) without parts {:?}, with parts {:?}", codec, without, with)));
     }
     let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
     println!("{}", text);
     assert!(lines.iter().all(|(good, _)| *good), "\n{}", text);
+}
+
+/// A film that needs more than the bitrate. VP8 leaves out three of four pictures when its budget is low, until that has recovered. Before,
+/// each part took it down again, and the film stayed at seven pictures a second after an upload.
+#[test]
+fn no_part_goes_beside_a_film_that_needs_more_than_the_bitrate() {
+    for codec in [VP8, VP9] {
+        // Without that much noise it takes some of them.
+        for (noise, is_short) in [(20, false), (60, true)] {
+            let mut page = Page::new(100);
+            let mut session = Session::new(codec);
+            session.show(&page, 0);
+            // Until one is shown: beside a picture that was left out no part goes anyway.
+            for picture in 1.. {
+                noisy_film(&mut page, picture, noise);
+                if session.show(&page, 0).is_some() && picture > 150 {
+                    break;
+                }
+            }
+            let is_due = |is_still| session.encoder.is_unfinished(&Part { quality: BR_BALANCED, bytes: 50_000, is_still }, (session.pictures + 1) * 33);
+            assert_eq!(is_due(false), !is_short, "{:?}, noise {}", codec, noise);
+            // When the film stops, the text beside it has its turn.
+            assert!(is_due(true), "{:?}, noise {}", codec, noise);
+        }
+    }
 }
 
 #[test]

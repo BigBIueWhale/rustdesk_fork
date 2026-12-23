@@ -496,7 +496,7 @@ impl Incoming {
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists || super::is_name_too_long(&error) =>
                     failure = Some(error),
-                Err(error) if error.kind() == io::ErrorKind::InvalidInput => return Err(io::Error::new(
+                Err(error) if super::words::is_refused_name(&error) => return Err(io::Error::new(
                     error.kind(), super::words::NAME)),
                 Err(error) => return Err(error),
             }

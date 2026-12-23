@@ -402,7 +402,10 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   viewer about one that has only failed or not answered for three seconds. (used on Linux: covered 3 to 4 seconds after the X server
   hung or refused each capture, uncovered within a second after it worked again, and a screen that rested for 40 seconds stayed
   uncovered; what is typed and clicked under the cover arrives. Tested: a camera that gives no picture, and one whose picture never
-  changes. Compiled only: a phone that ends its capture when it is locked, and Windows)
+  changes. Compiled only: Windows)
+- A phone says why it shows no picture: its screen is off, and a click turns it on, or nobody has allowed the screen capture and Input
+  Control is off. In the dark it takes no pictures, and waits without beginning the capture anew. (used on Android 16 from Linux: told
+  within six seconds; 0.4 % of a processor core instead of 5.7 %)
 - The viewer asks for a missing picture again after 5, 10, 20, 40 and then every 60 seconds, but not if the fault is its own: no
   memory, no codec, a decoder that hangs. The host answers the question of a decoder with a key frame, and begins its capture anew
   only if that does not work, because others may watch it too. "Refresh" in the menu still begins it anew, and so does the third
@@ -880,7 +883,9 @@ the account of the login screen, for example `gdm-greeter`, and replaces it when
   takes it before the service starts after boot. It goes when somebody stops the service and when it is removed.
 - If another program had the port before, the service keeps trying, and the main window says so.
 - The service puts the protection of its folder in `ProgramData` right at each start and does not trust a password file that
-  another account could have put there. Its pipes are below a prefix that only administrators can create.
+  another account could have put there. A link or a folder of somebody else at that name is moved aside and not used. (read; tested is only
+  whom it trusts) Its pipes are below a prefix that only administrators can create.
+- A library that lies beside the setup program is not loaded, for example a `msi.dll` in Downloads. (read, also in the finished file)
 - `hardened.1` also put the password into the settings of the user who had set it, where each of his programs can read it. As soon as the
   service has the password, the programs of RustDesk that this user runs remove it there, and from what is left of damaged settings. For
   another account that happens at its next logon. (used after an update from `hardened.1`; another account is only tested) Whoever has read it before still knows it; only a new password helps against that.
@@ -926,9 +931,7 @@ the account of the login screen, for example `gdm-greeter`, and replaces it when
 
 1. Not tried yet: sound to the Windows computer, recording on it, unplugging the last monitor, Windows 10,
    and a real graphics card.
-2. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
-   setup.
-3. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
+2. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
 
 Known limits:
 
@@ -1024,6 +1027,11 @@ processor, or about what a maker does with apps in the background.
 - *Video.* The codecs use the NEON instructions of the processor, which takes a third to a sixth of the work of before. How fast
   a phone is with them has not been measured.
 - *As viewer.* The clip of the phone goes to every open session, whenever it was copied.
+- *As viewer in the background* the phone gets no pictures, also from a new connection that begins meanwhile. Sound, copies and a
+  recording go on, and the picture is there again when the app comes to the front. (used on 16 with Linux: 0.3 MB in half an hour with two
+  changes of the network instead of some 25, and a picture 1.3 seconds after the return) A host up to `hardened.6` goes on
+  sending them, and they are not decoded. A host that records incoming sessions gets no pictures while its only viewer rests, as if
+  nobody was connected, and goes on in another file after that. (read)
 
 **Open: in an emulator and on a phone** swiping the app away, Stop during a transfer, a call beside a second session, saving recordings, and typing on Android 12, 13 and 15. And the attacks: broken data sent to the exported entry, a window of another
 app over a dangerous button, and twenty crashes of the entry in a row.
@@ -1045,7 +1053,9 @@ app over a dangerous button, and twenty crashes of the entry in a row.
 - The field for the PIN is black in every picture on Android 16, and by reading from 13 on. The owner types the digits on his
   keyboard, and a small window of the phone shows how many there were. (used on 14 and 16 from Linux, also before the first
   unlocking and after a wrong PIN) Input Control presses the keys of the pad with its arrow keys, for which the pad of Android
-  has the same layout from 13 to 17. (read) Pads that a maker has built differently, and patterns, need taps without seeing.
+  has the same layout from 13 to 17. (read) That also works when the phone was locked in the middle of a text. (used on 16) Pads that a
+  maker has built differently, and patterns, need taps without seeing. A password with letters goes into the field of the lock screen,
+  which a swipe or a first digit opens. (used on 16) An app above the lock screen gets what is typed into its field. (tested)
 - Android's Advanced Protection on Android 17 switches Input Control off. (read)
 - Without the exemption from battery saving, the service comes back only after a restart or an update. Without Input Control,
   Android turns the app off when nobody has opened it for some months, unless a person allows otherwise. The page asks for both.

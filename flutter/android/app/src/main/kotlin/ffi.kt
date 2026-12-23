@@ -33,6 +33,7 @@ object FFI {
     external fun translateLocale(localeName: String, input: String): String
     external fun updateScreenInfo(generation: Long, width: Int, height: Int, scale: Int): Boolean
     external fun setVideoFrameRawEnable(generation: Long, value: Boolean): Boolean
+    external fun setCaptureTrouble(generation: Long, trouble: Int): Boolean
     external fun setAudioCoordinator(coordinator: Any): Boolean
     external fun admitViewerClip(copiedAt: Long, peerClip: Long, returned: Boolean): Boolean
     external fun onViewerClip(copiedAt: Long, clips: ByteBuffer?)

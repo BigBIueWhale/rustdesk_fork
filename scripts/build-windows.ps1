@@ -205,10 +205,16 @@ function Check {
 # One at a time, like in scripts/fast: some tests share the password or count what the whole process has open.
 function Test {
     Set-Location $S; $env:RUST_TEST_THREADS = '1'; $failed = @()
-    foreach ($package in 'clipboard', 'hbb_common', 'rustdesk', 'rustdesk-portable-packer') {
+    foreach ($package in 'clipboard', 'hbb_common', 'rustdesk', 'rustdesk-portable-packer', 'rustdesk-msi-guard') {
         $global:LASTEXITCODE = 0; $ErrorActionPreference = 'Continue'
         # Setup asks for administrator rights, and its tests with it. The viewer does not.
-        $what = switch ($package) { 'rustdesk' { '--lib', '--features', 'flutter' } 'rustdesk-portable-packer' { '--bin', 'rustdesk-viewer' } default { , '--lib' } }
+        # The guard of the package is a workspace of its own.
+        $what = switch ($package) {
+            'rustdesk' { '--lib', '--features', 'flutter' }
+            'rustdesk-portable-packer' { '--bin', 'rustdesk-viewer' }
+            'rustdesk-msi-guard' { '--manifest-path', 'libs\msi_guard\Cargo.toml', '--target-dir', 'target' }
+            default { , '--lib' }
+        }
         cargo test --offline --locked --package $package @what 2>&1 | Out-File $out\test-$package.log -Encoding utf8
         $result = Select-String -Path $out\test-$package.log -Pattern '^test result: .*' | Select-Object -Last 1
         Log "$package $($result.Matches.Value)"

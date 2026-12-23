@@ -235,6 +235,13 @@ pub(super) fn decrypt_permanent_password_prs_storage(storage: &str) -> Option<St
     require_permanent_password_prs(decrypt_permanent_password_storage(storage)?)
 }
 
+/// Whether `storage`, in either form, was sealed with this key.
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn is_sealed_with(storage: &str, storage_key: &[u8]) -> bool {
+    let open = |sealed: &[u8]| crate::password_security::open(sealed, storage_key.to_vec());
+    open_permanent_password_storage(storage, open).is_some()
+}
+
 /// Opens a PRS that was sealed when this machine had another storage key.
 pub(super) fn open_permanent_password_prs_storage_with(
     storage: &str,

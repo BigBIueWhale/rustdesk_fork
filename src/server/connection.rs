@@ -6810,6 +6810,9 @@ impl Connection {
                 _ = conn.host_end.wait() => {}
                 message = conn.clips_out.next(&signals), if !conn.clips_out.is_empty() => {
                     if let Some(message) = message {
+                        if video_service::presentation_trace_enabled() {
+                            log::info!("RUSTDESK_PRESENTATION_TRACE stage=server-paste connection={id} bytes={} {}", message.compute_size(), conn.clips_out.describe(&signals));
+                        }
                         if let Err(err) = conn.clips_out.send(&message, &mut conn.stream).await {
                             conn.on_close(&err.to_string(), false).await;
                             break;

@@ -106,7 +106,10 @@ impl VideoDelivery {
         self.captures.retain(|waiting| waiting.display != picture.display);
         self.captures.push(picture);
         self.source = Some(picture.source);
-        self.trace("enqueued", picture.display, picture.generation);
+        if video_service::presentation_trace_enabled() {
+            let state = self.pacer.describe(picture.display, interval());
+            self.trace(&format!("enqueued bytes={bytes} {state}"), picture.display, picture.generation);
+        }
         Ok(())
     }
 

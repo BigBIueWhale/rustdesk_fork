@@ -494,6 +494,21 @@ impl FramePacer {
         ((took / interval + 0.5).ceil() as usize).clamp(1, most)
     }
 
+    /// For the trace: why no more frames of this display are under way.
+    pub(super) fn describe(&self, display: usize, interval: Duration) -> String {
+        let under_way = self.under_way.iter().filter(|frame| frame.display == display).count();
+        let way = match self.way {
+            Way::Unknown => "unknown",
+            Way::Asked => "asked",
+            Way::Known => "known",
+        };
+        format!(
+            "under_way={under_way} most={} interval_ms={} way={way} round_trip_ms={} beside={} at_the_decoder={}",
+            self.held_by_the_way(interval), interval.as_millis(), self.round_trip.as_millis(), self.other_data != OtherData::None,
+            self.decoders.get(&display).map_or(0, |decoder| decoder.waiting.len()),
+        )
+    }
+
     /// How long the line needs for so many bytes.
     fn busy_with(&self, bytes: usize) -> Duration {
         if self.bytes > 0.0 {

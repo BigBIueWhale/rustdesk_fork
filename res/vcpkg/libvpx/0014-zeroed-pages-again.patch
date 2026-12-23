@@ -1,0 +1,60 @@
+vpx_calloc: zeroed pages from a gap in the heap, too
+
+Not from upstream. Goes with 0012. If the memory comes from a gap that an earlier encoder has left, calloc clears it by hand, and
+with that all of it is in use. A host starts its encoder anew whenever a viewer joins. From the third time on VP9 took 110 MB
+more for a calm 4K display. On Linux and Android the pages of the gap are given back first. Then they are zero, and cost nothing
+before they are used.
+
+diff --git a/vpx_mem/vpx_mem.c b/vpx_mem/vpx_mem.c
+--- a/vpx_mem/vpx_mem.c
++++ b/vpx_mem/vpx_mem.c
+@@ -13,6 +13,10 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#if defined(__linux__)
++#include <sys/mman.h>
++#include <unistd.h>
++#endif
+ #include "include/vpx_mem_intrnl.h"
+ #include "vpx/vpx_integer.h"
+ 
+@@ -69,6 +73,29 @@
+ 
+ void *vpx_malloc(size_t size) { return vpx_memalign(DEFAULT_ALIGNMENT, size); }
+ 
++// calloc clears by hand what an earlier encoder has used, and with that takes
++// all of it at once. Pages that are given back are zero as well.
++static void *zeroed(size_t size) {
++#if defined(__linux__)
++  if (size >= 1 << 20) {
++    const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
++    unsigned char *const addr = (unsigned char *)malloc(size);
++    unsigned char *first, *last;
++    if (!addr) return NULL;
++    first = (unsigned char *)(((uintptr_t)addr + page - 1) & ~(page - 1));
++    last = (unsigned char *)(((uintptr_t)addr + size) & ~(page - 1));
++    if (madvise(first, last - first, MADV_DONTNEED)) {
++      memset(addr, 0, size);
++    } else {
++      memset(addr, 0, first - addr);
++      memset(last, 0, addr + size - last);
++    }
++    return addr;
++  }
++#endif
++  return calloc(1, size);
++}
++
+ void *vpx_calloc(size_t num, size_t size) {
+   void *x = NULL, *addr;
+   uint64_t aligned_size;
+@@ -77,7 +104,7 @@
+   if (!check_size_argument_overflow(1, aligned_size)) return NULL;
+ 
+   // The system hands out zeroed pages, and none before it is used.
+-  addr = calloc(1, (size_t)aligned_size);
++  addr = zeroed((size_t)aligned_size);
+   if (addr) {
+     x = align_addr((unsigned char *)addr + ADDRESS_STORAGE_SIZE,
+                    DEFAULT_ALIGNMENT);

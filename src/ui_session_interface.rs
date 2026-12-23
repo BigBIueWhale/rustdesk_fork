@@ -2455,8 +2455,9 @@ impl<T: InvokeUiSession> Interface for Session<T> {
             );
         }
         self.on_connected(self.lc.read().unwrap().conn_type);
+        // For the menu of the icon in the taskbar, which the installed program has. It opens such a file.
         #[cfg(windows)]
-        {
+        if !hbb_common::config::keeps_nothing() {
             let name = hbb_common::direct_address::to_file_name(&self.get_id());
             let extension = crate::get_app_name().to_lowercase();
             let path = std::env::temp_dir().join(format!("{name}.{extension}"));

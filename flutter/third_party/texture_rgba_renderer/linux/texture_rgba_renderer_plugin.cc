@@ -29,7 +29,8 @@ struct _TextureRgba;
 struct ClosedTextures {
   std::mutex mutex;
   std::vector<_TextureRgba*> textures;
-  bool window_is_gone = false;
+  // Null after the window is gone. Only the main thread uses what it points to.
+  TextureRgbaRendererPlugin* window = nullptr;
 };
 
 typedef struct _TextureRgba {
@@ -427,6 +428,21 @@ static gboolean lookup_int(FlValue* args, const char* name, int64_t* value) {
 // frame can be left.
 static guint raster_grace_ms = 10000;
 
+// Flutter asks for a picture only after one was announced, and none may come any more:
+// the display that is still open rests, or it has no memory for a picture as long as
+// the closed texture holds it. Being asked is enough, also without a picture.
+static void announce_closed_textures(TextureRgbaRendererPlugin* window) {
+  if (window->renderers == nullptr) {
+    return;
+  }
+  for (const auto& entry : *window->renderers) {
+    if (texture_rgba_is_live(entry.second)) {
+      fl_texture_registrar_mark_texture_frame_available(
+          window->texture_registrar, FL_TEXTURE(entry.second));
+    }
+  }
+}
+
 static gboolean free_after_raster(gpointer data) {
   TextureRgba* texture = reinterpret_cast<TextureRgba*>(data);
   g_mutex_lock(&texture->mutex);
@@ -436,14 +452,22 @@ static gboolean free_after_raster(gpointer data) {
   delete[] prior_buffer;
 
   if (texture->closed != nullptr) {
-    ClosedTextures& closed = **texture->closed;
-    std::lock_guard<std::mutex> lock(closed.mutex);
-    if (!closed.window_is_gone) {
-      try {
-        closed.textures.push_back(texture);
-        return G_SOURCE_REMOVE;
-      } catch (const std::bad_alloc&) {
+    // The raster thread may delete the texture as soon as it is on the list.
+    const std::shared_ptr<ClosedTextures> closed = *texture->closed;
+    bool waits = false;
+    {
+      std::lock_guard<std::mutex> lock(closed->mutex);
+      if (closed->window != nullptr) {
+        try {
+          closed->textures.push_back(texture);
+          waits = true;
+        } catch (const std::bad_alloc&) {
+        }
       }
+    }
+    if (waits) {
+      announce_closed_textures(closed->window);
+      return G_SOURCE_REMOVE;
     }
   }
   // The context has ended with its window, and the picture with it.
@@ -632,7 +656,7 @@ static void texture_rgba_renderer_plugin_dispose(GObject* object) {
     std::vector<TextureRgba*> textures;
     {
       std::lock_guard<std::mutex> lock((*self->closed)->mutex);
-      (*self->closed)->window_is_gone = true;
+      (*self->closed)->window = nullptr;
       textures.swap((*self->closed)->textures);
     }
     unref_all(std::move(textures));
@@ -651,6 +675,7 @@ static void texture_rgba_renderer_plugin_init(TextureRgbaRendererPlugin* self) {
   self->texture_registrar = nullptr;
   self->closed = new std::shared_ptr<ClosedTextures>(
       std::make_shared<ClosedTextures>());
+  (*self->closed)->window = self;
   self->renderers =
       new (std::nothrow) std::unordered_map<int64_t, TextureRgba*>();
 }

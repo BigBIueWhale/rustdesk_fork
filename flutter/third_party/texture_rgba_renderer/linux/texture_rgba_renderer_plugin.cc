@@ -142,7 +142,21 @@ static gboolean texture_rgba_mark_frame(TextureRgba* self,
     return FALSE;
   }
 
-  std::unique_ptr<uint8_t[]> copied(new (std::nothrow) uint8_t[packed_size]);
+  // If the window has not taken the last frame, the new one goes into the same
+  // place. A 4K frame has 32 MiB, so a hidden window would need a third one.
+  std::unique_ptr<uint8_t[]> copied;
+  g_mutex_lock(&self->mutex);
+  if (self->buffer_ready &&
+      self->buffer_width == static_cast<uint32_t>(width) &&
+      self->buffer_height == static_cast<uint32_t>(height)) {
+    copied.reset(self->buffer);
+    self->buffer = nullptr;
+    self->buffer_ready = FALSE;
+  }
+  g_mutex_unlock(&self->mutex);
+  if (!copied) {
+    copied.reset(new (std::nothrow) uint8_t[packed_size]);
+  }
   if (!copied) {
     return FALSE;
   }

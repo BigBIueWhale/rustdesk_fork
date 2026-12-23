@@ -330,7 +330,7 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   the longest standstill was 0.16 s) With an older version at the other end the content of a file still goes in one message of up to
   8 MiB, when Windows pastes it. A file transfer has a connection of its own.
 - The pictures of all sessions and windows together take at most two fifths of the memory of the computer, and no more than is
-  free; swap and a page file count. A 4K display needs about 220 MiB, and up to 350 where Dart draws it. A display that finds no
+  free; swap and a page file count. A 4K display needs up to 190 MiB, and 350 where Dart draws it. A display that finds no
   room, or whose resolution is too high, says so instead of its picture, and the others go on. It appears by itself when so much is
   free as it needs, whoever gives it back, or when its resolution changes. (tested with the real decoders; used with four 4K displays
   and 2 GB)

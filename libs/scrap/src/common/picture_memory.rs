@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// A 4K display takes about 220 MiB, and 350 where Dart draws it. Up to this, the pictures may take nearly all that is free.
+/// A 4K display takes at most 190 MiB, and 350 where Dart draws it. Up to this, the pictures may take nearly all that is free.
 const ONE_DISPLAY: usize = 350 << 20;
 /// What others on this computer may still need, unless it is small.
 const RESERVE: usize = 256 << 20;

@@ -1087,9 +1087,8 @@ fn ui_rgba_frame(pixels: &[u8], info: RgbaFrameInfo) -> Vec<u8> {
 /// How many copies of a picture a window can hold when Dart draws it: three here, and in Dart and the engine those that are
 /// on their way and the image that is shown.
 const IMAGE_COPIES: usize = 8;
-/// The same for a native texture: the picture that is being copied, the one that waits, the one that is shown, and the
-/// texture itself.
-const TEXTURE_COPIES: usize = 4;
+/// The same for a native texture: the picture that is being copied or waits, the one that is shown, and the texture itself.
+const TEXTURE_COPIES: usize = 3;
 
 #[derive(Default)]
 struct RgbaData {

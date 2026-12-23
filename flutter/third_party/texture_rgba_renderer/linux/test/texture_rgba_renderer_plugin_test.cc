@@ -115,9 +115,12 @@ int main() {
       FlutterRgbaRendererPluginTryOnRgba(texture, frame_a, sizeof(frame_a), 2,
                                          2, 16) == 1,
       "C-ABI first frame was rejected");
+  const uint8_t* place = texture->buffer;
   passed &= check(
       texture_rgba_mark_frame(texture, frame_b, sizeof(frame_b), 2, 2, 16),
       "latest pending frame was rejected");
+  passed &= check(texture->buffer == place,
+                  "a frame that replaces a waiting one took another place");
   passed &= check(registrar->mark_count == 2,
                   "each pending-frame update did not notify the registrar");
   passed &= check(FlutterRgbaRendererPluginTryNotifyPending(texture) == 1,

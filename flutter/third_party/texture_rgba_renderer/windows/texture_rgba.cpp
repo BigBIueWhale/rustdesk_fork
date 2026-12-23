@@ -62,7 +62,15 @@ bool TextureRgba::MarkVideoFrameAvailable(const uint8_t* buffer,
     return false;
   }
 
+  // The place that the window does not read from at the moment, whether it has
+  // the last frame or an older one. A 4K frame has 32 MiB, so a third place for
+  // each display would be much.
   std::vector<uint8_t> copied;
+  {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    copied.swap(buffers_[foreground_index_ ^ 1]);
+    buffer_ready_ = false;
+  }
   try {
     copied.resize(packed_size);
     for (size_t row = 0; row < height; ++row) {

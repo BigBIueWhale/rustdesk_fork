@@ -24,6 +24,9 @@ case "$1" in
 		;;
 esac
 
+# See the config script. The new files are all in their place now.
+rm -f /etc/systemd/system/multi-user.target.wants/rustdesk-update-guard.service /etc/systemd/system/rustdesk-update-guard.service
+
 update-rc.d "$service" defaults >/dev/null
 if [ -d /run/systemd/system ]; then
 	/bin/systemctl --system daemon-reload >/dev/null

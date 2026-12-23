@@ -106,9 +106,7 @@ case "$(state)" in
 esac
 if [ -n "$from_old" ]; then
     # See the config script. After a power cut, this may be what runs the old version.
-    guard=rustdesk-update-guard.service
-    rm -f "/etc/systemd/system/multi-user.target.wants/$guard" "/etc/systemd/system/$guard"
-    /bin/systemctl --system kill --signal=KILL "$guard" 2>/dev/null
+    /bin/systemctl --system kill --signal=KILL rustdesk-update-guard.service 2>/dev/null
 fi
 if [ -z "$sysv" ]; then /bin/systemctl --system daemon-reload; fi
 # Of a package that is installed only by half, some files are new and others are not. The new start leads back.

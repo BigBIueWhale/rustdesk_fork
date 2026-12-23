@@ -596,7 +596,10 @@ struct Owner {
 enum Says { Since, No, Nothing }
 
 impl Owner {
-    fn copies(says: Says, is_manager: bool) -> Self {
+    fn copies(says: Says, is_manager: bool) -> Self { Self::marks(says, is_manager, None) }
+
+    /// With what a program of ours has on its window.
+    fn marks(says: Says, is_manager: bool, mark: Option<Vec<u8>>) -> Self {
         use x11rb::{
             protocol::{xproto::{AtomEnum, EventMask, PropMode, SelectionNotifyEvent, SELECTION_NOTIFY_EVENT}, Event},
             wrapper::ConnectionExt as _,
@@ -610,6 +613,10 @@ impl Owner {
         let atom = |name: &str| connection.intern_atom(false, name.as_bytes()).unwrap().reply().unwrap().atom;
         let (clipboard, manager) = (atom("CLIPBOARD"), atom("CLIPBOARD_MANAGER"));
         let (targets, timestamp) = (atom("TARGETS"), atom("TIMESTAMP"));
+        if let Some(mark) = mark {
+            let name = atom(crate::clipboard::COPIED_FORMAT);
+            connection.change_property8(PropMode::REPLACE, window, name, AtomEnum::STRING, &mark).unwrap().check().unwrap();
+        }
         // Like every program with manners, it takes the clipboard at the time of an event.
         connection.change_property8(PropMode::REPLACE, window, AtomEnum::WM_NAME, AtomEnum::STRING, b"owner").unwrap();
         connection.flush().unwrap();
@@ -721,12 +728,18 @@ fn the_age_of_a_clip_is_known_whoever_has_it() {
     // Another program of ours has brought what was copied elsewhere an hour ago. It says that with its clip.
     const HOUR: u64 = 3_600_000;
     let hour_ago = hbb_common::message_proto::ClipAge { at_least: HOUR, at_most: Some(HOUR), ..Default::default() };
+    let is_marked = |age: Option<hbb_common::message_proto::ClipAge>| age.map_or(false, |age| {
+        (HOUR..HOUR + 5_000).contains(&age.at_least) && age.at_most == Some(age.at_least)
+    });
+    age::brings(age::announced(Some(&hour_ago)));
+    let listener = subscribe("ages".to_owned()).unwrap();
+    let other = Owner::marks(Says::Nothing, false, Some(age::mark()));
+    age_becomes("marked while we listen", is_marked);
+    drop((listener, other));
     age::brings(age::announced(Some(&hour_ago)));
     let clip = vec![arboard::ClipboardData::Text("office".to_owned())];
     crate::clipboard::set_native_clipboard_data(clip, crate::clipboard::ClipboardSide::Client).unwrap();
     let listener = subscribe("ages".to_owned()).unwrap();
-    age_becomes("marked", |age| age.map_or(false, |age| {
-        (HOUR..HOUR + 5_000).contains(&age.at_least) && age.at_most == Some(age.at_least)
-    }));
+    age_becomes("marked", is_marked);
     drop(listener);
 }

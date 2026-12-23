@@ -873,7 +873,7 @@ fn set_native_clipboard_data_(
     }
     if let Some(ctx) = ctx.as_mut() {
         to_update_data = append_owner_marker(to_update_data, side);
-        ctx.inner.set_formats(&to_update_data)?;
+        ctx.set_marked(&to_update_data)?;
         log::debug!("{} updated on {}", CLIPBOARD_NAME, side);
         Ok(())
     } else {
@@ -1146,6 +1146,23 @@ impl ClipboardContext {
         Ok(ClipboardContext { inner: board })
     }
 
+    /// `data` has the mark of `append_owner_marker`.
+    fn set_marked(&mut self, data: &[ClipboardData]) -> Result<(), arboard::Error> {
+        // On X11, only the owner knows what the clip has, and nobody may be asked at each copy: xclip can be told
+        // to end after the first question. The X server itself says what is on the window.
+        #[cfg(target_os = "linux")]
+        for item in data {
+            if let ClipboardData::Special((format, mark)) = item {
+                if format == COPIED_FORMAT {
+                    if let Err(error) = self.inner.note_on_window(COPIED_FORMAT, mark) {
+                        log::warn!("Other programs do not learn how old this clip is: {error}");
+                    }
+                }
+            }
+        }
+        self.inner.set_formats(data)
+    }
+
     /// Returns nothing if a side is given and RustDesk has set this clipboard itself.
     fn get_formats(
         &mut self,
@@ -1292,9 +1309,7 @@ impl ClipboardContext {
                 }
                 .to_string();
                 age::withdraws();
-                self.inner
-                    .set_formats(&append_owner_marker(vec![ClipboardData::Text(clear_holder_text)], side))
-                    .ok();
+                self.set_marked(&append_owner_marker(vec![ClipboardData::Text(clear_holder_text)], side)).ok();
             }
         }
     }
@@ -2041,7 +2056,7 @@ pub mod clipboard_listener {
                         Some(event) => matches!(event, ClipboardEvent::Changed { .. }),
                         None => return Ok(()),
                     };
-                    age::changed(if is_there { change_by_somebody() } else { Change::Gone });
+                    age::changed(if is_there { change_by_somebody(crate::clipboard::read_mark) } else { Change::Gone });
                     match self.handler.on_clipboard_change() {
                         CallbackResult::Next => {}
                         CallbackResult::Stop => return Ok(()),
@@ -2204,10 +2219,23 @@ pub mod clipboard_listener {
                 } else if self.keeps_clips(event.owner)? {
                     Change::TakenOver
                 } else {
-                    change_by_somebody()
+                    let mark = self.mark_of(event.owner)?;
+                    change_by_somebody(|_| mark)
                 };
                 age::changed(change);
                 Ok(())
+            }
+
+            /// What another program of ours has noted on its window. This asks only the X server.
+            fn mark_of(&self, window: u32) -> io::Result<Option<Vec<u8>>> {
+                let mark = self.connection.get_property(false, window, self.atom(crate::clipboard::COPIED_FORMAT)?,
+                    AtomEnum::STRING, 0, 4).map_err(native_error)?;
+                match mark.reply() {
+                    Ok(mark) => Ok((mark.format == 8).then_some(mark.value)),
+                    Err(x11rb_listener::errors::ReplyError::ConnectionError(error)) => Err(native_error(error)),
+                    // The window is gone already.
+                    Err(_) => Ok(None),
+                }
             }
 
             fn run(&mut self) -> io::Result<()> {
@@ -2429,11 +2457,14 @@ pub mod clipboard_listener {
     /// The questions about a change need a connection of their own on Linux, so they are asked only if they matter.
     static CTX: Mutex<Option<crate::clipboard::ClipboardContext>> = Mutex::new(None);
 
-    /// Whether a clip that has just come to the clipboard is one that we have put there.
-    fn change_by_somebody() -> Change {
-        let is_ours = age::is_coming()
-            && crate::clipboard::is_set_by_us(&mut CTX.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
-        if is_ours { Change::Brought } else { Change::Copied }
+    /// Who has put a clip there that has just come to the clipboard: this program, another one of ours on this
+    /// computer, or somebody who has copied something.
+    fn change_by_somebody(read_mark: impl FnOnce(&mut Option<crate::clipboard::ClipboardContext>) -> Option<Vec<u8>>) -> Change {
+        let mut ctx = CTX.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if age::is_coming() && crate::clipboard::is_set_by_us(&mut ctx) {
+            return Change::Brought;
+        }
+        read_mark(&mut ctx).and_then(|mark| age::of_mark(&mark)).map_or(Change::Copied, Change::Marked)
     }
 
     /// Something is there that was copied before the listener has begun. Returns whether the clip says when.
@@ -2489,7 +2520,7 @@ pub mod clipboard_listener {
         fn on_clipboard_change(&mut self) -> CallbackResult {
             // The listeners for Linux have noted it, because they know more.
             #[cfg(not(target_os = "linux"))]
-            age::changed(if is_cleared() { Change::Gone } else { change_by_somebody() });
+            age::changed(if is_cleared() { Change::Gone } else { change_by_somebody(crate::clipboard::read_mark) });
             CHANGES.fetch_add(1, Ordering::Relaxed);
             let mut registry = self.subscribers.lock().unwrap();
             if registry.terminal.is_some() {

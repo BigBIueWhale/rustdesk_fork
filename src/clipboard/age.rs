@@ -87,6 +87,8 @@ impl Copied {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Change {
     Copied,
+    /// Another program of ours has put it there, and says when it was copied.
+    Marked(Copied),
     /// We have put there what `brings` was about.
     Brought,
     /// Something that keeps clips has it now. It may be an earlier one from its history.
@@ -134,6 +136,7 @@ impl Watch {
             // On Windows all programs of ours have the same mark, so another one can have put it there.
             Change::Brought => Clip::There(self.brought.take().unwrap_or(Copied::at(now))),
             // Perhaps it is not that one but a new copy, so it can be this young.
+            Change::Marked(copied) => Clip::There(copied),
             _ if is_kept => {
                 Clip::There(Copied { earliest: last.and_then(|copied| copied.earliest), latest: now })
             }
@@ -188,9 +191,12 @@ pub(crate) fn mark() -> Vec<u8> {
     watch().brought.unwrap_or(Copied::at(now)).mark()
 }
 
+/// What the mark of a clip says, unless it is something else.
+pub(crate) fn of_mark(mark: &[u8]) -> Option<Copied> { Copied::from_mark(mark, now()) }
+
 /// A program of ours has put the clip there that the listener has found, and has marked it. Returns whether that is so.
 pub(crate) fn begins_with_mark(mark: &[u8]) -> bool {
-    let Some(copied) = Copied::from_mark(mark, now()) else { return false };
+    let Some(copied) = of_mark(mark) else { return false };
     watch().begins(Clip::There(copied));
     true
 }
@@ -428,6 +434,18 @@ mod tests {
         assert!(!takes(&viewer, &copied(HOUR), 3 * HOUR, 200));
         viewer.changed(Change::Gone, 3 * HOUR);
         assert!(takes(&viewer, &copied(HOUR), 3 * HOUR, 200));
+    }
+
+    /// The viewer on a computer brings and withdraws clips, and the host on the same one hears of a change.
+    #[test]
+    fn what_another_program_of_ours_puts_there_is_no_new_copy() {
+        let now = 10 * HOUR;
+        let mut watch = copied(HOUR);
+        watch.changed(Change::Marked(Copied::at(2 * HOUR)), 9 * HOUR);
+        assert_eq!(watch.clip(), Clip::There(Copied::at(2 * HOUR)));
+        assert!(!takes(&copied(3 * HOUR), &watch, now, 200) && takes(&watch, &copied(3 * HOUR), now, 200));
+        watch.changed(Change::Marked(Copied::at(LONG_AGO)), 9 * HOUR);
+        assert!(!takes(&copied(HOUR), &watch, now, 200));
     }
 
     #[test]

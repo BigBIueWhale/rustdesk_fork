@@ -1000,6 +1000,20 @@ impl Clipboard {
 		Ok(Self { inner: ctx })
 	}
 
+	pub(crate) fn note_on_window(&self, name: &str, data: &[u8]) -> Result<()> {
+		let XContext { conn, win_id } = &self.inner.server;
+		let name = conn
+			.intern_atom(false, name.as_bytes())
+			.map_err(|e| into_unknown("failed to ask for the atom of a note", e))?
+			.reply()
+			.map_err(|e| into_unknown("failed to get the atom of a note", e))?
+			.atom;
+		conn.change_property8(PropMode::REPLACE, *win_id, name, AtomEnum::STRING, data)
+			.map_err(|e| into_unknown("failed to write a note", e))?
+			.check()
+			.map_err(|e| into_unknown("a note was refused", e))
+	}
+
 	/// Whether the X server names us as the owner. If it does not answer, nobody can say.
 	pub(crate) fn is_set_by_us(&self) -> bool {
 		self.inner.is_owner(LinuxClipboardKind::Clipboard).unwrap_or(false)

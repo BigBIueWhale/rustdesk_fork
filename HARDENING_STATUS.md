@@ -22,7 +22,8 @@ computers and in an emulator. Nobody has used it on real devices yet. macOS and 
 | --- | --- | --- | --- |
 | Linux, x86_64, Xorg | used | used | A Debian package. Two builds from the same source are equal. |
 | Linux, Wayland | used with GNOME 46 to 50 and Plasma 6.6 | used with Plasma 6.6, read with GNOME | In the same package. Never tried with a real graphics card. See "Linux". |
-| Windows 11, x86_64 | used | used | A setup program and an MSI, without a signature. Two builds from the same source are equal. Windows 10 not tried. |
+| Windows 11, x86_64 | used | used | A setup program and an MSI, without a signature. Two builds from the same source are equal. |
+| Windows 10 22H2, x86_64 | used | used, with a Linux host | The same files. |
 | Android, arm64 | used in emulators with Android 11, 14 and 16; the arm64 code itself on 11 and 14, translated | the same, arm64 on 14 | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
 | macOS | read | read | The source is kept in step. No computer to build it on. |
 | iOS | not offered | read | As macOS. |
@@ -966,9 +967,13 @@ the account of the login screen, for example `gdm-greeter`, and replaces it when
 
 **Open.** In this order:
 
-1. Not tried yet: sound to the Windows computer, recording on it, unplugging the last monitor, Windows 10,
-   and a real graphics card.
-2. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
+1. Not tried yet: sound to the Windows computer, recording on it, unplugging the last monitor, a real graphics card, and Windows 10 as the
+   viewer of another Windows computer.
+2. After the program was removed, its tray icon goes on until Windows restarts, and an empty folder stays. Nothing in `res/msi` ends that
+   process. (seen on Windows 10)
+3. If the file window shows "This PC" on one side and files are sent there, they land in `C:\` without a word (`sendFiles` in
+   `flutter/lib/models/file_model.dart`). It should ask for a drive first.
+4. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
 
 Known limits:
 

@@ -1,7 +1,8 @@
 #!/usr/bin/python3 -I
 """Compile and test a worktree in seconds, in a sandbox on this machine instead of a VM.
 
-    scripts/fast [-C WORKTREE] test                                           all tests of all packages and of Flutter
+    scripts/fast [-C WORKTREE] test [rest]                                    all tests of all packages and of Flutter
+        `rest` leaves out the program, half of the time. In another worktree, `fast rustdesk lib` can run them meanwhile.
     scripts/fast [-C WORKTREE] PACKAGE TARGETS [FEATURES] [FILTER...]
         some tests, for example: fast rustdesk lib   or: fast hbb_common lib fs::
         TARGETS is a comma list of lib, test:NAME, bin:NAME, example:NAME. FEATURES is a comma list or - for none;
@@ -500,7 +501,8 @@ def main():
     if testing and rest and not (rest[1:] and re.fullmatch(r"-|[a-z_-]+(,[a-z_-]+)*", rest[1])
                                  and set(rest[1].split(",")) <= {"-", *features_of(tree)}):
         rest.insert(1, FEATURES.get(kind, "-"))
-    if kind.startswith("-") or set(checks) - set(CHECKS) or testing and not rest or kind in ("test", "kotlin") and rest \
+    if kind.startswith("-") or set(checks) - set(CHECKS) or testing and not rest or kind == "kotlin" and rest \
+            or kind == "test" and rest not in ([], ["rest"]) \
             or not re.fullmatch(r"[\w./-]+", str(tree)):
         sys.exit(__doc__)
     os.umask(0o022)
@@ -567,6 +569,8 @@ def main():
     everything["Flutter"] = PROJECT + "flutter test --no-pub --reporter failures-only",
     everything["the window channel"] = WINDOW_CHANNEL,
     everything["the pictures on their way to Flutter"] = TEXTURES,
+    if rest == ["rest"]:
+        del everything["the program"]
     for name, (script, *words) in everything.items() if kind == "test" else ():
         print(f"fast: test {name}", flush=True)
         if sandbox(setup, mounts, "cd /source; " + script, *words, show=show, need=NEED):

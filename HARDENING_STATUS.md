@@ -79,6 +79,13 @@ A Windows 11 and a Debian 12 computer, each controlling the other:
 - the sound and the camera of the Windows computer, seen and heard from Linux; a voice call in both directions
 - the file manager from Windows to Linux over a line of 10 Mbit/s: 200 MB, 5,000 small files, two downloads of which one was cancelled, and the
   cable out for ten seconds; a tunnel with 300 MB
+- the file manager and the terminal of Windows with ordinary and with administrator rights: files and folders below `Program Files`, one with a
+  path of 382 characters, created, renamed and deleted, an installer started in the terminal, and the files three seconds after a restart. A
+  standard user gets ordinary rights and reads why. Nothing of a session runs on after it.
+- folders with empty ones inside, in both directions, and paths above 259 characters by copy and paste
+- a session that somebody at the computer has ended, and "Reconnect"
+- privacy mode while the user logs off and another one logs on, with Ctrl+P typed by the viewer and pressed at the computer
+- a recording of two monitors one after the other, one of them with another resolution in between: one file for each size of the picture
 - a second monitor that was plugged in, chosen, given another resolution and unplugged while it was on view
 - a viewer that comes back by itself after 77 seconds without a network
 - a connection manager that was killed or hung: files copied before can still be pasted, and newer text stays
@@ -373,8 +380,8 @@ while input still worked is corrected: it needed a slow viewer without texture r
 ## Keyboard and mouse
 
 **Works on Linux** (tested, used): the session under the pointer has the keyboard, and only while its window has the
-focus. What is typed into another window stays there. Touch screens and viewers inside of a virtual machine work. View-only
-sessions take no keys.
+focus. What is typed into another window stays there. A click into a dialog over the picture does not take the keyboard
+away. Touch screens and viewers inside of a virtual machine work. View-only sessions take no keys.
 
 - Mode "map", the default, presses the same keys there: what appears depends on the layout of the remote computer. "Translate" and
   "legacy" send the characters, for computers with different layouts. In "map", the remote Caps Lock follows the viewer's.
@@ -423,8 +430,8 @@ sessions take no keys.
 **Open.**
 
 - Pictures above 32 MiB, large texts and thousands of files between Windows and Linux: never used.
-- A path of more than 259 characters inside of a copied folder can be pasted on Linux and macOS, also if it was copied on Windows. (tested;
-  never used) On Windows it is left out and named, because the Explorer takes the list in a format that has no more room. The file
+- A path of more than 259 characters inside of a copied folder can be pasted on Linux and macOS, also if it was copied on Windows. (used
+  on Linux) On Windows it is left out and named, because the Explorer takes the list in a format that has no more room. The file
   transfer has no such limit.
 - What was copied on a controlled computer or phone before the login does not come to the viewer. The host only reports
   what is copied from then on, and the clip that the viewer brings replaces the older one.
@@ -504,7 +511,7 @@ sessions take no keys.
 - A connection that the system cannot hand over, as on Windows when a program resets it early, or without free descriptors, does not end
   the tunnel and its other connections. A tunnel that can accept nothing for good ends after some seconds and says so. (tested on Linux)
 - A recording is one file, also when the encoder of the host starts anew or the viewer goes over to another monitor. Only another picture size
-  or codec begins a new one, because a file has one of each. The host records each monitor by itself, while somebody watches it. (tested)
+  or codec begins a new one, because a file has one of each. (used with a Windows host) The host records each monitor by itself, while somebody watches it. (tested)
 - Camera, recording on both sides, chat, voice calls, screenshots, whiteboard, blocking of local input, changing the
   resolution on X11. All of them ran in component tests or older builds on Linux; none has been used in the current program.
 - Whatever a program prints, the window of the terminal stays usable, and everyday programs look right. The program on the host
@@ -693,7 +700,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   another account could have put there. Its pipes are below a prefix that only administrators can create.
 - `hardened.1` also put the password into the settings of the user who had set it, where each of his programs can read it. As soon as the
   service has the password, the programs of RustDesk that this user runs remove it there, and from what is left of damaged settings. For
-  another account that happens at its next logon. (tested) Whoever has read it before still knows it; only a new password helps against that.
+  another account that happens at its next logon. (used after an update from `hardened.1`; another account is only tested) Whoever has read it before still knows it; only a new password helps against that.
 - Whether a local program is ours is decided by the names that the kernel gives, without opening its file.
 - An update that the owner starts in the RustDesk terminal goes on when the terminal ends with the service. (used) This needs a
   version that already has it, so it works from the second update on.
@@ -703,9 +710,9 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   end the session, or a program there could keep the owner out for good. The
   process takes neither the variables, the PowerShell profile, the history nor the modules of the user, and behind a link of his it changes
   only what he can change himself. It gets no rights if another program may have made the drives of this logon. A user without these rights
-  keeps his own, and the viewer says why. (used: a copy below `Program Files`, also with the server killed in the middle; the terminal with
-  traps in the profile of the user. The last corrections are only tested)
-- After somebody at the computer has ended a session, the viewer offers to connect again. (tested)
+  keeps his own, and the viewer says why. (used, also with the server killed in the middle of a copy and with traps in the profile of the
+  user; that the manager cannot end such a session is only tested)
+- After somebody at the computer has ended a session, the viewer offers to connect again. (used)
 - The viewer deletes nothing outside of the chosen folder, whatever the list says that the other computer has sent. (tested)
 - The password can be changed by every administrator, also over Remote Desktop, SSH or in a task. (read; used at the screen)
 - The service stores the settings of the window, such as the sound input. An administrator switches the recording of incoming
@@ -986,7 +993,6 @@ if it does not make the program much larger or easier to attack.
 | A Windows computer without a monitor shows nothing | Back: ship the signed driver and use it only when there is no display. |
 | Video coding by the graphics hardware | Back: encoding first, decoding with the system's own decoders later. AV1 stays out. |
 | Using it on Windows without installation | Back as a portable viewer. |
-| A terminal with administrator rights on Windows | Back, with the user's own elevated token. |
 | Sending a stored system password by a click | Later. Only by a click, never by itself. |
 | Files and pictures from the host to an iOS viewer | Back, with a limit of size. |
 | Permissions per connection | Later, if small |

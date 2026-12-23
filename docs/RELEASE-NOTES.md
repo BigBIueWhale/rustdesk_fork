@@ -132,8 +132,7 @@ These limits come from the former releases, and end when that computer is update
 
 ## What does not work yet
 
-- *Never tried:* a real phone, a real graphics card with Wayland, Windows 10. On Windows also the file manager, tunnels, calls, recording, several
-  monitors and privacy mode.
+- *Never tried:* a real phone, a real graphics card with Wayland, Windows 10.
 - *Windows:* a computer without a monitor shows no picture.
 - *Android:* the window of a banking app and others that are protected stay black, and so does the field for the PIN. While
   you type it, the phone shows how many digits there were.

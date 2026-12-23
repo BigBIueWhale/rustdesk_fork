@@ -4880,8 +4880,10 @@ pub struct Connection {
     /// If the session can go on with another connection.
     moving: Option<(hbb_common::tcp::moving::Kind, hbb_common::tcp::moving::Signals)>,
     network_delay: u32,
-    /// `VideoDelivery::last_other_data`
-    last_other_data: Option<Instant>,
+    /// `VideoDelivery::beside_other_data`
+    beside_other_data: (Option<Instant>, u32),
+    /// Since the last latency probe.
+    picture_was_overtaken: bool,
     lock_after_session_end: bool,
     show_remote_cursor: bool,
     // by peer
@@ -6506,7 +6508,8 @@ impl Connection {
             latency_probe: LatencyProbe::new(Instant::now()),
             moving: None,
             network_delay: 0,
-            last_other_data: None,
+            beside_other_data: (None, 0),
+            picture_was_overtaken: false,
             lock_after_session_end: false,
             show_remote_cursor: false,
             follow_remote_cursor: false,
@@ -7014,7 +7017,7 @@ impl Connection {
                                     if pictures.answer(answer) {
                                         continue;
                                     }
-                                    conn.last_other_data = pictures.last_other_data();
+                                    conn.beside_other_data = pictures.beside_other_data();
                                     if let Some(video) = conn.video_peer() {
                                         video.update_qos(|qos, id| qos.user_line_load(id, pictures.load(qos.spf())));
                                     }
@@ -7196,6 +7199,7 @@ impl Connection {
                             }
                         }
                         VideoEgressItem::RefreshRequired { display } => {
+                            conn.picture_was_overtaken = true;
                             if !conn.ask_for_key_frame(display) {
                                 conn.on_close("video service retired before refresh", false).await;
                                 break;
@@ -9520,12 +9524,15 @@ impl Connection {
                     }
                     let new_delay = elapsed.as_millis().min(u128::from(u32::MAX)) as u32;
                     if let Some(video) = self.video_peer() {
-                        let was_alone = self.last_other_data.map_or(true, |last| last + elapsed < Instant::now());
+                        let (last, went) = self.beside_other_data;
+                        let was_alone = last.map_or(true, |last| last + elapsed < Instant::now());
+                        let was_overtaken = self.picture_was_overtaken;
                         video.update_qos(|qos, id| match was_alone {
                             true => qos.user_network_delay(id, new_delay),
-                            false => qos.user_delay_beside_other_data(id),
+                            false => qos.user_delay_beside_other_data(id, went, was_overtaken),
                         });
                     }
+                    self.picture_was_overtaken = false;
                     self.network_delay = new_delay;
                 }
             }

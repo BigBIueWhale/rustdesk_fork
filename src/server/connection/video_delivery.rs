@@ -49,7 +49,7 @@ impl VideoDelivery {
     pub(super) fn look(&mut self, mailbox: &VideoEgressReceiver, sent_bytes: u64) -> Option<Instant> {
         if sent_bytes > self.sent_bytes + SMALL {
             // A part of a clip, a screenshot, or whatever else is large.
-            self.pacer.sends_other_data();
+            self.pacer.sends_other_data((sent_bytes - self.sent_bytes) as usize, Instant::now());
         }
         self.sent_bytes = sent_bytes;
         let (interval, now) = (interval(), Instant::now());
@@ -155,9 +155,11 @@ impl VideoDelivery {
         !answer.from_client && self.pacer.answer(answer.time, Instant::now())
     }
 
-    /// When something else that takes long was on the line for the last time, such as a part of a clip.
-    pub(super) fn last_other_data(&self) -> Option<Instant> {
-        self.pacer.last_other_data(Instant::now())
+    /// When something else that takes long was on the line for the last time, such as a part of a clip, and how many pictures of a
+    /// display went in the last second.
+    pub(super) fn beside_other_data(&self) -> (Option<Instant>, u32) {
+        let now = Instant::now();
+        (self.pacer.last_other_data(now), self.pacer.went(now))
     }
 
     /// How much of the line the pictures take, see `FramePacer`. It takes the interval from the caller, who holds the lock of

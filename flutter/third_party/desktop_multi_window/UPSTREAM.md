@@ -74,6 +74,12 @@ mirrors the existing Linux response-bound lifetime correction instead of
 destroying the engine while remote, camera, or terminal session cleanup is still
 awaiting.
 
+On Windows the main window leaves the manager when its engine ends
+(`MainWindowAttachment`). Before, a session window that was still closing could
+call it through the messenger of the ended engine, and
+`FlutterWindowsEngine::SendPlatformMessage` crashed on a null engine. The call
+now gets the error for an unknown window.
+
 The shared Dart method adapter owns envelope extraction and callback completion,
 including the awaited window-event dispatcher. It returns one fixed error code
 and message with no details for a failed request and logs only the exception

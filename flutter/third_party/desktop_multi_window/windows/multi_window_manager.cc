@@ -61,7 +61,8 @@ MultiWindowManager::MultiWindowManager() : windows_() {
 int64_t MultiWindowManager::Create(std::string args) {
   g_next_id_++;
   int64_t id = g_next_id_;
-  auto parent_hwnd = windows_[0].get()->GetWindowHandle();
+  auto main_window = windows_.find(0);
+  auto parent_hwnd = main_window != windows_.end() ? main_window->second->GetWindowHandle() : nullptr;
   auto window = std::make_unique<FlutterWindow>(parent_hwnd ,id, std::move(args), shared_from_this());
   auto channel = window->GetWindowChannel();
   channel->SetMethodCallHandler([this](int64_t from_window_id,
@@ -91,6 +92,10 @@ void MultiWindowManager::AttachFlutterMainWindow(
         HandleWindowChannelCall(from_window_id, target_window_id, call, arguments, std::move(result));
       });
   windows_[0] = std::make_unique<FlutterMainWindow>(main_view_handle, std::move(window_channel));
+}
+
+void MultiWindowManager::DetachFlutterMainWindow() {
+  windows_.erase(0);
 }
 
 void MultiWindowManager::Show(int64_t id) {

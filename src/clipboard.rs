@@ -154,6 +154,16 @@ fn is_linux_file_clipboard_url_for_side(file: &str, side: ClipboardSide) -> bool
         .any(|component| component.is_empty() || component == "." || component == "..")
 }
 
+/// Files of another computer that we have put here ourselves. Plasma brings the last entry of its clipboard back when it starts,
+/// without our mark, and the folder with those files has gone with its session.
+#[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
+pub fn is_file_url_set_by_rustdesk(files: &Vec<String>) -> bool {
+    let is_ours = |file: &String| {
+        [ClipboardSide::Host, ClipboardSide::Client].into_iter().any(|side| is_linux_file_clipboard_url_for_side(file, side))
+    };
+    !files.is_empty() && files.iter().all(is_ours)
+}
+
 #[cfg(not(target_os = "android"))]
 lazy_static::lazy_static! {
     static ref ARBOARD_MTX: Arc<Mutex<()>> = Arc::new(Mutex::new(()));

@@ -4,8 +4,10 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <unordered_map>
+#include <vector>
 
 #define TEXTURE_RGBA_RENDERER_PLUGIN(obj)                                     \
   (G_TYPE_CHECK_INSTANCE_CAST((obj), texture_rgba_renderer_plugin_get_type(), \
@@ -15,9 +17,22 @@ typedef struct {
   FlPixelBufferTextureClass parent_class;
 } TextureRgbaClass;
 
+struct _TextureRgba;
+
+// Closed textures of one window, until its raster thread deletes them. Flutter made
+// them in the OpenGL context that is current only there. Deleted on another thread,
+// the picture stays in that context, and the context stays as long as the program,
+// because a closed session window is hidden and used again.
+struct ClosedTextures {
+  std::mutex mutex;
+  std::vector<_TextureRgba*> textures;
+  bool window_is_gone = false;
+};
+
 typedef struct _TextureRgba {
   FlPixelBufferTexture parent_instance;
   FlTextureRegistrar* texture_registrar;
+  std::shared_ptr<ClosedTextures>* closed;
   uint8_t* buffer;
   uint8_t* prior_buffer;
   int64_t texture_id;
@@ -81,6 +96,7 @@ G_DEFINE_TYPE(TextureRgba, texture_rgba, fl_pixel_buffer_texture_get_type())
 struct _TextureRgbaRendererPlugin {
   GObject parent_instance;
   FlTextureRegistrar* texture_registrar;
+  std::shared_ptr<ClosedTextures>* closed;
   std::unordered_map<int64_t, TextureRgba*>* renderers;
 };
 
@@ -228,11 +244,30 @@ static gboolean texture_rgba_is_live(TextureRgba* self) {
   return live;
 }
 
+static void unref_all(std::vector<TextureRgba*> textures) {
+  for (TextureRgba* texture : textures) {
+    g_object_unref(texture);
+  }
+}
+
+// On the raster thread, for each picture of a texture that is shown.
+static void delete_closed_textures(ClosedTextures& closed) {
+  std::vector<TextureRgba*> textures;
+  {
+    std::lock_guard<std::mutex> lock(closed.mutex);
+    textures.swap(closed.textures);
+  }
+  unref_all(std::move(textures));
+}
+
 static gboolean texture_rgba_copy_pixels(FlPixelBufferTexture* texture,
                                          const uint8_t** out_buffer,
                                          uint32_t* width, uint32_t* height,
                                          GError** error) {
   TextureRgba* self = reinterpret_cast<TextureRgba*>(texture);
+  if (self->closed != nullptr) {
+    delete_closed_textures(**self->closed);
+  }
   g_mutex_lock(&self->mutex);
   if (self->retired) {
     g_mutex_unlock(&self->mutex);
@@ -289,6 +324,8 @@ static void texture_rgba_finalize(GObject* object) {
 
   delete[] buffer;
   delete[] prior_buffer;
+  delete self->closed;
+  self->closed = nullptr;
   g_mutex_clear(&self->mutex);
   G_OBJECT_CLASS(texture_rgba_parent_class)->finalize(object);
 }
@@ -300,6 +337,7 @@ static void texture_rgba_class_init(TextureRgbaClass* klass) {
 
 static void texture_rgba_init(TextureRgba* self) {
   self->texture_registrar = nullptr;
+  self->closed = nullptr;
   self->buffer = nullptr;
   self->prior_buffer = nullptr;
   self->texture_id = 0;
@@ -316,10 +354,16 @@ static void texture_rgba_init(TextureRgba* self) {
   g_mutex_init(&self->mutex);
 }
 
-static TextureRgba* texture_rgba_new(FlTextureRegistrar* registrar) {
+static TextureRgba* texture_rgba_new(
+    FlTextureRegistrar* registrar,
+    const std::shared_ptr<ClosedTextures>* closed = nullptr) {
   TextureRgba* texture = reinterpret_cast<TextureRgba*>(
       g_object_new(texture_rgba_get_type(), nullptr));
   texture->texture_registrar = registrar;
+  if (closed != nullptr) {
+    texture->closed =
+        new (std::nothrow) std::shared_ptr<ClosedTextures>(*closed);
+  }
   return texture;
 }
 
@@ -347,11 +391,36 @@ static gboolean lookup_int(FlValue* args, const char* name, int64_t* value) {
 // frame can be left.
 static guint raster_grace_ms = 10000;
 
-static void unref_after_raster(TextureRgba* texture) {
-  g_timeout_add_full(
-      G_PRIORITY_DEFAULT_IDLE, raster_grace_ms,
+static gboolean free_after_raster(gpointer data) {
+  TextureRgba* texture = reinterpret_cast<TextureRgba*>(data);
+  g_mutex_lock(&texture->mutex);
+  uint8_t* prior_buffer = texture->prior_buffer;
+  texture->prior_buffer = nullptr;
+  g_mutex_unlock(&texture->mutex);
+  delete[] prior_buffer;
+
+  if (texture->closed != nullptr) {
+    ClosedTextures& closed = **texture->closed;
+    std::lock_guard<std::mutex> lock(closed.mutex);
+    if (!closed.window_is_gone) {
+      try {
+        closed.textures.push_back(texture);
+        return G_SOURCE_REMOVE;
+      } catch (const std::bad_alloc&) {
+      }
+    }
+  }
+  // The context has ended with its window, and the picture with it.
+  g_idle_add_full(
+      G_PRIORITY_DEFAULT_IDLE,
       [](gpointer) -> gboolean { return G_SOURCE_REMOVE; }, texture,
       g_object_unref);
+  return G_SOURCE_REMOVE;
+}
+
+static void unref_after_raster(TextureRgba* texture) {
+  g_timeout_add_full(G_PRIORITY_DEFAULT_IDLE, raster_grace_ms,
+                     free_after_raster, texture, nullptr);
 }
 
 static gboolean release_texture(TextureRgbaRendererPlugin* self,
@@ -423,7 +492,7 @@ static void texture_rgba_renderer_plugin_handle_method_call(
             nullptr));
       }
       if (reserved != nullptr) {
-        TextureRgba* texture = texture_rgba_new(self->texture_registrar);
+        TextureRgba* texture = texture_rgba_new(self->texture_registrar, self->closed);
         if (texture == nullptr) {
           self->renderers->erase(key);
           response = FL_METHOD_RESPONSE(
@@ -523,6 +592,17 @@ static void texture_rgba_renderer_plugin_dispose(GObject* object) {
     delete self->renderers;
     self->renderers = nullptr;
   }
+  if (self->closed != nullptr) {
+    std::vector<TextureRgba*> textures;
+    {
+      std::lock_guard<std::mutex> lock((*self->closed)->mutex);
+      (*self->closed)->window_is_gone = true;
+      textures.swap((*self->closed)->textures);
+    }
+    unref_all(std::move(textures));
+    delete self->closed;
+    self->closed = nullptr;
+  }
   G_OBJECT_CLASS(texture_rgba_renderer_plugin_parent_class)->dispose(object);
 }
 
@@ -533,6 +613,8 @@ static void texture_rgba_renderer_plugin_class_init(
 
 static void texture_rgba_renderer_plugin_init(TextureRgbaRendererPlugin* self) {
   self->texture_registrar = nullptr;
+  self->closed = new std::shared_ptr<ClosedTextures>(
+      std::make_shared<ClosedTextures>());
   self->renderers =
       new (std::nothrow) std::unordered_map<int64_t, TextureRgba*>();
 }

@@ -395,7 +395,9 @@ def updates(sources, released):
 
     def running():
         """The version that the service runs now, or nothing."""
-        return (fixture / 'version').read_text() if is_active() and pid() != '0' else None
+        version = fixture / 'version'
+        # The unit of hardened.6 is active before its program has written anything.
+        return version.read_text() if is_active() and pid() != '0' and version.exists() else None
 
     def package_state():
         return ask('dpkg-query', '-W', '-f=${db:Status-Status} ${Version}', PACKAGE)

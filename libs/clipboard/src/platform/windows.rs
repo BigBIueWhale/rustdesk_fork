@@ -1655,7 +1655,7 @@ mod tests {
         let hold = || {
             for _ in 0..100 {
                 if unsafe { OpenClipboard(holder) } != 0 { return; }
-                std::thread::sleep(std::time::Duration::from_millis(20));
+                wait(std::time::Duration::from_millis(20));
             }
             panic!("the clipboard is never free");
         };

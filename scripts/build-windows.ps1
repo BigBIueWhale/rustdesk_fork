@@ -1163,7 +1163,7 @@ if /I "%~1"=="build" (
     cargo test --offline --locked --lib --features flutter --color never desktop_input_queue_tests
     if ($LASTEXITCODE -ne 0) { Die "Desktop input lifecycle suite failed (exit $LASTEXITCODE) -- Windows runtime tests must pass before build.py --flutter" }
 
-    # --- the sec3.2 x64-windows build: CPU-only software codec, no hwcodec/vram (R-R2b) ---
+    # --- the sec3.2 x64-windows build ---
     # Under $ErrorActionPreference='Stop' a NATIVE command's non-zero exit does NOT auto-throw, so check
     # $LASTEXITCODE explicitly -- otherwise a failed build (e.g. "Python was not found" -> exit 9009) slips
     # through and Emit-Artifacts reports "complete" with no .exe.

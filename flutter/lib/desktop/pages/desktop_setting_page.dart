@@ -336,9 +336,6 @@ class _GeneralState extends State<_General> with AutomaticKeepAliveClientMixin {
         // hide-stop-service config keys are retained (read on mobile + elsewhere) — only this desktop UI goes.
         theme(),
         _Card(title: 'Language', children: [language()]),
-        // R-R2b / R-G1 (§19): the "Hardware Codec" card is removed — hardware codec paths are
-        // compiled out of every build and AV1/libaom is runtime-quarantined, so the card had no
-        // supported state and only ever rendered Offstage (hidden ≠ removed, the R-G1 trap).
         if (!isWeb) audio(context),
         if (!isWeb && !bind.isIncomingOnly())
           _Card(title: 'Proxy', children: [
@@ -348,8 +345,7 @@ class _GeneralState extends State<_General> with AutomaticKeepAliveClientMixin {
         // R-X12 / R-G1 (§19): the "Wayland" settings card is removed, not hidden. Its only render
         // condition is a non-empty wayland-restore-token, but the Wayland/pipewire capture path
         // (scrap `mod wayland`) is compiled out (R-X12) and nothing persists that token, so it is
-        // always empty and the card only ever rendered Offstage — the same "hidden ≠ removed" R-G1
-        // trap the hwcodec card above calls out.
+        // always empty and the card only ever rendered Offstage (hidden ≠ removed, the R-G1 trap).
         other()
       ],
     ).marginOnly(bottom: _kListViewBottomMargin);
@@ -479,7 +475,7 @@ class _GeneralState extends State<_General> with AutomaticKeepAliveClientMixin {
     // actuated the `allow-linux-headless` option, but the os_login->PAM desktop-session-start
     // subsystem it gated is compiled out of the tree (R-X14) and the option is pinned N
     // (R-S16 / PINNED_SETTINGS). A control whose backing subsystem is excised MUST be removed under
-    // R-G1's primary rule (as the hwcodec card and the update toggle above were), not rendered
+    // R-G1's primary rule (as the update toggle above was), not rendered
     // read-only — the "set by policy" form is reserved for a preserved content-capability, which a
     // headless X-session-start is not. The config pin (R-S16) and the write-reject stay; the row's
     // now-orphaned show-gate FFI (main_show_option) is excised with it (§19 no-leftovers).
@@ -524,9 +520,6 @@ class _GeneralState extends State<_General> with AutomaticKeepAliveClientMixin {
       return Offstage();
     });
   }
-
-  // R-R2b / R-G1 (§19): the hwcodec() "Hardware Codec" card and its capability queries are
-  // excised because hardware codec paths are compiled out of every build.
 
   Widget audio(BuildContext context) {
     if (bind.isOutgoingOnly()) {
@@ -1062,14 +1055,6 @@ class _DisplayState extends State<_Display> {
     final groupValue =
         bind.mainGetUserDefaultOption(key: kOptionCodecPreference);
     final isOptFixed = isOptionFixed(kOptionCodecPreference);
-    // R-R2b / R-G1 (§19): the H264/H265 hardware-decode radios are removed, not hidden. They only
-    // rendered when mainSupportedHwdecodings() reported h264/h265 support, but hwcodec/vram/ffmpeg-HW
-    // (and Android mediacodec) are compiled out of every build, and AV1 is source-quarantined by
-    // policy, so scrap's
-    // supported_decodings() leaves ability_h264/ability_h265 at 0 and the map is always
-    // {"h264":false,"h265":false} — the radios only ever rendered nothing (hidden ≠ removed, the
-    // R-G1 trap the Hardware-Codec and Wayland cards above call out). Only the supported software
-    // vpx codecs remain.
     return _Card(title: 'Default Codec', children: [
       _Radio(context,
           value: 'auto',

@@ -331,11 +331,6 @@ impl EncoderApi for VpxEncoder {
         self.yuvfmt
     }
 
-    #[cfg(feature = "vram")]
-    fn input_texture(&self) -> bool {
-        false
-    }
-
     fn set_quality(&mut self, ratio: f32) -> ResultType<()> {
         let mut c = unsafe { *self.ctx.config.enc.to_owned() };
         let (q_min, q_max) = Self::calc_q_values(ratio);
@@ -359,16 +354,6 @@ impl EncoderApi for VpxEncoder {
     fn support_changing_quality(&self) -> bool {
         true
     }
-
-    fn latency_free(&self) -> bool {
-        true
-    }
-
-    fn is_hardware(&self) -> bool {
-        false
-    }
-
-    fn disable(&self) {}
 }
 
 impl VpxEncoder {
@@ -1030,7 +1015,6 @@ mod tests {
                         keyframe_interval: None,
                     }), i444,
                 ).unwrap();
-                assert!(encoder.latency_free());
                 let initial_lag = unsafe { (*encoder.ctx.config.enc).g_lag_in_frames };
                 let format = encoder.yuvfmt();
                 let chroma_rows = if i444 { format.h } else { format.h / 2 };

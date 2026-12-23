@@ -471,7 +471,7 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   rate lower than necessary (`RttCalculator` in `src/server/video_qos.rs`). The picture stays fresh. `FramePacer` measures the way
   itself and could tell it.
 - No measurement of the time from capture to the visible picture exists for Windows, macOS, Android or iOS.
-- Only software VP8 and VP9 are used. See "Functions that are missing".
+- Only VP8 and VP9 in software are used, on purpose: see "Left out on purpose".
 
 ## Keyboard and mouse
 
@@ -728,7 +728,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   alone. (tested)
 - A viewer on Wayland: typing with an English, a German and a Hebrew layout, AltGr, dead keys, a held key, the shortcuts of the desktop, full
   screen, a turned monitor at 150 %, a call, and text, pictures and folders in both directions. What is typed at the viewer's own lock screen stays
-  there. (used with Plasma 6.6)
+  there. (used with Plasma 6.6, and with GNOME 50 except for the scaled monitor)
 - The relative mouse of a viewer on Wayland: the desktop holds the pointer in place and tells how the mouse moves. Ctrl+Alt frees it, also when
   the host hangs, and it is free when the viewer dies. It works towards Linux computers too, from every viewer. (used with Plasma 6.6, towards
   and from X11, and with GNOME 50 towards X11)
@@ -752,7 +752,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   the viewer and the log say which card, driver and format it was.
 - Wayland, not tried yet: Plasma 6.3 of Debian 13, Plasma's own login manager, and other desktops than GNOME and Plasma. Changing the resolution
   is built for these two only.
-- A viewer on Wayland, not tried yet: GNOME since the keyboard works there, and the relative mouse towards Windows.
+- A viewer on Wayland, not tried yet: GNOME 46 since the keyboard works there, several scaled monitors with GNOME, and the relative mouse towards
+  Windows.
 - Plasma lets a real computer sleep after 15 minutes without a user, also on mains power, and GNOME does so in some distributions. Nobody can
   connect then. The owner has to switch it off once; the guide says how. (read)
 - "Show my cursor" draws the pointer on a Linux computer without the name beside it, if neither Courier New nor Arial is installed.
@@ -1032,7 +1033,6 @@ No byte of a peer reaches the picture decoders of Flutter.
 
 **Open.**
 
-- `libs/scrap/src/common/mediacodec.rs`, `hwcodec.rs` and `vram.rs` are in no build. Delete or replace them.
 - `scripts/known-holes` finds no known hole in a Rust or Dart package that is not accepted with a reason in `deny.toml`. Nobody runs
   it regularly. For Git packages and our own copies it only says how far their origin has moved on; somebody has to read
   what changed there. It does not look at the Java libraries of the Android app.
@@ -1096,7 +1096,6 @@ The original has them and this program does not yet. All of these are wanted and
 | Function | Decision |
 | --- | --- |
 | A Windows computer without a monitor shows nothing | The viewer says so and names the way out: a dummy plug. No driver of others is shipped. Every account can change the settings of the Virtual Display Driver through its pipe and crash it, and that of Amyuni requires that the user accepts advertisements. One of our own would be a small one from the source of the first (MIT, IddCx), without its pipe and its settings file, and needs a signature that Windows accepts without a question. |
-| Video coding by the graphics hardware | Back: encoding first, decoding with the system's own decoders later. AV1 stays out. |
 | Using it on Windows without installation | Back as a portable viewer. |
 | "Stop service" and "Start service" in the window | With the question for administrator rights, as for the password. |
 
@@ -1104,6 +1103,8 @@ The original has them and this program does not yet. All of these are wanted and
 
 - finding computers in the local network, servers, relays and accounts of others, address books, automatic updates, host-key fingerprints and
   one-time passwords
+- *H.264, H.265 and AV1, and coding by the graphics card:* decoding in hardware would feed the data of a hostile computer to a driver in the
+  kernel. Encoding alone would only help with VP9, which some Intel chips can do and no AMD or NVIDIA card.
 - *Printing at the viewer:* it worked only between two Windows computers and needs a signed printer driver, which the source of the original does not
   contain. Print into a PDF there, copy the file, and print it here.
 - *Switching sides:* the controlled computer came back without a password, which would be a second way in, and somebody has to sit in front of it.

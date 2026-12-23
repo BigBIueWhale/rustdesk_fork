@@ -842,12 +842,7 @@ impl<T: InvokeUiSession> Session<T> {
             let lc = self.lc.read().unwrap();
             (lc.mark_unsupported.clone(), lc.supported_encoding.vp8)
         };
-        let decoder = scrap::codec::Decoder::supported_decodings(
-            None,
-            use_texture_render(),
-            None,
-            &mark_unsupported,
-        );
+        let decoder = scrap::codec::Decoder::supported_decodings(None, &mark_unsupported);
         decoder.ability_vp8 > 0 && vp8_encoding
     }
 

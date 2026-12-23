@@ -25,6 +25,12 @@ pub fn explain_io(error: &io::Error, task: Task) -> String {
     error.to_string()
 }
 
+/// What Linux says when a stick or a network drive cannot store a name such as "12:30". Windows has an error of its own for
+/// that. There, an invalid parameter is a question that the drive does not know, and the name is not the reason.
+pub(super) fn is_refused_name(error: &io::Error) -> bool {
+    error.kind() == ErrorKind::InvalidInput && (cfg!(unix) || error.raw_os_error().is_none())
+}
+
 fn words(error: &io::Error, task: Task) -> Option<&'static str> {
     // An error with a text of its own needs no other.
     if error.get_ref().is_some() { return None; }
@@ -36,8 +42,7 @@ fn words(error: &io::Error, task: Task) -> Option<&'static str> {
         (ErrorKind::NotFound, Task::Write) => "the file or folder no longer exists",
         (ErrorKind::AlreadyExists, _) => "something with this name exists already",
         (ErrorKind::OutOfMemory, _) => "this computer has not enough memory",
-        // What Linux says when a stick or a network drive cannot store a name such as "12:30".
-        (ErrorKind::InvalidInput, Task::Write) => NAME,
+        (_, Task::Write) if is_refused_name(error) => NAME,
         _ => return None,
     })
 }
@@ -107,10 +112,18 @@ mod tests {
             (ErrorKind::PermissionDenied.into(), Task::Read, "no permission to read this"),
             #[cfg(unix)]
             (io::Error::from_raw_os_error(crate::libc::EINVAL), Task::Write, NAME),
+            #[cfg(windows)]
+            (io::Error::from_raw_os_error(winapi::shared::winerror::ERROR_INVALID_NAME as i32), Task::Write, NAME),
             (io::Error::new(ErrorKind::PermissionDenied, "a text"), Task::Write, "a text"),
         ] {
             assert_eq!(explain(&error.into(), task), words);
         }
         assert_eq!(explain(&anyhow::anyhow!("another text"), Task::Read), "another text");
+        #[cfg(windows)]
+        {
+            let parameter = io::Error::from_raw_os_error(winapi::shared::winerror::ERROR_INVALID_PARAMETER as i32);
+            assert!(!is_refused_name(&parameter));
+            assert!(explain(&parameter.into(), Task::Write).ends_with("(os error 87)"));
+        }
     }
 }

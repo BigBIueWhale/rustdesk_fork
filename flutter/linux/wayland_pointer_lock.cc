@@ -20,6 +20,7 @@ struct PointerLock {
   zwp_relative_pointer_manager_v1* movements;
   zwp_locked_pointer_v1* lock;
   zwp_relative_pointer_v1* mouse;
+  bool is_wanted;
   // The desktop lets go while another window has the focus, and takes hold again by itself.
   bool is_held;
 };
@@ -105,15 +106,25 @@ void on_call(FlMethodChannel* /*channel*/, FlMethodCall* call, gpointer data) {
   const gchar* method = fl_method_call_get_name(call);
   g_autoptr(FlMethodResponse) response = nullptr;
   if (strcmp(method, "enableNativeRelativeMouseMode") == 0) {
-    g_autoptr(FlValue) is_on = fl_value_new_bool(hold(self));
+    self->is_wanted = hold(self);
+    g_autoptr(FlValue) is_on = fl_value_new_bool(self->is_wanted);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(is_on));
   } else if (strcmp(method, "disableNativeRelativeMouseMode") == 0) {
+    self->is_wanted = false;
     let_go(self);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
   } else {
     response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
   }
   fl_method_call_respond(call, response, nullptr);
+}
+
+// A window that goes and comes, as when it is brought to the front, has another surface afterwards.
+void on_unmap(GtkWidget* /*window*/, gpointer data) { let_go(static_cast<PointerLock*>(data)); }
+
+void on_map(GtkWidget* /*window*/, gpointer data) {
+  auto* self = static_cast<PointerLock*>(data);
+  if (self->is_wanted) hold(self);
 }
 
 void pointer_lock_free(gpointer data) {
@@ -136,6 +147,8 @@ void wayland_pointer_lock_init(GtkWindow* window, FlEngine* engine) {
   self->channel = fl_method_channel_new(fl_engine_get_binary_messenger(engine), "org.rustdesk.rustdesk/host",
                                         FL_METHOD_CODEC(codec));
   fl_method_channel_set_method_call_handler(self->channel, on_call, self, nullptr);
+  g_signal_connect(window, "unmap", G_CALLBACK(on_unmap), self);
+  g_signal_connect_after(window, "map", G_CALLBACK(on_map), self);
   // Ends with the window.
   g_object_set_data_full(G_OBJECT(window), "wayland-pointer-lock", self, pointer_lock_free);
 }

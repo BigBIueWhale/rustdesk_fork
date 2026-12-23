@@ -121,7 +121,6 @@ class RelativeMouseModel {
   }
 
   Future<void> _disableNativeRelativeMouseMode() async {
-    if (!_isNative) return;
     if (_hostChannel == null) return;
 
     // Only the owning model should disable native mode to avoid
@@ -468,7 +467,7 @@ class RelativeMouseModel {
 
       // Desktop only: cursor manipulation
       if (isDesktop) {
-        if (_isNative) {
+        if (isMacOS || _isNativeRelativeMouseModeActive) {
           // macOS: this already calls CGAssociateMouseAndMouseCursorPosition(1) to re-associate mouse
           _disableNativeRelativeMouseMode();
         } else {
@@ -1052,7 +1051,7 @@ class RelativeMouseModel {
     );
 
     // macOS: this already calls CGAssociateMouseAndMouseCursorPosition(1) to re-associate mouse
-    if (_isNative) {
+    if (isMacOS || _isNativeRelativeMouseModeActive) {
       _disableNativeRelativeMouseMode();
     } else {
       _releaseCursorClip();

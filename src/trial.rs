@@ -18,7 +18,7 @@ pub(crate) const LIMIT: Duration = Duration::from_secs(5 * 60);
 /// long. The computer may be slow.
 const FIRST_PATIENCE: Duration = Duration::from_secs(60);
 pub(crate) const ANSWER_LIMIT: Duration = Duration::from_secs(10);
-/// Beside the program.
+/// The note beside the program. Its first line names the version that was tried. On Windows, the second says how that went.
 pub(crate) const FAILED_UPDATE: &str = "failed-update";
 pub(crate) const SETTINGS_WITH_PASSWORD: [&str; 2] = ["RustDesk.toml", "RustDesk_password.toml"];
 
@@ -44,15 +44,16 @@ pub(crate) fn serves<C: Child>(
     struct Tried<C> {
         child: C,
         password: SensitivePassword,
-        started: Instant,
+        /// How much of the time was over.
+        started: Duration,
     }
-    let began = Instant::now();
+    let mut clock = Clock::start(Instant::now());
     let mut patience = FIRST_PATIENCE;
     let mut tried: Option<Tried<C>> = None;
     let mut serves = Err(anyhow!("nothing was tried"));
-    while serves.is_err() && is_running() && began.elapsed() < limit {
+    while serves.is_err() && is_running() && clock.spent < limit {
         let is_ready = is_ready();
-        if tried.as_ref().is_some_and(|tried| tried.started.elapsed() >= patience) {
+        if tried.as_ref().is_some_and(|tried| clock.spent - tried.started >= patience) {
             if let Some(former) = tried.take() {
                 former.child.end();
             }
@@ -61,7 +62,7 @@ pub(crate) fn serves<C: Child>(
         if tried.is_none() {
             let password = password();
             match start(&password) {
-                Ok(child) => tried = Some(Tried { child, password, started: Instant::now() }),
+                Ok(child) => tried = Some(Tried { child, password, started: clock.spent }),
                 Err(err) => serves = Err(anyhow!("its server does not start: {err}")),
             }
         }
@@ -81,6 +82,7 @@ pub(crate) fn serves<C: Child>(
         if let Err(err) = &serves {
             log::error!("Nobody can log in to this version: {err}");
         }
+        clock.look(Instant::now());
     }
     if let Some(last) = tried {
         last.child.end();
@@ -89,8 +91,42 @@ pub(crate) fn serves<C: Child>(
     if is_running() { serves } else { Ok(()) }
 }
 
-/// Both ends of a connection. Nobody else can use either.
+/// How long the trial has lasted. While the computer sleeps, the clock of Windows goes on, and a version that did not
+/// answer just before would have no other chance.
+struct Clock {
+    spent: Duration,
+    last: Instant,
+}
+
+impl Clock {
+    /// No step of the trial takes longer.
+    const LONGEST_STEP: Duration = Duration::from_secs(30);
+
+    fn start(now: Instant) -> Self {
+        Self { spent: Duration::ZERO, last: now }
+    }
+
+    fn look(&mut self, now: Instant) {
+        self.spent += now.duration_since(self.last).min(Self::LONGEST_STEP);
+        self.last = now;
+    }
+}
+
+/// Both ends of a connection. Nobody else can use either. Another program that connects at the same moment is only in the
+/// way for that moment.
 pub(crate) fn connect_to_itself() -> io::Result<(TcpStream, TcpStream)> {
+    let mut connected = try_to_connect_to_itself();
+    for _ in 1..10 {
+        if connected.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        connected = try_to_connect_to_itself();
+    }
+    connected
+}
+
+fn try_to_connect_to_itself() -> io::Result<(TcpStream, TcpStream)> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let viewer = TcpStream::connect_timeout(&listener.local_addr()?, Duration::from_secs(2))?;
     listener.set_nonblocking(true)?;
@@ -124,7 +160,7 @@ pub(crate) fn failed_update() -> Option<String> {
 }
 
 fn version_of(note: &str, own: &str) -> Option<String> {
-    let version = note.trim();
+    let version = note.lines().next().unwrap_or_default().trim();
     (!version.is_empty() && version != own).then(|| version.to_owned())
 }
 
@@ -163,7 +199,22 @@ mod tests {
     fn a_version_that_runs_has_not_failed() {
         assert_eq!(version_of("1.4.7-hardened.8\n", "1.4.7-hardened.7").as_deref(), Some("1.4.7-hardened.8"));
         assert_eq!(version_of("1.4.7-hardened.8\n", "1.4.7-hardened.8"), None);
+        assert_eq!(version_of("1.4.7-hardened.8\nfailed: it hangs\n", "1.4.7-hardened.7").as_deref(), Some("1.4.7-hardened.8"));
+        assert_eq!(version_of("1.4.7-hardened.8\npassed\n", "1.4.7-hardened.8"), None);
         assert_eq!(version_of("\n", "1.4.7-hardened.7"), None);
+        assert_eq!(version_of("", "1.4.7-hardened.7"), None);
+    }
+
+    #[test]
+    fn a_computer_that_sleeps_during_the_trial_does_not_end_it() {
+        let begin = Instant::now();
+        let mut clock = Clock::start(begin);
+        clock.look(begin + Duration::from_secs(11));
+        assert_eq!(clock.spent, Duration::from_secs(11));
+        clock.look(begin + Duration::from_secs(8 * 60 * 60));
+        assert_eq!(clock.spent, Duration::from_secs(41));
+        clock.look(begin + Duration::from_secs(8 * 60 * 60 + 5));
+        assert_eq!(clock.spent, Duration::from_secs(46));
     }
 
     #[test]

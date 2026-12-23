@@ -28,11 +28,17 @@
 		-->
 		<InstallExecuteSequence>
 			<InstallExecute Before="InstallFinalize" />
+			<!-- The installed version leaves a task that brings it back if the power fails before the end. This needs no service, and the
+				computer can still be reached. See src/platform/windows/trial.rs. -->
+			<Custom Action="Safeguard" After="InstallInitialize" Condition="WIX_UPGRADE_DETECTED AND NOT Installed AND NOT REMOVE" />
 			<!-- The new version logs in to itself, like a viewer. If that does not work within five minutes, Windows goes back to the
 				version before. Without one, there is nothing to go back to. See src/platform/windows/trial.rs. -->
-			<Custom Action="Trial" Before="StartServices" Condition="WIX_UPGRADE_DETECTED AND NOT REMOVE" />
+			<Custom Action="Trial" Before="StartServices" Condition="WIX_UPGRADE_DETECTED AND NOT Installed AND NOT REMOVE" />
+			<!-- Then the service runs, and the computer can be reached. This looks at it for a quarter of a minute, while there is still
+				a way back. -->
+			<Custom Action="Watch" After="RemoveExistingProducts" Condition="WIX_UPGRADE_DETECTED AND NOT Installed AND NOT REMOVE" />
 			<!-- The version before has a rule of the same name. If something fails behind this step, the way back deletes it. -->
-			<Custom Action="Wix4SchedFirewallExceptionsInstall_X64" After="RemoveExistingProducts" Condition="VersionNT &gt;= 600" />
+			<Custom Action="Wix4SchedFirewallExceptionsInstall_X64" After="Watch" Condition="VersionNT &gt;= 600" />
 
 			<!--Only do InstallValidate if is not Uninstall-->
 			<!--<InstallValidate Condition="NOT (Installed AND REMOVE AND NOT UPGRADINGPRODUCTCODE )" />-->
@@ -41,9 +47,12 @@
 
 		</InstallExecuteSequence>
 
+		<CustomAction Id="Safeguard" Directory="App.InstallFolder" ExeCommand="&quot;[App.InstallFolder]$(var.Product).exe&quot; --trial prepare" Execute="deferred" Impersonate="no" Return="ignore" />
 		<CustomAction Id="Trial" FileRef="App.exe" ExeCommand="--trial" Execute="deferred" Impersonate="no" Return="check" />
+		<CustomAction Id="Watch" FileRef="App.exe" ExeCommand="--trial service" Execute="deferred" Impersonate="no" Return="check" />
 		<UI>
 			<ProgressText Action="Trial" Message="!(loc.Trial)" />
+			<ProgressText Action="Watch" Message="!(loc.Watch)" />
 		</UI>
 
 		<!--
@@ -68,7 +77,7 @@
 		<!-- After a power cut during an update, a package must still be accepted. Windows Installer then finds the version before
 			twice, or if the power has failed late, both versions. And the registry may have the code of the new version already, so
 			that one also writes down which version it replaces. -->
-		<Launch Condition="Installed OR NOT WIX_UPGRADE_DETECTED OR (HARDENED_PRODUCT_CODE AND WIX_UPGRADE_DETECTED ~&gt;&lt; HARDENED_PRODUCT_CODE) OR HARDENED_FORMER_PRODUCT_CODE ~&gt;&lt; WIX_UPGRADE_DETECTED" Message="!(loc.NotThisFork)" />
+		<Launch Condition="Installed OR NOT WIX_UPGRADE_DETECTED OR (HARDENED_PRODUCT_CODE AND WIX_UPGRADE_DETECTED ~&gt;&lt; HARDENED_PRODUCT_CODE) OR (HARDENED_FORMER_PRODUCT_CODE AND (WIX_UPGRADE_DETECTED ~&gt;&lt; HARDENED_FORMER_PRODUCT_CODE OR HARDENED_FORMER_PRODUCT_CODE ~&gt;&lt; WIX_UPGRADE_DETECTED))" Message="!(loc.NotThisFork)" />
 		<!-- rustdesk-setup.exe up to hardened.5 installed itself, like the original before 1.5.0. The present one looks
 			whose program it is, and sets this property for ours. See libs/portable/src/replace_former.rs. -->
 		<Property Id="REPLACES_FORMER_RELEASE" Secure="yes" />

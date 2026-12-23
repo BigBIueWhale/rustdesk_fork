@@ -4979,9 +4979,11 @@ impl Config {
     }
 
     #[cfg(windows)]
+    /// `before_reading` gets the folder when nobody can exchange it any more.
     pub fn initialize_windows_service_owned_root(
         program_data: &Path,
         write_authority: bool,
+        before_reading: impl FnOnce(&Path),
     ) -> crate::ResultType<PathBuf> {
         if !windows_config_acl::current_process_is_local_system()? {
             return Err(anyhow!(
@@ -4991,6 +4993,7 @@ impl Config {
         let app_name = APP_NAME.read().unwrap().clone();
         let root = windows_service_owned_config_root_from(program_data, &app_name)?;
         let root = windows_machine_config::initialize(root, write_authority)?;
+        before_reading(&root);
         if write_authority {
             // The durable writer can only restore what it has read, and a file it cannot trust has
             // to be out of the way before the server child looks for it.

@@ -39,6 +39,12 @@ the window of the program.
 - `hardened.1` to `.6` are replaced only by the setup program, not by the MSI ([what happens then](RELEASE-NOTES.md#windows)).
 - `rustdesk-setup.exe --silent-install` asks nothing and returns 0 for success, 3010 if Windows has to be restarted to finish, and
   another number for a failure. It never restarts Windows itself.
+- **An update tries itself.** The new version logs in to itself with your password before the service starts, and Windows Installer looks for
+  another 15 seconds whether the service stays. If either fails, the version before comes back by itself, with its settings, after five minutes
+  at most, or eight if the service crashes at every start. The start page and the first viewer say so. The reason is in the event log of Windows:
+  `Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='RustDesk'} -MaxEvents 3 | % { $_.Properties.Value }`
+- **If the power fails** during an update, start the same setup or MSI once more afterwards, even if everything works. Windows Installer
+  otherwise undoes the unfinished update when the next program is installed.
 
 ### Without a monitor
 

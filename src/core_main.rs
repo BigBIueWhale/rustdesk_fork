@@ -309,7 +309,15 @@ pub fn core_main() -> Option<Vec<String>> {
     }
     #[cfg(windows)]
     if std::env::args_os().skip(1).eq(["--trial"]) {
-        std::process::exit(crate::platform::windows::run_trial());
+        std::process::exit(crate::platform::windows::trial::run());
+    }
+    #[cfg(windows)]
+    if std::env::args_os().skip(1).eq(["--trial", "prepare"]) {
+        std::process::exit(crate::platform::windows::trial::prepare_update());
+    }
+    #[cfg(windows)]
+    if std::env::args_os().skip(1).eq(["--trial", "service"]) {
+        std::process::exit(crate::platform::windows::trial::watch_service());
     }
     #[cfg(windows)]
     if service_supervisor_role == crate::common::ServiceSupervisorRole::Exact {

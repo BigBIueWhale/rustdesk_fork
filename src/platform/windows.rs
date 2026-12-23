@@ -154,7 +154,7 @@ mod ipc_listener;
 mod firewall;
 mod port_reservation;
 mod server_page;
-mod trial;
+pub(crate) mod trial;
 mod wallpaper;
 pub use self::wallpaper::WallPaperRemover;
 pub(crate) use ipc_listener::WindowsIpcListener;
@@ -163,7 +163,6 @@ pub(crate) use server_page::{
     ask_for_session, has_other_public_ports, is_on_trial, note_login, note_network_turn, take_connection,
     take_public_ports,
 };
-pub(crate) use trial::run as run_trial;
 
 pub const FLUTTER_RUNNER_WIN32_WINDOW_CLASS: &'static str = "FLUTTER_RUNNER_WIN32_WINDOW";
 pub const SET_FOREGROUND_WINDOW: &'static str = "SET_FOREGROUND_WINDOW";
@@ -2829,6 +2828,24 @@ fn restart_service_after_a_crash(service_name: &OsStr) -> ResultType<()> {
     Ok(())
 }
 
+fn report_running(
+    status: &ServiceStatusHandle,
+    transition: &Mutex<()>,
+    stop_latched: &AtomicBool,
+) -> ResultType<()> {
+    let _transition = transition.lock().unwrap();
+    if !stop_latched.load(Ordering::Acquire) {
+        status.set_service_status(windows_service_status(
+            ServiceState::Running,
+            ServiceControlAccept::STOP | ServiceControlAccept::PRESHUTDOWN,
+            ServiceExitCode::Win32(0),
+            0,
+            Duration::default(),
+        ))?;
+    }
+    Ok(())
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
     let turns = watch_service_loop();
@@ -2909,7 +2926,7 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
         }
         crate::load_custom_client();
         let program_data = program_data_dir()?;
-        Config::initialize_windows_service_owned_root(&program_data, true)?;
+        Config::initialize_windows_service_owned_root(&program_data, true, trial::put_settings_back)?;
         hbb_common::init_log(false, "service");
         // Before the child reads them. It cannot store anything.
         take_former_settings()?;
@@ -2920,6 +2937,14 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
     // The end of the process is what makes Windows start the service again. During an installation
     // it makes the installer go back to the version before.
     initialization?;
+
+    if trial::is_failed() {
+        // So that Windows Installer can stop it.
+        report_running(&status_handle, &status_transition, &stop_latched)?;
+        if trial::makes_way(|| !stop_latched.load(Ordering::Acquire)) {
+            bail!("the version before is back and takes over");
+        }
+    }
 
     let (credential_request_tx, mut credential_request_rx) =
         mpsc::channel(WINDOWS_SERVICE_CREDENTIAL_REQUEST_CAPACITY);
@@ -2937,18 +2962,7 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
     let mut desired_session_id = current_service_session_id();
     let mut server = WindowsServerChild::new();
     // Before the first child starts, because after boot that can take longer than Windows waits.
-    {
-        let _transition = status_transition.lock().unwrap();
-        if !stop_latched.load(Ordering::Acquire) {
-            status_handle.set_service_status(windows_service_status(
-                ServiceState::Running,
-                ServiceControlAccept::STOP | ServiceControlAccept::PRESHUTDOWN,
-                ServiceExitCode::Win32(0),
-                0,
-                Duration::default(),
-            ))?;
-        }
-    }
+    report_running(&status_handle, &status_transition, &stop_latched)?;
     let ensure_restarts = || match restart_service_after_a_crash(service_name) {
         Ok(()) => true,
         Err(err) => {
@@ -2957,6 +2971,7 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
         }
     };
     let mut restarts_are_ensured = ensure_restarts();
+    trial::clean_up_later();
 
     let mut transaction_tasks = JoinSet::new();
     let (sas_request_tx, mut sas_request_rx) = mpsc::channel::<WindowsServiceSasRequest>(1);
@@ -4603,7 +4618,7 @@ pub fn bootstrap() -> bool {
     if crate::common::is_service_owned_server_process() {
         server_page::adopt_page();
         let root = program_data_dir().and_then(|program_data| {
-            Config::initialize_windows_service_owned_root(&program_data, false)
+            Config::initialize_windows_service_owned_root(&program_data, false, |_| {})
         });
         if let Err(err) = root {
             Config::report_windows_event(&format!(

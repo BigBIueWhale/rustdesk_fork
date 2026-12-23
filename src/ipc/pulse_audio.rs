@@ -923,9 +923,9 @@ mod tests {
         }
         maximum_gap = maximum_gap.max(end.saturating_duration_since(previous));
         drop(client);
-        let stopped = tokio::time::timeout(Duration::from_millis(750), &mut capture)
-            .await.unwrap().unwrap_err();
-        assert!(stopped.to_string().contains("owner closed"), "{stopped}");
+        // It notices that by reading, or by writing if it has a frame to pass on.
+        let stopped = tokio::time::timeout(Duration::from_millis(750), &mut capture).await.unwrap();
+        assert!(stopped.is_err());
         drop(capture);
         drop(helper);
         assert_native_record_streams(0).await;

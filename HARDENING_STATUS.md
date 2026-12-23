@@ -21,7 +21,7 @@ computers and in an emulator. Nobody has used it on real devices yet. macOS and 
 | System | Being controlled | As viewer | What exists |
 | --- | --- | --- | --- |
 | Linux, x86_64, Xorg | used | used | A Debian package. Two builds from the same source are equal. |
-| Linux, Wayland | used with GNOME 48 | read | In the same package. Never tried with a real graphics card. See "Linux". |
+| Linux, Wayland | used with GNOME 46 to 50 and Plasma 6.6 | used with Plasma 6.6, read with GNOME | In the same package. Never tried with a real graphics card. See "Linux". |
 | Windows 11, x86_64 | used | used | A setup program and an MSI, without a signature. Not built twice yet to compare. Windows 10 not tried. |
 | Android, arm64 | used in emulators with Android 11, 14 and 16; the arm64 code itself on 11 and 14, translated | the same, arm64 on 14 | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
 | macOS | read | read | The source is kept in step. No computer to build it on. |
@@ -402,6 +402,10 @@ sessions take no keys.
   (tested on Linux; the part in C is only type-checked)
 - On Linux, copied files are found under any name, also with `%`, `#` or `?` in it, and in all forms in which programs write
   their list. (tested with an emulated X server, not with the file managers themselves)
+- On Wayland, no program can end ours or hold up the clipboard: not by adding a type to its copy while that is read, not by asking for ours without
+  reading it, and not by copying without end. A desktop that has stopped is given up after five seconds. (tested with a small compositor of our own)
+  A program outside a sandbox that hands over a file of a file system it serves itself can still hold the thread of that one copy; the next copy
+  is served again. (read)
 
 **Open.**
 
@@ -413,9 +417,6 @@ sessions take no keys.
 - A controlled phone sends its clipboard only while Input Control is on and the screen is unlocked. Pictures stay on it.
   Never used: a phone, Windows or macOS as the viewer of a phone from which something is copied.
 - The iOS viewer gets text only.
-- On Linux the listener for changes follows `WAYLAND_DISPLAY`, although a controlled computer is served through X11. In a
-  server process both `libs/arboard/src/platform/linux/mod.rs` and `src/clipboard.rs` should choose X11, by one switch. Do not
-  remove the variable itself: the owner's terminal inherits it.
 - No test has two processes exchange a clip through a real X server. `src/clipboard/write_native_tests.rs` reads what its own
   process owns.
 - On Windows, two sessions of remote control share one stop flag. Files copied on the host while one of them has file copying
@@ -600,6 +601,12 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   GNOME 48 on Debian 13, and most of it with GNOME 46 and 50 on Ubuntu 24.04 and 26.04, in virtual machines)
 - Wayland: several monitors, turned and scaled ones, one that is plugged in or pulled out during a session, also the last one, changing the
   resolution, files and folders by copy and paste in both directions. (used in the same way)
+- Wayland with Plasma 6: the same, at SDDM's login screen on Wayland and on X11, also when accounts are switched and after a logout or restart
+  from Plasma's own menu, with sound, and without a question to anybody at the computer. (used with Kubuntu 26.04, KWin 6.6, in a virtual machine)
+- KWin keeps a changed resolution for good. If the desktop or the computer ends during a session, the monitor gets its own one back at the next login,
+  with its refresh rate. Another monitor, or one that somebody has set since, is left alone. (tested)
+- A viewer on Wayland: typing with an English, a German and a Hebrew layout, AltGr, dead keys, a held key, the shortcuts of the desktop, full
+  screen, and text, pictures and folders in both directions. What is typed at the viewer's own lock screen stays there. (used with Plasma 6.6)
 - "Restart remote device" restarts at once, also when a program with an unsaved document holds the shutdown up. The service does it. If the
   computer is still there after 90 seconds, the viewer says so. (used on Wayland; on X11 the part of the service was tried)
 - Only an update by `apt` or `dpkg` is not cut off: the restart waits for it, ten minutes at most, and the viewer says so. (used on Wayland)
@@ -616,10 +623,17 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - **First, Wayland:** real graphics cards. Their buffers have layouts of their own, which the card itself has to turn into a picture
   (`libs/screen/src/gpu.rs`), in a process of its own. That has only been tried with a driver that computes on the processor. If it fails,
   the viewer and the log say which card, driver and format it was.
-- Wayland, not tried yet: KDE and others. Changing the resolution is built for GNOME only.
+- Wayland, not tried yet: Plasma 6.3 of Debian 13, Plasma's own login manager, and other desktops than GNOME and Plasma. Changing the resolution
+  is built for these two only.
+- A viewer on Wayland, not tried yet: GNOME since the keyboard works there, the pointer in a window on a scaled monitor, a call. The relative mouse
+  is not offered, because no program may move the pointer on Wayland.
+- Plasma lets a real computer sleep after 15 minutes without a user, also on mains power, and GNOME does so in some distributions. Nobody can
+  connect then. The owner has to switch it off once; the guide says how. (read)
+- "Show my cursor" draws the pointer on a Linux computer without the name beside it, if neither Courier New nor Arial is installed.
 - Wayland: letters that the keyboard layout of the desktop lacks are left out when they are typed. Copy and paste brings them over.
   GNOME 50 has a call that could add such letters (`SetKeymap` of `org.gnome.Mutter.RemoteDesktop`), but in the one attempt GNOME Shell 50.1
-  crashed, and with it the whole desktop. It is not used.
+  crashed, and with it the whole desktop. It is not used. KWin has one as well, but gives it to a program by the path of its file, so every
+  program of the account could take that right through ours. It is not used either.
 - A viewer on GNOME with Wayland: at the first connection of all, GNOME asks whether RustDesk may have the shortcuts of the desktop, in front of
   RustDesk's question for the password. What is typed then goes to GNOME. It remembers the answer.
 - Wayland: a monitor that is switched on while a viewer is connected, at the socket that pretends to have one, shows 1920x1080 until half a

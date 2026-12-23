@@ -101,6 +101,8 @@ Future<void> main(List<String> args) async {
     debugPrint("--cm started");
     desktopType = DesktopType.cm;
     await windowManager.ensureInitialized();
+    // GTK would destroy the window, and with it the process, before the page has decided.
+    if (isLinux) await windowManager.setPreventClose(true);
     runConnectionManagerScreen();
   } else if (args.isNotEmpty && args.first == '--administrator-window') {
     desktopType = DesktopType.main;

@@ -116,6 +116,8 @@ These limits come from the former releases, and end when that computer is update
 - **The port can be chosen:** `rustdesk --port`, or *Security* in the settings. The former one stays open until you have come in by the new one.
 - **Copied folders** now bring what their links lead to, wherever that is, so they can be larger than you expect. What cannot be read is named at the end.
 - **Names that a drive refuses,** such as `12:30.log` on a USB stick, are adapted, and the job list says so.
+- **Linux with Wayland, as on Ubuntu:** such a computer can now be controlled. And when you sit at one, what you type in a session now reaches the
+  other computer. In the former releases nothing of it did.
 - **The window for incoming sessions** on a controlled computer waits in the taskbar and no longer opens over your work.
 - **Android: Stop holds.** A phone that you have stopped stays stopped, also after a restart or an update, until somebody starts it there. Otherwise it
   comes back by itself, also before its PIN is entered. You type the PIN on your keyboard, and a call can be answered from its notification.

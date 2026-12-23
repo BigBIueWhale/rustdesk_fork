@@ -12,6 +12,11 @@ from_old=
 if [ "$1" = upgrade ] && [ -e /usr/share/rustdesk/files/systemd/rustdesk.service ]; then
     from_old=yes
 fi
+# After `apt remove`, the settings that such a version has left are still there, and dpkg says which one it was.
+after_old=$from_old
+if [ "$1" = install ] && [ -n "$2" ] && dpkg --compare-versions "$2" lt 1.4.7-hardened.7; then
+    after_old=yes
+fi
 
 # The prerm script of these versions, up to hardened.6, has just stopped the service, and deleted its unit and the
 # command. Until they are back on the disk, a power cut would leave a computer that nobody can reach. A unit of the
@@ -44,13 +49,18 @@ if [ -n "$from_old" ]; then
             echo 'rustdesk: the old version could not be started again' >&2
         store
     fi
-    # There, each account had a password of its own, which opened only its own desktop. They go on like that until a new
-    # one is set. Only a newer version makes the copy; then the service has a password of its own already.
+fi
+
+if [ -n "$after_old" ]; then
+    # There, the password was in the settings of the accounts, where all their programs could read it, and hardened.1 took it to
+    # those of root as well. It goes on opening the desktops until a new one is set, but it must not open the whole computer. The
+    # service gives this file another name then, and the text in it tells one end from the next. Only a newer version makes the
+    # copy; then the service has a password of its own already.
     settings=/root/.config/rustdesk
     if [ ! -e "$settings/RustDesk_password.toml" ] &&
-        ! (umask 077 && mkdir -p "$settings" && : >"$settings/former_passwords" &&
+        ! (umask 077 && mkdir -p "$settings" && date +%s.%N >"$settings/former_passwords" &&
             sync "$settings/former_passwords" "$settings" "${settings%/*}" /root); then
-        echo 'rustdesk: not updated, because nothing can be stored. Is the disk full?' >&2
+        echo 'rustdesk: not installed, because nothing can be stored. Is the disk full?' >&2
         exit 1
     fi
 fi

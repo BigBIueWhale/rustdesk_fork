@@ -7,7 +7,7 @@ import 'package:uuid/uuid.dart';
 
 import 'package:flutter_hbb/consts.dart';
 
-enum PasswordMutationOutcome { Applied, Denied, Failed, Uncertain }
+enum PasswordMutationOutcome { Applied, Denied, Failed, Uncertain, Former }
 
 enum PublicPortChange { Open, Taken, Refused, NoPassword, Saved, Denied, Failed }
 

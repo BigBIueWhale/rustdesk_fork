@@ -1371,9 +1371,9 @@ impl PasswordMutationCoordinator {
             match self.status(operation_id, kind) {
                 PasswordMutationStatus::Complete(result) => return Some(result),
                 PasswordMutationStatus::Prepared | PasswordMutationStatus::Pending => {}
-                PasswordMutationStatus::Unknown | PasswordMutationStatus::ShuttingDown => {
-                    return None
-                }
+                PasswordMutationStatus::Unknown
+                | PasswordMutationStatus::ShuttingDown
+                | PasswordMutationStatus::FormerPassword => return None,
             }
             notified.await;
         }
@@ -2483,6 +2483,8 @@ pub enum PasswordMutationStatus {
     Complete(IpcMutationResult),
     Unknown,
     ShuttingDown,
+    /// Refused, because it is the one of the older version.
+    FormerPassword,
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -2498,6 +2500,7 @@ enum WindowsCredentialClientDecision {
     Rejected,
     InternalFailure,
     NotAdmitted,
+    FormerPassword,
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2518,6 +2521,7 @@ fn windows_credential_client_decision(
         PasswordMutationStatus::Complete(IpcMutationResult::InternalFailure) => {
             WindowsCredentialClientDecision::InternalFailure
         }
+        PasswordMutationStatus::FormerPassword => WindowsCredentialClientDecision::FormerPassword,
         PasswordMutationStatus::ShuttingDown => WindowsCredentialClientDecision::NotAdmitted,
         PasswordMutationStatus::Unknown if recovery_required => {
             WindowsCredentialClientDecision::Continue
@@ -4034,6 +4038,8 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
                 MainConfigKey::PermanentPasswordIsCommon {} => {
                     Some(crate::password_rules::is_common_in_use().to_string())
                 }
+                MainConfigKey::FormerPassword {} => crate::direct_service::former_password()
+                    .map(|former| crate::password_rules::check_value(&former)),
                 MainConfigKey::UserOwnedPermanentPasswordWritable {} => Some(
                     if current_process_allows_user_owned_permanent_password_write()
                         && !Config::is_disable_change_permanent_password()
@@ -5097,21 +5103,38 @@ fn authorize_linux_password_request(
 #[cfg(target_os = "linux")]
 async fn commit_service_owned_unattended_password_change(
     value: SensitivePassword,
-) -> ResultType<IpcMutationResult> {
+) -> ResultType<PasswordMutationStatus> {
     let durable_result = tokio::task::spawn_blocking(move || {
-        Config::set_permanent_password_persisted(value.as_str())
+        if Config::is_former_password(value.as_str()) {
+            return Ok(None);
+        }
+        Config::set_permanent_password_persisted(value.as_str()).map(Some)
     })
     .await
     .map_err(|err| anyhow::anyhow!("Linux root credential writer failed to join: {err}"))??;
-    if !durable_result {
-        return Ok(IpcMutationResult::Rejected);
+    match durable_result {
+        Some(true) => {}
+        Some(false) => return Ok(PasswordMutationStatus::Complete(IpcMutationResult::Rejected)),
+        None => return Ok(PasswordMutationStatus::FormerPassword),
     }
     // Before this returns, the child uses the new password, or it never runs again.
     if let Err(err) = update_linux_service_child().await {
         crate::server::request_graceful_shutdown_after_authority_failure();
         return Err(err);
     }
-    Ok(IpcMutationResult::Applied)
+    Ok(PasswordMutationStatus::Complete(IpcMutationResult::Applied))
+}
+
+/// The same as `Config::is_former_password` for the account of the desktop. Its server process knows the password,
+/// and gives a check value for it. So it learns nothing about a new one.
+#[cfg(target_os = "linux")]
+fn is_former_password_of_the_desktop(password: &str) -> bool {
+    let _scope = crate::platform::is_root().then(UserMainIpcScope::new);
+    let Ok(Some(former)) = get_config(FORMER_PASSWORD_CONFIG_NAME) else {
+        return false;
+    };
+    hbb_common::config::derive_cpace_prs(password)
+        .is_some_and(|derived| crate::password_rules::is_password_of(&former, &derived))
 }
 
 /// Bring the server child in line with what root has stored.
@@ -5149,6 +5172,7 @@ pub(crate) fn read_linux_service_child_state(
         prs,
         record_incoming,
         is_former,
+        end_of_former: Config::end_of_former_passwords(),
     })
 }
 
@@ -5161,6 +5185,23 @@ pub(crate) fn follow_linux_service() -> ResultType<()> {
         crate::direct_service::note_former_password(state.is_former);
         if !state.is_former || !state.prs.as_str().is_empty() {
             ServiceOwnedRuntimePrsReplica { value: state.prs }.install_for_runtime()?;
+        }
+        // Not before the new one is in force. For root, the settings are those of the service.
+        if !state.is_former && state.end_of_former != 0 && !crate::platform::is_root() {
+            let end = state.end_of_former;
+            let stays = |err: &dyn std::fmt::Display| {
+                log::error!("Until the next login, the password of an older version stays in the settings of this account: {err}")
+            };
+            let remove = move || match Config::follow_end_of_former_passwords(end) {
+                Ok(true) => log::info!("The settings of this account hold no password of an older version any more"),
+                Ok(false) => {}
+                Err(err) => stays(&err),
+            };
+            // The service does not wait for a slow disk.
+            let thread = std::thread::Builder::new().name("rustdesk-former-password".to_owned());
+            if let Err(err) = thread.spawn(remove) {
+                stays(&err);
+            }
         }
         Ok(())
     })
@@ -5219,9 +5260,10 @@ async fn execute_linux_service_owned_unattended_password_request(
     static CHANGE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     let change = async {
+        let rejected = PasswordMutationStatus::Complete(IpcMutationResult::Rejected);
         if !service_owned_password_value_is_valid("Linux", value.as_str()) {
             log::warn!("Rejected service-owned unattended password change");
-            return Ok(IpcMutationResult::Rejected);
+            return Ok(rejected);
         }
         let shutdown = crate::server::shutdown_token();
         let authorized = tokio::task::spawn_blocking(move || {
@@ -5229,14 +5271,14 @@ async fn execute_linux_service_owned_unattended_password_request(
         })
         .await??;
         if !authorized {
-            return Ok(IpcMutationResult::Rejected);
+            return Ok(rejected);
         }
         // From here on the change is finished, also when its sender has gone.
         let _turn = CHANGE.lock().await;
         commit_service_owned_unattended_password_change(value).await
     };
     match change.await {
-        Ok(result) => PasswordMutationStatus::Complete(result),
+        Ok(status) => status,
         Err(err) => {
             log::error!("The unattended password could not be changed: {err}");
             PasswordMutationStatus::Complete(IpcMutationResult::InternalFailure)
@@ -7155,12 +7197,15 @@ async fn get_config_async(name: &str, ms_timeout: u64) -> ResultType<Option<Stri
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const PUBLIC_PORT_CONFIG_NAME: &str = "public-port";
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const FORMER_PASSWORD_CONFIG_NAME: &str = "former-password";
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn main_config_key(name: &str) -> Option<MainConfigKey> {
     match name {
         "permanent-password-set" => Some(MainConfigKey::PermanentPasswordSet {}),
         "permanent-password-is-common" => Some(MainConfigKey::PermanentPasswordIsCommon {}),
+        FORMER_PASSWORD_CONFIG_NAME => Some(MainConfigKey::FormerPassword {}),
         "permanent-password-user-owned-writable" => {
             Some(MainConfigKey::UserOwnedPermanentPasswordWritable {})
         }
@@ -7261,6 +7306,9 @@ async fn complete_main_password_mutation(
                 WindowsCredentialClientDecision::Rejected => {
                     return Ok(PasswordMutationOutcome::Denied)
                 }
+                WindowsCredentialClientDecision::FormerPassword => {
+                    return Ok(PasswordMutationOutcome::Former)
+                }
                 WindowsCredentialClientDecision::InternalFailure => {
                     return Ok(PasswordMutationOutcome::Failed)
                 }
@@ -7355,6 +7403,9 @@ async fn complete_main_password_mutation(
             }
             WindowsCredentialClientDecision::Applied => return Ok(PasswordMutationOutcome::Applied),
             WindowsCredentialClientDecision::Rejected => return Ok(PasswordMutationOutcome::Denied),
+            WindowsCredentialClientDecision::FormerPassword => {
+                return Ok(PasswordMutationOutcome::Former)
+            }
             WindowsCredentialClientDecision::InternalFailure => {
                 return Ok(PasswordMutationOutcome::Failed)
             }
@@ -7552,6 +7603,10 @@ fn set_service_owned_unattended_password_sensitive(
     v: SensitivePassword,
 ) -> ResultType<PasswordMutationOutcome> {
     validate_unattended_password_value(&v)?;
+    #[cfg(target_os = "linux")]
+    if is_former_password_of_the_desktop(v.as_str()) {
+        return Ok(PasswordMutationOutcome::Former);
+    }
     set_service_owned_unattended_password_with_ack(v)
 }
 
@@ -7714,6 +7769,9 @@ async fn set_service_owned_unattended_password_with_ack(
                 WindowsCredentialClientDecision::Rejected => {
                     return Ok(PasswordMutationOutcome::Denied)
                 }
+                WindowsCredentialClientDecision::FormerPassword => {
+                    return Ok(PasswordMutationOutcome::Former)
+                }
                 WindowsCredentialClientDecision::InternalFailure => {
                     return Ok(PasswordMutationOutcome::Failed)
                 }
@@ -7765,6 +7823,9 @@ async fn set_windows_service_owned_unattended_password_with_ack(
                     }
                     WindowsCredentialClientDecision::Rejected => {
                         return Ok(PasswordMutationOutcome::Denied)
+                    }
+                    WindowsCredentialClientDecision::FormerPassword => {
+                        return Ok(PasswordMutationOutcome::Former)
                     }
                     WindowsCredentialClientDecision::InternalFailure => {
                         return Ok(PasswordMutationOutcome::Failed)

@@ -71,7 +71,8 @@ pub(crate) fn open_service(name: PCWSTR) -> Option<Service> {
 
 /// Nothing if there is no such service.
 pub(crate) fn service_state(name: PCWSTR) -> Option<SERVICE_STATUS_CURRENT_STATE> {
-    let service = open_service(name)?;
+    // Not even an administrator has all rights to every service of Windows.
+    let service = unsafe { OpenServiceW(manager().ok()?.0, name, SERVICE_QUERY_STATUS) }.map(Service).ok()?;
     let mut status = SERVICE_STATUS::default();
     unsafe { QueryServiceStatus(service.0, &mut status) }.ok()?;
     Some(status.dwCurrentState)

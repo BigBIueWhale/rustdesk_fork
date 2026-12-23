@@ -15,7 +15,7 @@ use hbb_common::{
     moving_session::is_answer,
     rendezvous_proto::ConnType,
     config::is_behind_proxy,
-    socket_client::{addresses_of, connect_as_viewer},
+    socket_client::{addresses_of, connect_in_search},
     sodiumoxide::crypto::hash::sha256,
     tcp::{
         moving::{Answer, Kind, SIGN_OF_LIFE},
@@ -358,7 +358,7 @@ where
             let stream = match address {
                 Some(address) => Stream::Tcp(FramedStream::new(address, None, limit).await.ok()?),
                 // Two more round trips, and the way of the proxy itself.
-                None => match connect_as_viewer(target, 2 * limit).await {
+                None => match connect_in_search(target, 2 * limit).await {
                     Ok(stream) => stream,
                     Err(error) => return needs_user(&error).then_some(Err(error)),
                 },

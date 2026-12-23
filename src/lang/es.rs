@@ -675,7 +675,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Address of the proxy", "Dirección del proxy"),
         ("User name, if the proxy wants one", "Nombre de usuario, si el proxy lo pide"),
         ("Leave it empty to keep the saved one", "Déjela vacía para conservar la guardada"),
-        ("All connections from here to other computers go through the proxy, also those in your own network. If it does not work, there is no connection. It sees the addresses, but nothing of the sessions. The user name and password for it are sent to it unencrypted.", "Todas las conexiones desde aquí a otros equipos pasan por el proxy, también las de su propia red. Si no funciona, no hay conexión. Ve las direcciones, pero nada de las sesiones. Su nombre de usuario y contraseña se le envían sin cifrar."),
+        ("All connections from here to other computers go through the proxy, also those in your own network. If it does not work, there is no connection. It sees the addresses, but nothing of the sessions. The user name and password for it are sent to it unencrypted. In a foreign network, somebody can pose as the proxy and gets them, also when RustDesk looks for a computer again by itself.", "Todas las conexiones desde aquí a otros equipos pasan por el proxy, también las de su propia red. Si no funciona, no hay conexión. Ve las direcciones, pero nada de las sesiones. Su nombre de usuario y contraseña se le envían sin cifrar. En una red ajena, alguien puede hacerse pasar por el proxy y los recibe, también cuando RustDesk vuelve a buscar un equipo por sí mismo."),
         ("the settings of the proxy are not valid", "Los datos del proxy no son válidos. La dirección necesita un puerto."),
         ("The proxy {} cannot be reached.", "No se puede acceder al proxy {}."),
         ("The proxy {} does not answer.", "El proxy {} no responde."),
@@ -686,5 +686,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The saved password for the proxy {} cannot be read on this computer. Enter it again in the settings.", "La contraseña guardada para el proxy {} no se puede leer en este equipo. Vuelva a introducirla en los ajustes."),
         ("The settings for the proxy {} are not valid.", "Los ajustes del proxy {} no son válidos."),
         ("The text is too long to be typed. Copy it, or send it as a file.", "El texto es demasiado largo para escribirlo. Cópielo o envíelo como archivo."),
+        ("The proxy {} takes no login with a user name and a password. Other kinds, such as NTLM or Kerberos, are not supported.", "El proxy {} no acepta un inicio de sesión con nombre de usuario y contraseña. Otros tipos, como NTLM o Kerberos, no son compatibles."),
+        ("The file {} cannot be read. It says which proxy to use. Choose it again in the settings.", "No se puede leer el archivo {}. Indica qué proxy usar. Elíjalo de nuevo en los ajustes."),
+        ("Enter the password again. Without one, press OK once more.", "Introduzca de nuevo la contraseña. Si no hay ninguna, pulse Aceptar otra vez."),
+        ("Try again", "Intentar de nuevo"),
     ].iter().cloned().collect();
 }

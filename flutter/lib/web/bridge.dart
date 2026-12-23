@@ -908,6 +908,9 @@ class RustdeskImpl {
   Future<ProxyChoice> mainGetProxy({dynamic hint}) =>
       throw UnimplementedError('mainGetProxy');
 
+  Future<void> mainTryProxyAgain({dynamic hint}) =>
+      throw UnimplementedError('mainTryProxyAgain');
+
   Future<void> mainSetProxy(
           {required String address,
           required String user,

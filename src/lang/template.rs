@@ -678,7 +678,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Address of the proxy", ""),
         ("User name, if the proxy wants one", ""),
         ("Leave it empty to keep the saved one", ""),
-        ("All connections from here to other computers go through the proxy, also those in your own network. If it does not work, there is no connection. It sees the addresses, but nothing of the sessions. The user name and password for it are sent to it unencrypted.", ""),
+        ("All connections from here to other computers go through the proxy, also those in your own network. If it does not work, there is no connection. It sees the addresses, but nothing of the sessions. The user name and password for it are sent to it unencrypted. In a foreign network, somebody can pose as the proxy and gets them, also when RustDesk looks for a computer again by itself.", ""),
         ("the settings of the proxy are not valid", ""),
         ("The proxy {} cannot be reached.", ""),
         ("The proxy {} does not answer.", ""),
@@ -689,5 +689,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The saved password for the proxy {} cannot be read on this computer. Enter it again in the settings.", ""),
         ("The settings for the proxy {} are not valid.", ""),
         ("The text is too long to be typed. Copy it, or send it as a file.", ""),
+        ("The proxy {} takes no login with a user name and a password. Other kinds, such as NTLM or Kerberos, are not supported.", ""),
+        ("The file {} cannot be read. It says which proxy to use. Choose it again in the settings.", ""),
+        ("Enter the password again. Without one, press OK once more.", ""),
+        ("Try again", ""),
     ].iter().cloned().collect();
 }

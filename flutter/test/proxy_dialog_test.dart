@@ -65,4 +65,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(saved, [('socks5://gate.example:1080', 'me', null)]);
   });
+
+  testWidgets('for another proxy the password is asked for once', (tester) async {
+    const current = ProxyChoice(address: 'socks5://gate.example:1080', user: 'me', hasPassword: true);
+    const question = 'Enter the password again. Without one, press OK once more.';
+    Object? error = const FfiException('RESULT_ERROR', '$question\ntrace');
+    final (saved, isOpen) = await _open(tester, current, failure: () => error);
+    await tester.enterText(find.byType(TextField).at(0), 'other.example:1080');
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.text(question), findsOneWidget);
+    expect((saved, isOpen()), (isEmpty, isTrue));
+    error = null;
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(saved, [('socks5://other.example:1080', 'me', '')]);
+  });
 }

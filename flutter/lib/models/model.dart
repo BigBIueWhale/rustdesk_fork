@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_hbb/common/widgets/administrator_rights.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
+import 'package:flutter_hbb/common/widgets/proxy_dialog.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/cm_file_model.dart';
@@ -1264,6 +1265,8 @@ class FfiModel with ChangeNotifier {
           connectsAtOnce: ![ConnType.portForward, ConnType.rdp]
               .contains(parent.target!.connType),
           onCancel: parent.target!.viewCloseCallback(sessionId));
+    } else if (type == 'proxy-needs-user') {
+      showProxyRefusal(sessionId, text, dialogManager);
     } else if (type == 'restarting') {
       showMsgBox(sessionId, type, title, text, link, true, dialogManager,
           hasCancel: false);

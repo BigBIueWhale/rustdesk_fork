@@ -1,7 +1,10 @@
 use super::*;
 #[cfg(target_os = "linux")]
 use crate::config::option_tests::in_private_process;
-use crate::{config::LocalConfig, socket_client::connect_as_viewer};
+use crate::{
+    config::choose_proxy,
+    socket_client::{connect_as_viewer, connect_in_search},
+};
 use bytes::Bytes;
 use std::{
     net::{Ipv4Addr, SocketAddr},
@@ -32,7 +35,7 @@ async fn asked(proxy: Proxy, host: &str, answers: Vec<Vec<u8>>) -> (Result<(), F
         }
         said
     });
-    let result = tokio::time::timeout(Duration::from_secs(5), proxy.ask(&mut viewer, host, 21118))
+    let result = tokio::time::timeout(Duration::from_secs(5), proxy.ask(&mut viewer, host, 21118, None))
         .await
         .expect("the proxy has ended, and the viewer still waits");
     viewer.shutdown().await.unwrap();
@@ -113,12 +116,41 @@ async fn the_login_goes_to_a_proxy_that_wants_it() {
         (login(SOCKS5), vec![vec![5, 2], vec![1, 1]]),
         // It hangs up instead.
         (login(SOCKS5), vec![vec![5, 2], vec![]]),
-        (login(SOCKS5), vec![vec![5, 0xff]]),
         (proxy(SOCKS5), vec![vec![5, 0xff]]),
         (login(HTTP), vec![b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n".to_vec()]),
     ] {
         assert_eq!(asked(proxy, "192.0.2.7", answers).await.0, Err(Failure::LoginNeeded));
     }
+
+    let http = |headers: &str| vec![format!("HTTP/1.1 407 No\r\n{headers}\r\n").into_bytes()];
+    for (proxy, answers, failure) in [
+        (login(SOCKS5), vec![vec![5, 0xff]], Failure::OtherLogin),
+        (login(HTTP), http("Proxy-Authenticate: Negotiate\r\nProxy-Authenticate: NTLM\r\n"), Failure::OtherLogin),
+        (login(HTTP), http("X: Basic\r\nproxy-authenticate: Digest realm=\"a\"\r\n"), Failure::OtherLogin),
+        (login(HTTP), http("Proxy-Authenticate: NTLM\r\nPROXY-AUTHENTICATE:basic realm=\"a\"\r\n"), Failure::LoginNeeded),
+        (login(HTTP), http("Proxy-Authenticate: Digest realm=\"a\", nonce=\"b\", Basic realm=\"c\"\r\n"), Failure::LoginNeeded),
+    ] {
+        assert_eq!(asked(proxy, "192.0.2.7", answers).await.0, Err(failure));
+    }
+}
+
+/// A proxy that resets the connection at the login has refused it as well. Taken for a bad line, it would get the password
+/// twice a second.
+#[tokio::test]
+async fn a_reset_at_the_login_is_a_refusal() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let refuse = async {
+        let (mut viewer, _) = listener.accept().await.unwrap();
+        let _: [u8; 4] = read(&mut viewer).await.unwrap();
+        viewer.write_all(&[5, 2]).await.unwrap();
+        // The rest of the login is not read, so the kernel resets the connection.
+        let _: [u8; 1] = read(&mut viewer).await.unwrap();
+        viewer.set_linger(Some(Duration::ZERO)).unwrap();
+    };
+    let proxy = Proxy::new(&format!("socks5://{address}"), "me", "reset").unwrap();
+    let (result, ()) = tokio::join!(proxy.connect("home.example", 5000, true), refuse);
+    assert!(result.err().unwrap().to_string().ends_with("does not accept the user name and password."));
 }
 
 #[tokio::test]
@@ -139,7 +171,7 @@ async fn a_refusal_says_whose_fault_it_is() {
     let address = listener.local_addr().unwrap();
     for host in ["fe80::1%eth0", "a b", "a\r\nX: y", "ä.example"] {
         for scheme in ["socks5", "http"] {
-            assert!(proxy(&format!("{scheme}://{address}")).connect(host, 5000).await.is_err());
+            assert!(proxy(&format!("{scheme}://{address}")).connect(host, 5000, true).await.is_err());
         }
     }
     assert!(tokio::time::timeout(Duration::from_millis(100), listener.accept()).await.is_err());
@@ -210,7 +242,7 @@ async fn a_message_right_behind_the_answer_arrives_and_no_address_of_the_compute
     let (address, used) = socks5_to(host.local_addr().unwrap()).await;
     let connect = async {
         let proxy = Proxy::new(&format!("socks5://{address}"), "", "").unwrap();
-        let mut stream = proxy.connect("home.example", 5000).await.unwrap();
+        let mut stream = proxy.connect("home.example", 5000, true).await.unwrap();
         // Nobody may look for the computer where the proxy is.
         assert_eq!(stream.remote_addr(), None);
         stream.next_timeout(5000).await.unwrap().unwrap()
@@ -242,7 +274,7 @@ async fn a_proxy_that_does_not_help_is_named_and_nothing_goes_around_it() {
     ] {
         let started = Instant::now();
         let proxy = Proxy::new(&format!("{scheme}://{address}"), "", "").unwrap();
-        let err = proxy.connect(&target, 700).await.err().unwrap();
+        let err = proxy.connect(&target, 700, true).await.err().unwrap();
         assert!(err.is::<ProxyError>());
         assert_eq!(err.to_string(), format!("The proxy {{{address}}} {text}{}", if text.ends_with('.') { "" } else { "." }));
         assert!(started.elapsed() < Duration::from_secs(3));
@@ -304,7 +336,7 @@ impl Judge {
     }
 
     fn choose(&self, scheme: &str, password: &str) {
-        LocalConfig::set_proxy(&format!("{scheme}://{}", self.address), "me", Some(password)).unwrap();
+        choose_proxy(&format!("{scheme}://{}", self.address), "me", Some(password)).unwrap();
     }
 
     /// So many logins have come since the last time, and so many at once.
@@ -337,7 +369,7 @@ fn a_login_that_is_refused_is_sent_once_until_the_user_does_something() {
                 assert_eq!((connections(20).await, judge.count()), (0, (1, 1)), "{scheme}");
                 assert_eq!((connections(20).await, judge.count()), (0, (0, 0)), "{scheme}");
                 // He clicks, and it is still wrong.
-                LocalConfig::may_ask_proxy_again();
+                may_log_in_again();
                 assert_eq!((connections(20).await, judge.count()), (0, (1, 1)), "{scheme}");
                 judge.choose(scheme, "wrong");
                 assert_eq!((connections(20).await, judge.count()), (0, (1, 1)), "{scheme}");
@@ -355,17 +387,54 @@ fn a_login_that_is_refused_is_sent_once_until_the_user_does_something() {
                 assert_eq!((connections(1).await, judge.count().0), (0, 1), "{scheme}");
                 assert_eq!((connections(20).await, judge.count().0), (0, 0), "{scheme}");
             }
+        });
+    });
+}
 
-            // A proxy that says nothing does not keep the others waiting for long.
-            let judge = Judge::new(Kind::Http, Duration::from_secs(8)).await;
-            judge.choose("http", "right");
-            judge.is_right.store(true, Ordering::SeqCst);
-            let slow = tokio::spawn(connect_as_viewer("away.example", 6_000));
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            let started = Instant::now();
+/// An HTTP proxy at the end of a long line. It says nothing about a computer that is away, for as long as it is.
+async fn silent_proxy(round_trip: Duration, is_away: Arc<AtomicBool>) -> SocketAddr {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut viewer, _)) = listener.accept().await {
+            let is_away = is_away.clone();
+            tokio::spawn(async move {
+                let mut part = [0; 1024];
+                let length = viewer.read(&mut part).await?;
+                tokio::time::sleep(round_trip).await;
+                // It has tried to connect, and nothing comes back.
+                if part[..length].starts_with(b"CONNECT away.example") && is_away.load(Ordering::SeqCst) {
+                    return viewer.read(&mut part).await.map(|_| ());
+                }
+                viewer.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await?;
+                viewer.read(&mut part).await.map(|_| ())
+            });
+        }
+    });
+    address
+}
+
+/// Six connections of a browser through a tunnel to a computer that sleeps, and a window to another one.
+#[cfg(target_os = "linux")]
+#[test]
+fn many_connections_to_a_computer_that_is_away_do_not_keep_another_waiting() {
+    in_private_process("proxy::tests::many_connections_to_a_computer_that_is_away_do_not_keep_another_waiting", |_| {
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let address = silent_proxy(Duration::from_millis(300), Arc::new(AtomicBool::new(true))).await;
+            choose_proxy(&format!("http://{address}"), "me", Some("right")).unwrap();
+            for _ in 0..6 {
+                tokio::spawn(connect_as_viewer("away.example", 18_000));
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            // A search tries again soon and does not stand in line.
+            let begun = Instant::now();
+            assert!(connect_in_search("away.example", 6_000).await.is_err());
+            assert!(begun.elapsed() < Duration::from_secs(1));
             assert!(connect_as_viewer("home.example", 18_000).await.is_ok());
-            assert!(started.elapsed() < Duration::from_secs(12), "{:?}", started.elapsed());
-            assert!(slow.await.unwrap().is_err());
+            let waited = begun.elapsed();
+            println!("ANOTHER_COMPUTER_WAITED {waited:?}");
+            assert!(waited < PATIENCE + Duration::from_secs(2), "{waited:?}");
         });
     });
 }

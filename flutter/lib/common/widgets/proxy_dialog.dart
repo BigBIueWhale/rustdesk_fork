@@ -6,6 +6,8 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge.dart' show FfiException;
 
 const kDirectConnection = 'Without a proxy';
+const _enterPasswordAgain =
+    'Enter the password again. Without one, press OK once more.';
 const _schemes = {'SOCKS5': 'socks5://', 'HTTP CONNECT': 'http://'};
 
 /// Which proxy the connections of this viewer take. Only the user chooses one, here.
@@ -35,6 +37,9 @@ class _ProxyDialogState extends State<ProxyDialog> {
   late final _user = TextEditingController(text: widget.current.user);
   final _password = TextEditingController();
   bool _saving = false;
+
+  /// The saved password is only for the former address and user name.
+  bool _wasAskedForPassword = false;
   String _failure = '';
 
   String _translate(String text) =>
@@ -68,7 +73,10 @@ class _ProxyDialogState extends State<ProxyDialog> {
     final address = _kind == null ? '' : '${_schemes[_kind]}${_address.text.trim()}';
     final user = _user.text.trim();
     // An empty field leaves the saved one, unless there is no user any more who could have one.
-    final password = _password.text.isEmpty && user.isNotEmpty ? null : _password.text;
+    final password =
+        _password.text.isEmpty && user.isNotEmpty && !_wasAskedForPassword
+            ? null
+            : _password.text;
     try {
       await widget.save(address, user, password);
       if (mounted) widget.close();
@@ -77,6 +85,7 @@ class _ProxyDialogState extends State<ProxyDialog> {
       setState(() {
         _saving = false;
         _failure = error is FfiException ? error.message.split('\n').first : 'Failed';
+        _wasAskedForPassword = _failure == _enterPasswordAgain;
       });
     }
   }
@@ -125,7 +134,7 @@ class _ProxyDialogState extends State<ProxyDialog> {
             const SizedBox(height: 8),
             Text(
                 _translate(
-                    'All connections from here to other computers go through the proxy, also those in your own network. If it does not work, there is no connection. It sees the addresses, but nothing of the sessions. The user name and password for it are sent to it unencrypted.'),
+                    'All connections from here to other computers go through the proxy, also those in your own network. If it does not work, there is no connection. It sees the addresses, but nothing of the sessions. The user name and password for it are sent to it unencrypted. In a foreign network, somebody can pose as the proxy and gets them, also when RustDesk looks for a computer again by itself.'),
                 style: small),
           ],
           if (_failure.isNotEmpty)
@@ -172,16 +181,43 @@ class _ProxySettingState extends State<ProxySetting> {
   Widget build(BuildContext context) => FutureBuilder<ProxyChoice>(
       future: _choice,
       builder: (context, snapshot) {
-        final choice = snapshot.data;
+        final error = snapshot.error;
+        final choice = snapshot.data ??
+            (error == null
+                ? null
+                : const ProxyChoice(address: '', user: '', hasPassword: false));
         if (choice == null) return const SizedBox(height: 40);
         return Row(children: [
           Expanded(
-              child: Text(choice.address.isEmpty
-                  ? translate(kDirectConnection)
-                  : choice.address)),
+              child: Text(error is FfiException
+                  ? translate(error.message.split('\n').first)
+                  : choice.address.isEmpty
+                      ? translate(kDirectConnection)
+                      : choice.address)),
           OutlinedButton(
               onPressed: () => _change(choice),
               child: Text(translate('Change'))),
         ]);
       });
+}
+
+/// A tunnel is open, but the proxy refuses the login, or its settings cannot be
+/// used. Every connection of a program reports it, and one message is enough.
+void showProxyRefusal(
+    SessionID sessionId, String reason, OverlayDialogManager dialogManager) {
+  final tag = 'proxy-refusal-$sessionId';
+  if (dialogManager.existing(tag)) return;
+  dialogManager.show(
+      (setState, close, context) => CustomAlertDialog(
+            title: Text(translate('Proxy')),
+            content: SelectableText(translate(reason)),
+            actions: [
+              dialogButton('Close', onPressed: close, isOutline: true),
+              dialogButton('Try again', onPressed: () {
+                if (close()) bind.mainTryProxyAgain();
+              }),
+            ],
+            onCancel: close.call,
+          ),
+      tag: tag);
 }

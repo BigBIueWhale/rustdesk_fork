@@ -247,7 +247,7 @@ fn why_unreachable(error: hbb_common::anyhow::Error) -> hbb_common::anyhow::Erro
 }
 
 /// If the proxy refuses the login, the user has to change the settings or to try again. Nothing may do that by itself.
-fn needs_user(error: &hbb_common::anyhow::Error) -> bool {
+pub(crate) fn needs_user(error: &hbb_common::anyhow::Error) -> bool {
     error.downcast_ref::<ProxyError>().map_or(false, ProxyError::needs_user)
 }
 

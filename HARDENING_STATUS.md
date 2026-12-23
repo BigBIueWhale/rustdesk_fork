@@ -217,8 +217,13 @@ directions.
   itself. A packet that wakes a computer stays in the own network then. (tested with proxies that cut off, change or never end their answer, and with a tunnel over two outages; never with a real proxy of a company)
 - A login that the proxy refuses is sent once, whatever the program has open: every session, search, tunnel and the wait for a computer that wakes ends
   with the sentence that names the proxy, and asks again only after a click or new settings. A few wrong ones would lock the account of the user at his
-  company. While nobody knows whether a login is right, one connection tries it and the others wait, for up to three seconds each. A program that runs twice
-  sends it twice, and an HTTP proxy that needs more than six seconds to refuse it is asked again by a search. (tested)
+  company. While nobody knows whether a login is right, one connection tries it and the others wait, for up to three seconds each, and only one for each
+  computer stands in line. A program that runs twice sends it twice, and an HTTP proxy that needs more than six seconds to refuse it is asked again by a
+  search. (tested) The login is a user name and a password (`Basic`, RFC 1929), unencrypted. NTLM and Kerberos do not work, and the message says so.
+- The choice of the proxy is in a file of its own, which every connection reads. Without the file, connections are direct. If it is damaged, nothing
+  connects until there is a new choice. (tested)
+- A computer counts as awake when RustDesk answers there. A connection alone is no sign: `ssh -D` reports one before it has tried. The question ends before
+  the proof of a password, so the host counts no attempt. (tested)
 - A false computer learns no more from a forgotten window than a stranger from a host: some 2,900 guesses a day, and some
   5,800 if it sits on the line and lets the right computer answer now and then. A window has a store of 20 proofs of the
   password that may lead to nothing, and gets one more every 30 seconds. A right proof gives back only itself, and fills the

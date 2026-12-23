@@ -13,6 +13,7 @@ use crate::{
 };
 use hbb_common::{
     anyhow::Error,
+    cpace::HandshakeError,
     config::{is_behind_proxy, Config, LocalConfig, PeerConfig, CONNECT_TIMEOUT, READ_TIMEOUT},
     direct_address::DirectAddress,
     log,
@@ -62,13 +63,28 @@ pub(crate) async fn wake_computer(
     }
 }
 
-/// Whether the computer takes connections now. Fails if only the user can help.
+/// Whether RustDesk answers there now. Fails if only the user can help.
+///
+/// A connection alone says nothing: `ssh -D` reports one before it has tried, and a router can accept one for a computer
+/// that is away. So this begins the exchange of the password and stops before the proof. The host counts no attempt then,
+/// and learns no password.
 #[tokio::main(flavor = "current_thread")]
 pub(crate) async fn answers(id: String) -> ResultType<bool> {
-    match connect_as_viewer(&id, 3000).await {
-        Err(err) if super::needs_user(&err) => Err(err),
-        result => Ok(result.is_ok()),
-    }
+    let mut stream = match connect_as_viewer(&id, 3000).await {
+        Ok(stream) => stream,
+        Err(err) if super::needs_user(&err) => return Err(err),
+        Err(_) => return Ok(false),
+    };
+    let Some(framed) = stream.as_framed_tcp_mut() else { return Ok(false) };
+    let has_answered = std::cell::Cell::new(false);
+    let before_the_proof = async {
+        has_answered.set(true);
+        false
+    };
+    let exchange = hbb_common::cpace::run_viewer(framed, "no password", None, before_the_proof);
+    // One that takes no password for a while is awake as well.
+    let is_paused = matches!(timeout(5000, exchange).await, Ok(Err(HandshakeError::Paused(_))));
+    Ok(has_answered.get() || is_paused)
 }
 
 /// The saved computers that could send the packet for `id`: those that are probably in the same network,

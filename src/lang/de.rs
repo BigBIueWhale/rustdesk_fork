@@ -677,7 +677,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Address of the proxy", "Adresse des Proxys"),
         ("User name, if the proxy wants one", "Benutzername, falls der Proxy einen will"),
         ("Leave it empty to keep the saved one", "Leer lassen, um das gespeicherte zu behalten"),
-        ("All connections from here to other computers go through the proxy, also those in your own network. If it does not work, there is no connection. It sees the addresses, but nothing of the sessions. The user name and password for it are sent to it unencrypted.", "Alle Verbindungen von hier zu anderen Computern gehen durch den Proxy, auch die im eigenen Netzwerk. Funktioniert er nicht, gibt es keine Verbindung. Er sieht die Adressen, aber nichts von den Sitzungen. Benutzername und Passwort für ihn werden ihm unverschlüsselt geschickt."),
+        ("All connections from here to other computers go through the proxy, also those in your own network. If it does not work, there is no connection. It sees the addresses, but nothing of the sessions. The user name and password for it are sent to it unencrypted. In a foreign network, somebody can pose as the proxy and gets them, also when RustDesk looks for a computer again by itself.", "Alle Verbindungen von hier zu anderen Computern gehen durch den Proxy, auch die im eigenen Netzwerk. Funktioniert er nicht, gibt es keine Verbindung. Er sieht die Adressen, aber nichts von den Sitzungen. Benutzername und Passwort für ihn werden ihm unverschlüsselt geschickt. In einem fremden Netz kann sich jemand als der Proxy ausgeben und bekommt sie, auch wenn RustDesk von selbst wieder nach einem Computer sucht."),
         ("the settings of the proxy are not valid", "Die Angaben zum Proxy sind nicht gültig. Die Adresse braucht einen Port."),
         ("The proxy {} cannot be reached.", "Der Proxy {} ist nicht erreichbar."),
         ("The proxy {} does not answer.", "Der Proxy {} antwortet nicht."),
@@ -688,5 +688,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The saved password for the proxy {} cannot be read on this computer. Enter it again in the settings.", "Das gespeicherte Passwort für den Proxy {} kann auf diesem Computer nicht gelesen werden. Geben Sie es in den Einstellungen neu ein."),
         ("The settings for the proxy {} are not valid.", "Die Einstellungen für den Proxy {} sind nicht gültig."),
         ("The text is too long to be typed. Copy it, or send it as a file.", "Der Text ist zu lang, um getippt zu werden. Kopieren Sie ihn, oder senden Sie ihn als Datei."),
+        ("The proxy {} takes no login with a user name and a password. Other kinds, such as NTLM or Kerberos, are not supported.", "Der Proxy {} nimmt keine Anmeldung mit Benutzername und Passwort an. Andere Arten wie NTLM oder Kerberos werden nicht unterstützt."),
+        ("The file {} cannot be read. It says which proxy to use. Choose it again in the settings.", "Die Datei {} kann nicht gelesen werden. In ihr steht, welcher Proxy benutzt wird. Wählen Sie ihn in den Einstellungen neu."),
+        ("Enter the password again. Without one, press OK once more.", "Geben Sie das Passwort neu ein. Wenn es keines gibt, drücken Sie noch einmal OK."),
+        ("Try again", "Noch einmal versuchen"),
     ].iter().cloned().collect();
 }

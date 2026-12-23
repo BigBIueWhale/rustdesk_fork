@@ -33,7 +33,16 @@ pub async fn connect_tcp_local(
 /// proxy fails, this fails, with an error that names it (`ProxyError`).
 pub async fn connect_as_viewer(target: &str, ms_timeout: u64) -> ResultType<Stream> {
     match chosen_proxy()? {
-        Some(proxy) => proxy.connect(target, ms_timeout).await,
+        Some(proxy) => proxy.connect(target, ms_timeout, true).await,
+        None => connect_tcp_local(target, None, ms_timeout).await,
+    }
+}
+
+/// The same for a search that tries again soon anyway. It fails at once if another connection to this computer waits for its
+/// turn at the proxy: that one brings the answer.
+pub async fn connect_in_search(target: &str, ms_timeout: u64) -> ResultType<Stream> {
+    match chosen_proxy()? {
+        Some(proxy) => proxy.connect(target, ms_timeout, false).await,
         None => connect_tcp_local(target, None, ms_timeout).await,
     }
 }

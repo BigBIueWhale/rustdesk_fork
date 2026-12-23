@@ -1000,7 +1000,7 @@ pub fn check_clipboard_cm(also_brought: bool) -> ResultType<MultiClipboards> {
 const HELD_RETRY: Duration = Duration::from_millis(250);
 
 /// Windows counts the changes of its clipboard, also while it is closed to everybody. Nobody else needs this,
-/// because only Windows closes it.
+/// because only Windows closes it. 0 means that Windows does not say.
 #[cfg(not(target_os = "android"))]
 fn clipboard_number() -> u32 {
     #[cfg(target_os = "windows")]
@@ -1042,8 +1042,16 @@ fn update_clipboard_(
     put_or_hold(data, side, owner, copy, clipboard_number(), true);
 }
 
+/// Whether something else has been put on the clipboard between two numbers. Without one, nobody can say, and a
+/// copy that waits is not thrown away for that.
+#[cfg(not(target_os = "android"))]
+fn has_changed(before: u32, now: u32) -> bool {
+    before != 0 && now != 0 && before != now
+}
+
 /// Puts a copy of a peer on the clipboard. A locked Windows lets no program at it: the copy is kept and tried
-/// again until it gets there, its session ends, or something newer is copied.
+/// again until it gets there, its session ends, or something newer is copied. Only Windows closes its clipboard:
+/// X11 says "occupied" when its connection is dead, and then nothing gets there any more.
 #[cfg(not(target_os = "android"))]
 fn put_or_hold(
     data: Vec<ClipboardData>,
@@ -1054,10 +1062,11 @@ fn put_or_hold(
     is_first: bool,
 ) {
     match set_native_clipboard_data_(&data, side, Some(&owner), Some(copy)) {
-        Ok(()) => {}
-        Err(error) if matches!(error.downcast_ref(), Some(arboard::Error::ClipboardOccupied)) => {
+        Ok(()) if is_first => {}
+        Ok(()) => log::info!("The copy that waited is on the clipboard now, after change {}.", clipboard_number()),
+        Err(error) if cfg!(target_os = "windows") && matches!(error.downcast_ref(), Some(arboard::Error::ClipboardOccupied)) => {
             if is_first {
-                log::info!("The clipboard cannot be opened now. The copy goes there as soon as it can.");
+                log::info!("The clipboard cannot be opened now, after change {before}. The copy goes there as soon as it can.");
             }
             let held = ClipboardUpdateRequest::Held { data, side, owner, before };
             CLIPBOARD_UPDATES.again(copy, held, HELD_RETRY);
@@ -1315,10 +1324,11 @@ fn handle_clipboard_update_request(copy: u64, request: ClipboardUpdateRequest) {
             owner,
         } => update_clipboard_(multi_clipboards, side, owner, copy),
         ClipboardUpdateRequest::Held { data, side, owner, before } => {
-            if owner.is_live() && clipboard_number() == before {
+            let now = clipboard_number();
+            if owner.is_live() && !has_changed(before, now) {
                 put_or_hold(data, side, owner, copy, before, false);
             } else {
-                log::debug!("a copy that waited for the clipboard is not wanted any more");
+                log::debug!("a copy that waited for the clipboard is not wanted any more: change {before}, now {now}");
             }
         }
         ClipboardUpdateRequest::SetScreenshot { png, completion } => {

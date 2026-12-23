@@ -2495,9 +2495,12 @@ static LRESULT CALLBACK cliprdr_proc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM 
 		if (wParam == UNSET_FILES_TIMER)
 		{
 			IDataObject *offer = clipboard->unset_obj;
+			DWORD number = GetClipboardSequenceNumber();
 
-			/* Windows counts its changes also while the clipboard is closed to everybody, so a later copy shows. */
-			if (!offer || clipboard->closing || GetClipboardSequenceNumber() != clipboard->unset_number)
+			/* Windows counts its changes also while the clipboard is closed to everybody, so a later copy shows.
+			 * 0 means that it does not say, and then nothing is thrown away. */
+			if (!offer || clipboard->closing ||
+				(number != 0 && clipboard->unset_number != 0 && number != clipboard->unset_number))
 				wf_forget_unset_files(clipboard);
 			else
 			{

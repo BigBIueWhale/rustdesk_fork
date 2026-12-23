@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_hbb/common/widgets/administrator_rights.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
+import 'package:flutter_hbb/common/widgets/proxy_dialog.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/cm_file_model.dart';
@@ -854,13 +855,6 @@ class FfiModel with ChangeNotifier {
       }
     } else if (name == 'cancel_msgbox') {
       cancelMsgBox(evt, sessionId);
-    } else if (name == 'on_url_scheme_received') {
-      // currently comes from desktop URL IPC
-      onUrlSchemeReceived(evt);
-    } else if (name == 'on_desktop_instance_activate_requested') {
-      onDesktopInstanceActivateRequested();
-    } else if (name == 'on_desktop_instances_close_requested') {
-      onDesktopInstancesCloseRequested();
     } else if (name == 'on_voice_call_waiting') {
       // Waiting for the response from the peer.
       parent.target?.chatModel.onVoiceCallWaiting();
@@ -1264,6 +1258,8 @@ class FfiModel with ChangeNotifier {
           connectsAtOnce: ![ConnType.portForward, ConnType.rdp]
               .contains(parent.target!.connType),
           onCancel: parent.target!.viewCloseCallback(sessionId));
+    } else if (type == 'proxy-needs-user') {
+      showProxyRefusal(sessionId, text, dialogManager);
     } else if (type == 'restarting') {
       showMsgBox(sessionId, type, title, text, link, true, dialogManager,
           hasCancel: false);
@@ -1325,7 +1321,8 @@ class FfiModel with ChangeNotifier {
         .replaceAutomaticRetry(requested: hasRetry);
 
     void retry(
-        OverlayDialogManager retryDialogManager, SessionID retrySessionId) {
+        OverlayDialogManager retryDialogManager, SessionID retrySessionId,
+        {bool byClick = true}) {
       if (retrySessionId != sessionId ||
           !_isCurrentSession(sessionId) ||
           retryGeneration == null ||
@@ -1334,7 +1331,7 @@ class FfiModel with ChangeNotifier {
       }
       _timer?.cancel();
       _timer = null;
-      _performReconnect(retryDialogManager, retrySessionId);
+      _performReconnect(retryDialogManager, retrySessionId, byClick);
     }
 
     // R-SV/R-G4: the audit note-at-close prompt is removed (the audit GUID is never
@@ -1355,7 +1352,7 @@ class FfiModel with ChangeNotifier {
         reconnectTimeout: retryGeneration == null ? null : _reconnects);
     if (retryGeneration != null) {
       _timer = Timer(Duration(seconds: _reconnects), () {
-        retry(dialogManager, sessionId);
+        retry(dialogManager, sessionId, byClick: false);
       });
       // Keep automatic recovery available during a prolonged outage.
       _reconnects = min(_reconnects * 2, 30);
@@ -1374,17 +1371,17 @@ class FfiModel with ChangeNotifier {
     _timer?.cancel();
     _timer = null;
     _reconnectScheduleAuthority.replaceAutomaticRetry(requested: false);
-    _performReconnect(owner.dialogManager, sessionId);
+    _performReconnect(owner.dialogManager, sessionId, true);
   }
 
-  void _performReconnect(
-      OverlayDialogManager dialogManager, SessionID sessionId) {
+  void _performReconnect(OverlayDialogManager dialogManager,
+      SessionID sessionId, bool byClick) {
     if (!_isCurrentSession(sessionId)) return;
     final closeView = parent.target!.viewCloseCallback(sessionId);
     // Disable relative mouse mode before reconnecting to ensure cursor is released.
     parent.target?.inputModel.setRelativeMouseMode(false);
     parent.target?.inputModel.suspendKeyboardInput();
-    bind.sessionReconnect(sessionId: sessionId);
+    bind.sessionReconnect(sessionId: sessionId, byClick: byClick);
     clearPermissions();
     dialogManager.dismissAll();
     dialogManager.showLoading(translate('Connecting...'),
@@ -6227,7 +6224,7 @@ class FFI {
     if (!owner.isCurrent) return false;
     ffiModel.waitForFirstImage.value = false;
     if (!owner.isCurrent) return false;
-    dialogManager.dismissAll();
+    dialogManager.dismissPassing();
     for (final cb in imageModel.callbacksOnFirstImage) {
       if (!owner.isCurrent) return false;
       cb(id);

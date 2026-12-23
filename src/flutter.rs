@@ -2945,6 +2945,7 @@ pub fn session_add(
     } else {
         ConnType::DEFAULT_CONN
     };
+    hbb_common::proxy::may_log_in_again();
 
     // Mobile has one isolate-wide owner UUID but every outgoing connection has its own UUID.
     // Android's foreground service deliberately keeps the Rust process alive when the Flutter

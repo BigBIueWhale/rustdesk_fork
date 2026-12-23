@@ -11,8 +11,8 @@ use hbb_common::{anyhow::anyhow, config::Config, log, public_port::Family, tokio
 use std::{
     cell::UnsafeCell,
     io,
-    net::TcpListener,
-    os::windows::io::{AsRawSocket, FromRawSocket},
+    net::{TcpListener, TcpStream},
+    os::windows::io::{AsRawSocket, FromRawSocket, OwnedSocket},
     sync::{
         atomic::{AtomicU32, Ordering},
         Mutex, OnceLock,
@@ -52,6 +52,9 @@ struct Content {
     session: AtomicU32,
     /// Changes when the service has stored a setting.
     settings: AtomicU32,
+    /// Not 0 if this server only serves the trial of its version, see `trial`. Then it gets connections instead of ports,
+    /// one after the other.
+    is_on_trial: AtomicU32,
 }
 
 #[repr(C)]
@@ -136,22 +139,48 @@ impl ServerPage {
     /// close it any more: it would listen for ever and answer nobody. So this fails then, and the child
     /// has to go.
     pub(super) fn hand_over(&self, door: &Door, child: u32) -> ResultType<()> {
-        let content = self.content();
-        let count = content.handed_over.load(Ordering::Relaxed);
-        if content.taken.load(Ordering::Acquire) != count {
-            return Err(anyhow!("the server child has not taken the former public ports"));
-        }
         if door.state() != DoorState::Open {
+            self.require_everything_taken()?;
             self.tell(door);
             return Ok(());
         }
+        self.hand_over_sockets(door.listeners().map(|listener| listener.as_raw_socket()), child)
+    }
+
+    /// Only a server on trial gets this.
+    pub(super) fn hand_over_connection(&self, connection: &TcpStream, child: u32) -> ResultType<()> {
+        self.hand_over_sockets(std::iter::once(connection.as_raw_socket()), child)
+    }
+
+    /// Before the child starts.
+    pub(super) fn begin_trial(&self) {
+        self.content().is_on_trial.store(1, Ordering::Release);
+        // So it counts its turns without a password, too.
+        self.content().door.store(DOOR_NO_PASSWORD, Ordering::Release);
+    }
+
+    pub(super) fn network_has_ever_turned(&self) -> bool {
+        self.content().turns.load(Ordering::Relaxed) != 0
+    }
+
+    fn require_everything_taken(&self) -> ResultType<u32> {
+        let content = self.content();
+        let count = content.handed_over.load(Ordering::Relaxed);
+        if content.taken.load(Ordering::Acquire) != count {
+            return Err(anyhow!("the server child has not taken the former sockets"));
+        }
+        Ok(count)
+    }
+
+    fn hand_over_sockets(&self, given: impl Iterator<Item = u64>, child: u32) -> ResultType<()> {
+        let count = self.require_everything_taken()?;
+        let content = self.content();
         let sockets = unsafe { &mut *content.sockets.get() };
         sockets.count = 0;
-        for (listener, info) in door.listeners().zip(&mut sockets.info) {
-            let socket = SOCKET(listener.as_raw_socket() as usize);
-            if unsafe { WSADuplicateSocketW(socket, child, info) } != 0 {
+        for (socket, info) in given.zip(&mut sockets.info) {
+            if unsafe { WSADuplicateSocketW(SOCKET(socket as usize), child, info) } != 0 {
                 return Err(anyhow!(
-                    "could not give the server child the public port: {}",
+                    "could not give the server child a socket: {}",
                     io::Error::last_os_error()
                 ));
             }
@@ -289,12 +318,8 @@ pub(crate) async fn take_public_ports() -> io::Result<Vec<tokio::net::TcpListene
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let mut held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let count = page.handed_over.load(Ordering::Acquire);
-    if page.taken.load(Ordering::Relaxed) != count {
-        let sockets = unsafe { &*page.sockets.get() };
-        let given = sockets.info.iter().take(sockets.count as usize);
-        *held = given.map(open_handed_over).collect::<io::Result<_>>()?;
-        page.taken.store(count, Ordering::Release);
+    if let Some(sockets) = take_sockets(page)? {
+        *held = sockets.into_iter().map(TcpListener::from).collect();
     }
     if held.is_empty() {
         return match page.door.load(Ordering::Acquire) {
@@ -323,7 +348,38 @@ pub(crate) fn has_other_public_ports() -> bool {
     })
 }
 
-fn open_handed_over(info: &WSAPROTOCOL_INFOW) -> io::Result<TcpListener> {
+/// Whether this server only serves the trial of its version. Nobody else reaches it then, so it opens nothing.
+pub(crate) fn is_on_trial() -> bool {
+    page_from_service().is_some_and(|page| page.is_on_trial.load(Ordering::Acquire) != 0)
+}
+
+/// The next connection of the trial.
+pub(crate) async fn take_connection() -> io::Result<TcpStream> {
+    let Some(page) = page_from_service() else {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "the trial shares no page with this server"));
+    };
+    loop {
+        if let Some(socket) = take_sockets(page)?.and_then(|sockets| sockets.into_iter().next()) {
+            return Ok(TcpStream::from(socket));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// What this process has been given since the last call.
+fn take_sockets(page: &Content) -> io::Result<Option<Vec<OwnedSocket>>> {
+    let count = page.handed_over.load(Ordering::Acquire);
+    if page.taken.load(Ordering::Relaxed) == count {
+        return Ok(None);
+    }
+    let sockets = unsafe { &*page.sockets.get() };
+    let given = sockets.info.iter().take(sockets.count as usize);
+    let taken = given.map(open_handed_over).collect::<io::Result<_>>()?;
+    page.taken.store(count, Ordering::Release);
+    Ok(Some(taken))
+}
+
+fn open_handed_over(info: &WSAPROTOCOL_INFOW) -> io::Result<OwnedSocket> {
     let started = unsafe { WSAStartup(0x0202, &mut WSADATA::default()) };
     if started != 0 {
         return Err(io::Error::from_raw_os_error(started));
@@ -339,5 +395,5 @@ fn open_handed_over(info: &WSAPROTOCOL_INFOW) -> io::Result<TcpListener> {
         )
     }
     .map_err(|_| io::Error::last_os_error())?;
-    Ok(unsafe { TcpListener::from_raw_socket(socket.0 as _) })
+    Ok(unsafe { OwnedSocket::from_raw_socket(socket.0 as _) })
 }

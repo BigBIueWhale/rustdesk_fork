@@ -41,6 +41,13 @@ the window of the program.
   well, with something left for the next start of Windows: mostly old files that go then. If new files wait for it, setup says in the terminal
   and in the event log that Windows has to be restarted. Setup restarts Windows by itself in one case only: while `hardened.1` to `.6` are
   replaced, another program deletes the service of RustDesk, and Windows cannot make it again.
+- **An update tries itself.** The new version logs in to itself with your password before the service starts, and Windows Installer looks for
+  another 15 seconds whether the service stays. If either fails, the version before comes back by itself, with its settings, after five minutes
+  at most. The start page and the first viewer say so. The reason is in the event log of Windows, under *Application*:
+  `Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='RustDesk'} -MaxEvents 3 | % { $_.Properties.Value }`
+- **If another program has a file of RustDesk open** and Windows cannot end it, the update waits for five minutes at most, and you can connect
+  meanwhile. After that it is refused, and nothing has changed. The event log names the program. End it, or restart Windows, and update again.
+- **If the power fails** during an update, the version before is back about a minute after Windows has started. Then update once more.
 
 ### Without a monitor
 
@@ -91,6 +98,17 @@ other kinds of session.
 **Saved passwords.** Every program that runs under your account can read the passwords that the viewer has saved, and log in to those computers. No system
 prevents that without asking you each time. So do not save the password of an important computer, or use an account of its own for RustDesk. If the
 computer in front of you was infected, set new passwords on all computers that were saved there.
+
+**From a network that only lets a proxy out,** as in many companies: choose the proxy in the settings under *General*, SOCKS5 or HTTP CONNECT. All connections
+of this viewer go through it then, also those in your own network, and never around it. Many proxies only allow port 443, so [choose that one](#another-port)
+at the host. The proxy sees which address you connect to. The password and the session stay between the two computers. RustDesk does not look for a proxy
+by itself, and does not use the one of the system. Waking a computer directly only reaches your own network then; through
+[another computer](WAKE-ON-LAN.md) it works from anywhere. If the proxy refuses your user name and password, for example because the password has
+expired, RustDesk sends them only once, so that your account there is not locked. It tries again when you change the settings or click "Reconnect" or
+"Try again". Proxies that only take NTLM or Kerberos do not work. The login crosses the network unencrypted, and in a foreign network somebody can pose
+as the proxy and gets it.
+
+Your own SSH server is a proxy as well: `ssh -D 1080 me@server.example` on the computer in front of you, and then SOCKS5 with `127.0.0.1:1080`.
 
 **The login screen.** "Type system password" in the menu of the session types the password of your account there, so that you do not have to do it after
 each restart. The first time it asks for the password, and saves it if you want that; the pencil beside it changes or deletes it. Click into the field for the

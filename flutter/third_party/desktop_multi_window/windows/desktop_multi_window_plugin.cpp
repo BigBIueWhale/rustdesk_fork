@@ -43,6 +43,14 @@ void DesktopMultiWindowPlugin::RegisterWithRegistrar(
   registrar->AddPlugin(std::move(plugin));
 }
 
+// Lives as long as the engine of the main window.
+class MainWindowAttachment : public flutter::Plugin {
+ public:
+  ~MainWindowAttachment() override {
+    MultiWindowManager::Instance()->DetachFlutterMainWindow();
+  }
+};
+
 DesktopMultiWindowPlugin::DesktopMultiWindowPlugin() = default;
 
 DesktopMultiWindowPlugin::~DesktopMultiWindowPlugin() = default;
@@ -214,6 +222,9 @@ void DesktopMultiWindowPluginRegisterWithRegistrar(
   auto channel = WindowChannel::RegisterWithRegistrar(registrar, 0);
   MultiWindowManager::Instance()->AttachFlutterMainWindow(hwnd,
                                                           std::move(channel));
+  flutter::PluginRegistrarManager::GetInstance()
+      ->GetRegistrar<flutter::PluginRegistrarWindows>(registrar)
+      ->AddPlugin(std::make_unique<MainWindowAttachment>());
 }
 
 void InternalMultiWindowPluginRegisterWithRegistrar(FlutterDesktopPluginRegistrarRef registrar) {

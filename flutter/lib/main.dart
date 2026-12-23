@@ -142,6 +142,8 @@ void runMainApp() async {
     await bind.mainStartStatusSync();
   }
   runApp(App());
+  listenToOtherStarts();
+  if (isWindows || isMacOS) unawaited(bind.mainStartIpcUrlServer());
 
   bool? alwaysOnTop;
   if (isDesktop) {
@@ -573,6 +575,17 @@ void registerEventHandler() {
   // PluginUiManager, plugin-callback peer selection). The Rust plugin framework that fired this
   // event is gone, so it never arrives. The handler + its Dart UI are deleted with the framework.
   // R-G4 / R-SV6a / §18: the account-bound Android deployment event, UI, and bridge ABI are excised.
+}
+
+/// What a link, another start of the program or macOS asks of the running program. Only the main window hears it, also while it is hidden.
+void listenToOtherStarts() {
+  final model = gFFI.ffiModel;
+  final wishes = <String, void Function(Map<String, dynamic>)>{
+    'on_url_scheme_received': model.onUrlSchemeReceived,
+    'on_desktop_instance_activate_requested': (_) => model.onDesktopInstanceActivateRequested(),
+    'on_desktop_instances_close_requested': (_) => model.onDesktopInstancesCloseRequested(),
+  };
+  wishes.forEach((name, answer) => platformFFI.registerEventHandler(name, 'main', (event) async => answer(event), replace: true));
 }
 
 Widget keyListenerBuilder(BuildContext context, Widget? child) {

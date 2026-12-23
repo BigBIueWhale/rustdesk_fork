@@ -5,6 +5,7 @@ import 'package:flutter_hbb/common/widgets/wake_dialog.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/native_model.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge.dart' show FfiException;
 import 'package:flutter_test/flutter_test.dart';
 
 String _translate(String text) =>
@@ -42,15 +43,19 @@ class _Program implements RustdeskImpl {
 }
 
 class _Scene {
-  _Scene(this.outcomes, {this.answersAfter, this.reason = ''});
+  _Scene(this.outcomes, {this.answersAfter, this.refusedAt, this.reason = ''});
 
   final List<WakeOutcome> outcomes;
   final String reason;
 
   /// So many calls get no answer. Null if nobody ever answers.
   final int? answersAfter;
+
+  /// The proxy refuses the login at this call.
+  final int? refusedAt;
   final log = <String>[];
   var calls = 0;
+  var clicks = 0;
 
   Future<void> show(WidgetTester tester,
           {String? chosen,
@@ -75,8 +80,15 @@ class _Scene {
                     return WakeAnswer(
                         outcome: outcomes.removeAt(0), reason: reason);
                   },
-                  answers: () async =>
-                      answersAfter != null && ++calls > answersAfter!,
+                  answers: (byClick) async {
+                    calls++;
+                    if (byClick) clicks++;
+                    if (calls == refusedAt) {
+                      throw FfiException('RESULT_ERROR',
+                          'The proxy {proxy:1} does not accept the user name and password.');
+                    }
+                    return answersAfter != null && calls > answersAfter!;
+                  },
                   save: (helper, connects) async =>
                       log.add('save $helper $connects'),
                   connect: () => log.add('connect'),
@@ -224,6 +236,27 @@ void main() {
     expect(find.byType(DropdownButton<String>), findsOneWidget);
     await scene.press(tester, 'Wake up');
     expect(find.text('Waiting for office…'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 10));
+  });
+
+  testWidgets('it stops asking when the proxy refuses the login',
+      (tester) async {
+    final scene = _Scene([WakeOutcome.Sent, WakeOutcome.Sent], refusedAt: 3);
+    await scene.show(tester, chosen: '192.0.2.8');
+    await tester.pump();
+    expect(find.text('Waiting for office…'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump(const Duration(seconds: 2));
+    expect(
+        find.text(
+            'The proxy proxy:1 does not accept the user name and password.'),
+        findsOneWidget);
+    await tester.pump(const Duration(minutes: 3));
+    expect((scene.calls, scene.clicks), (3, 1));
+    // The user tries it once more.
+    await scene.press(tester, 'Wake up');
+    expect((scene.calls, scene.clicks), (4, 2));
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 10));
   });

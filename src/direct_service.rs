@@ -1109,6 +1109,9 @@ enum PublicPort {
     /// The service accepts them.
     #[cfg(target_os = "linux")]
     Service(crate::platform::linux::Passed),
+    /// The program that tries this version gives them.
+    #[cfg(windows)]
+    Trial,
 }
 
 impl PublicPort {
@@ -1118,7 +1121,11 @@ impl PublicPort {
         #[cfg(target_os = "linux")]
         let port = Self::Service(crate::platform::linux::Passed::open()?);
         #[cfg(windows)]
-        let port = Self::Listeners(crate::platform::windows::take_public_ports().await?);
+        let port = if crate::platform::windows::is_on_trial() {
+            Self::Trial
+        } else {
+            Self::Listeners(crate::platform::windows::take_public_ports().await?)
+        };
         Ok(Some(port))
     }
 
@@ -1146,6 +1153,13 @@ impl PublicPort {
             },
             #[cfg(target_os = "linux")]
             Self::Service(passed) => passed.accept().await,
+            #[cfg(windows)]
+            Self::Trial => {
+                let connection = crate::platform::windows::take_connection().await?;
+                let address = connection.peer_addr()?;
+                connection.set_nonblocking(true)?;
+                Ok((tokio::net::TcpStream::from_std(connection)?, address))
+            }
         }
     }
 }
@@ -1374,7 +1388,10 @@ async fn direct_server(
         // administrator chooses the port (R-F4).
         let opened = if gets_port_from_service() {
             #[cfg(windows)]
-            if listener.is_some() && crate::platform::windows::has_other_public_ports() {
+            if listener.is_some()
+                && !crate::platform::windows::is_on_trial()
+                && crate::platform::windows::has_other_public_ports()
+            {
                 log::info!("The service has given this server other public ports");
                 listener = None;
             }

@@ -3,7 +3,7 @@
 //! The choice has a file of its own, which every connection reads. So a window that is a process of its own follows a new
 //! choice at once, and damage in the other settings cannot turn it into direct connections. Without the file they are direct.
 
-use super::{read_config_file, store_path, Config, PASSWORD_ENC_VERSION};
+use super::{keeps_nothing, memory, read_config_file, remove_path, store_path, Config, PASSWORD_ENC_VERSION};
 use crate::{
     password_security::{decrypt_str_or_original, encrypt_str_or_original},
     proxy::{may_log_in_again, Proxy, ProxyError},
@@ -11,8 +11,8 @@ use crate::{
 use anyhow::bail;
 use serde_derive::{Deserialize, Serialize};
 use std::{
-    fs, io,
-    path::PathBuf,
+    fs,
+    path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -37,6 +37,11 @@ fn file() -> PathBuf {
     Config::file_("_proxy")
 }
 
+/// Also if it cannot be read.
+fn is_there(file: &Path) -> bool {
+    if keeps_nothing() { memory::exists(file) } else { fs::symlink_metadata(file).is_ok() }
+}
+
 /// The last choice that this process has read, or that there was none.
 static LAST: Mutex<Option<Option<ProxySettings>>> = Mutex::new(None);
 /// So long an unreadable file is tried again. A disk or a scanner for viruses can keep it for a moment.
@@ -53,8 +58,7 @@ impl ProxySettings {
         let settings = match read_config_file::<Self>(&file) {
             Ok(settings) if settings.as_ref().map_or(true, |settings| !settings.address.is_empty()) => settings,
             _ => {
-                let is_there = fs::symlink_metadata(&file).is_ok();
-                let folder = file.parent().filter(|_| !is_there);
+                let folder = file.parent().filter(|_| !is_there(&file));
                 return Err(ProxyError::choice_unreadable(folder.unwrap_or(&file)));
             }
         };
@@ -66,7 +70,7 @@ impl ProxySettings {
     /// if there is one, somebody has chosen a proxy meanwhile.
     fn last() -> Option<Option<Self>> {
         let last = LAST.lock().unwrap().clone()?;
-        (last.is_some() || fs::symlink_metadata(file()).is_err()).then_some(last)
+        (last.is_some() || !is_there(&file())).then_some(last)
     }
 
     pub fn has_password(&self) -> bool {
@@ -117,10 +121,7 @@ pub fn is_behind_proxy() -> bool {
 /// possible for the same proxy and user: another one must not get it.
 pub fn choose_proxy(address: &str, user: &str, password: Option<&str>) -> crate::ResultType<()> {
     if address.is_empty() {
-        match fs::remove_file(file()) {
-            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err.into()),
-            _ => {}
-        }
+        remove_path(&file())?;
         may_log_in_again();
         return Ok(());
     }

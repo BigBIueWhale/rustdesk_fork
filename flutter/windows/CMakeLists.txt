@@ -5,6 +5,8 @@ project(rustdesk LANGUAGES CXX)
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
 set(BINARY_NAME "rustdesk")
+# The program inside the viewer that comes as a single file, see runner/CMakeLists.txt.
+set(VIEWER_NAME "rustdesk-viewer")
 
 # Explicitly opt into modern CMake behaviors to avoid warnings with recent
 # versions of CMake.
@@ -69,6 +71,9 @@ add_subdirectory("runner")
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
 include(flutter/generated_plugins.cmake)
+foreach(plugin ${FLUTTER_PLUGIN_LIST})
+  target_link_libraries(${VIEWER_NAME} PRIVATE ${plugin}_plugin)
+endforeach()
 
 
 # === Installation ===

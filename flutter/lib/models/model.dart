@@ -39,6 +39,7 @@ import 'package:vector_math/vector_math.dart' show Vector2;
 import '../common.dart';
 import '../common/mobile_connection_navigation.dart';
 import '../desktop/widgets/tabbar_widget.dart';
+import '../desktop/widgets/viewer_file_card.dart' show viewerFileState;
 import '../utils/image.dart' as img;
 import '../common/widgets/dialog.dart';
 import 'display_selection_queue.dart';
@@ -928,7 +929,11 @@ class FfiModel with ChangeNotifier {
         Future<void>.delayed(Duration.zero, () async {
           if (!_isCurrentSession(sessionId)) return;
           final ts = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+          final home = isWindows && viewerFileState().isNotEmpty ? await bind.mainGetHomeDir() : null;
+          if (!_isCurrentSession(sessionId)) return;
           final output = await getSaveLocation(
+            // The viewer in a single file runs in the system folder of Windows, and the dialog would begin there.
+            initialDirectory: home,
             suggestedName: 'screenshot_$ts.png',
             confirmButtonText: translate('Save'),
             acceptedTypeGroups: const [

@@ -22,7 +22,7 @@ computers and in an emulator. Nobody has used it on real devices yet. macOS and 
 | --- | --- | --- | --- |
 | Linux, x86_64, Xorg | used | used | A Debian package. Two builds from the same source are equal. |
 | Linux, Wayland | used with GNOME 46 to 50 and Plasma 6.6 | used with Plasma 6.6, read with GNOME | In the same package. Never tried with a real graphics card. See "Linux". |
-| Windows 11, x86_64 | used | used | A setup program and an MSI, without a signature. Two builds from the same source are equal. |
+| Windows 11, x86_64 | used | used | A setup program and an MSI, without a signature. Two builds from the same source are equal. The third file, the viewer without installation, has been used on Windows 11 in an ordinary account, from Downloads and from a stick. |
 | Windows 10 22H2, x86_64 | used | used, with a Linux host | The same files. |
 | Android, arm64 | used in emulators with Android 11, 14 and 16; the arm64 code itself on 11 and 14, translated | the same, arm64 on 14 | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
 | macOS | read | read | The source is kept in step. No computer to build it on. |
@@ -939,6 +939,23 @@ the account of the login screen, for example `gdm-greeter`, and replaces it when
 - `hardened.1` also put the password into the settings of the user who had set it, where each of his programs can read it. As soon as the
   service has the password, the programs of RustDesk that this user runs remove it there, and from what is left of damaged settings. For
   another account that happens at its next logon. (used after an update from `hardened.1`; another account is only tested) Whoever has read it before still knows it; only a new password helps against that.
+- `rustdesk-viewer.exe` is the viewer in a single file, for a computer of somebody else (`libs/portable/src/viewer_starter.rs`, `src/viewer_file.rs`). It
+  needs no rights and installs nothing. (used on Windows 11 in an ordinary account beside an installed RustDesk: a session with text and files in both
+  directions, terminal, chat, screenshot, tunnel, file manager and a call; not used yet: RDP through it, and a computer without RustDesk)
+  - Its settings lie in memory in place of all files, and it asks no service, opens no port and takes no password for this computer. No setting or
+    argument of the installed program leads there, and a service refuses it. (tested on Linux, with each kind of setting, in a process that the
+    kernel ends at the first system call that could change a file)
+  - The program lies in a folder that only this account can open. As administrator, it lies below the program files, where other programs of the user
+    cannot lead it elsewhere, and settings beside the file are only read. Each file is held against changes and compared then. DLLs come from there
+    and from Windows only. The folder goes at the end, also at a log-off, or at the next start after a power cut. (used: closed, logged off while it was
+    open, ended like in the task manager and then started again, two copies at once, and as administrator)
+  - At the end, what was copied in the viewer or on the remote computer goes from the clipboard. A message says so if that was copied in the last minute.
+    Before that, it is marked for no history and no cloud. (used: nothing of a session, the terminal or the chat was in the history of Windows) The
+    program of Windows for RDP is told to keep no pictures. (read)
+  - A folder beside the file keeps addresses and settings if the user wants that, and never a password or a ticket. The start page says so, and he can
+    leave a folder that was there already as it was. If that fails halfway, nothing new comes there, and the start page says it until it is done. It cannot switch recording on. A second copy changes nothing there, a stick that was away gets
+    what it has missed, and another stick gets nothing. (used on Windows 11 with a stick that was pulled out during a session and while the folder was being
+    left, except for a second copy and another stick, which are tested on Linux)
 - Whether a local program is ours is decided by the names that the kernel gives, without opening its file.
 - An update that the owner starts in the RustDesk terminal goes on when the terminal ends with the service. (used) This needs a
   version that already has it, so it works from the second update on.
@@ -1250,7 +1267,6 @@ The original has them and this program does not yet. All of these are wanted and
 | Function | Decision |
 | --- | --- |
 | A Windows computer without a monitor shows nothing | The viewer says so and names the way out: a dummy plug. No driver of others is shipped. Every account can change the settings of the Virtual Display Driver through its pipe and crash it, and that of Amyuni requires that the user accepts advertisements. One of our own would be a small one from the source of the first (MIT, IddCx), without its pipe and its settings file, and needs a signature that Windows accepts without a question. |
-| Using it on Windows without installation | Back as a portable viewer. |
 | "Stop service" and "Start service" in the window | With the question for administrator rights, as for the password. |
 
 **Left out on purpose:**

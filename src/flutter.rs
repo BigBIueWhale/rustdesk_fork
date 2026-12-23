@@ -290,6 +290,27 @@ pub extern "C" fn rustdesk_core_main() -> bool {
     false
 }
 
+/// In place of `rustdesk_core_main_args`, for the program inside `rustdesk-viewer.exe`.
+#[cfg(windows)]
+#[no_mangle]
+pub extern "C" fn rustdesk_viewer_main_args(args_len: *mut c_int) -> *mut *mut c_char {
+    unsafe { std::ptr::write(args_len, 0) };
+    let arguments = std::env::args_os().skip(1).map(|argument| argument.to_string_lossy().into_owned());
+    match crate::viewer_file::begin(arguments.collect()) {
+        Ok(arguments) => {
+            if !crate::platform::windows::bootstrap() {
+                return std::ptr::null_mut() as _;
+            }
+            hbb_common::platform::windows::start_cpu_performance_monitor();
+            rust_args_to_c_args(arguments, args_len)
+        }
+        Err(err) => {
+            crate::viewer_file::tell(&err.to_string());
+            std::ptr::null_mut() as _
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[no_mangle]
 pub extern "C" fn handle_applicationShouldOpenUntitledFile() {

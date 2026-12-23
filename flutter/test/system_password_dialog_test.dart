@@ -11,7 +11,7 @@ class _Fixture {
   Object? failure;
   bool isOpen = true;
 
-  Future<void> show(WidgetTester tester, {String reason = ''}) async {
+  Future<void> show(WidgetTester tester, {String reason = '', bool canSave = true}) async {
     await tester.pumpWidget(MaterialApp(
         home: Material(
             child: SystemPasswordDialog(
@@ -23,6 +23,7 @@ class _Fixture {
       delete: () async => deleted++,
       close: DialogClose(isCurrent: () => isOpen, complete: (_) => isOpen = false),
       reason: reason,
+      canSave: canSave,
       translateText: (text) => text,
     ))));
     await tester.pumpAndSettle();
@@ -61,6 +62,16 @@ void main() {
     expect(find.text('there is no connection at the moment'), findsOneWidget);
     expect(fixture.isOpen, isTrue);
     fixture.failure = null;
+    await tester.tap(find.text('Type it'));
+    await tester.pumpAndSettle();
+    expect(fixture.typed, [('a password', false)]);
+  });
+
+  testWidgets('the viewer in a single file types it and does not offer to save it', (tester) async {
+    final fixture = _Fixture();
+    await fixture.show(tester, canSave: false);
+    expect(find.byType(Checkbox), findsNothing);
+    await tester.enterText(find.byType(TextField), 'a password');
     await tester.tap(find.text('Type it'));
     await tester.pumpAndSettle();
     expect(fixture.typed, [('a password', false)]);

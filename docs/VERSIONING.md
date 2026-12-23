@@ -21,6 +21,7 @@ A package manager decides by a version of its own whether a package is an update
 | Debian | the release itself, `1.4.7-hardened.7` | A version with a revision [sorts after](https://manpages.debian.org/bookworm/dpkg-dev/deb-version.7.en.html) the same one without. |
 | MSI, `ProductVersion` | `<major>.<minor>.<patch × 1000 + N>`, `1.4.7007` | Windows Installer [compares only three fields](https://learn.microsoft.com/en-us/windows/win32/msi/productversion), up to 255, 255 and 65535. |
 | MSI, `ProductCode` | a UUID made of the name, `ProductVersion` and the files of the program | An update [needs a new one](https://learn.microsoft.com/en-us/windows/win32/msi/major-upgrades). |
+| `rustdesk-viewer.exe` | none | It installs nothing, so there is nothing to update. Put the new file in the place of the old one. |
 | Android, `versionCode` | the digits `M mm pp A NNN`, `104072007` | [At most 2100000000](https://developer.android.com/studio/publish/versioning). `A` is 2 for arm64 and 4 for x86_64. |
 
 This works up to major 20, minor 99, patch 64 and N 999; the scripts refuse more. The files of the Windows program have the version
@@ -38,13 +39,14 @@ original, because Windows Installer finds another product only by that, and has 
 - Installing the fork over the original is refused with a message. Uninstall the original first.
 - The other way round is not in our hands. The installer of the original replaces the fork, or before its version 1.5.0 copies its files
   over it, without asking. Uninstall the fork first.
+- `rustdesk-viewer.exe` uses none of that, so it can be opened beside either of them.
 
 ## Going back
 
 | | An older release over a newer one |
 | --- | --- |
 | Debian | `apt` asks, and from `hardened.7` on the package itself refuses. |
-| Windows | Refused. But `rustdesk-setup.exe` of `hardened.1` to `.5` overwrites a newer release without asking: do not run it again. |
+| Windows | Refused. But `rustdesk-setup.exe` of `hardened.1` to `.5` overwrites a newer release without asking: do not run it again. `rustdesk-viewer.exe` replaces nothing, whatever its release. |
 | Android | Refused by the system. |
 
 To go back on purpose, uninstall first. On Windows the password stays, on Android everything is deleted.

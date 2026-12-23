@@ -25,7 +25,8 @@ SCRIPTS = Path(__file__).resolve().parent
 TREE = SCRIPTS.parent
 # The system, the end of the name of its package, and whether two builds have to give the same file.
 PACKAGES = (("Debian and Ubuntu, x86_64", ".deb", True), ("Android, arm64", "-arm64-v8a.apk", True),
-            ("Windows, x86_64, the setup program", "-setup.exe", False), ("Windows, x86_64, for administrators", ".msi", False))
+            ("Windows, x86_64, the setup program", "-setup.exe", False), ("Windows, x86_64, for administrators", ".msi", False),
+            ("Windows, x86_64, only to control others, without installation", "-viewer.exe", False))
 
 
 def load(name):

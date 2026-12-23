@@ -66,6 +66,10 @@ def prepare():
     installer = Path("target/rustdesk-setup-payload/rustdesk-installer.msi")
     installer.parent.mkdir(parents=True, exist_ok=True)
     installer.write_bytes(bytes.fromhex("d0cf11e0a1b11ae1"))
+    # And the single file of the viewer contains the program.
+    viewer = Path("target/rustdesk-viewer-payload/rustdesk-viewer.exe")
+    viewer.parent.mkdir(parents=True, exist_ok=True)
+    viewer.touch()
     suffix = TRIPLE.replace("-", "_")
     os.environ.pop("SODIUM_USE_PKG_CONFIG", None)
     os.environ.update({

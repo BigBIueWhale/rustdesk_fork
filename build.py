@@ -647,10 +647,11 @@ def build_flutter_windows(features):
     # WiX and the portable packer consume these embedded binaries.
     # Windows-only path: build_flutter_deb / the Android build never reach here (they run with
     # platform!=Windows), so the .deb/.apk stay byte-identical.
+    viewer_runner = pathlib.Path('flutter/build/windows/x64/viewer/Release') / VIEWER_PROGRAM
     release_pes = sorted(
         p for p in pathlib.Path(flutter_build_dir_2).rglob('*')
-        if p.is_file() and p.suffix.lower() in ('.dll', '.exe'))
-    if not release_pes:
+        if p.is_file() and p.suffix.lower() in ('.dll', '.exe')) + [viewer_runner]
+    if len(release_pes) < 2:
         print(f'R-B2: no PE (*.dll/*.exe) under {flutter_build_dir_2} to canonicalize -- flutter build dir empty?')
         exit(-1)
     subprocess.run([sys.executable, 'scripts/windows-imports.py', flutter_build_dir_2], check=True)
@@ -671,6 +672,21 @@ def build_flutter_windows(features):
             check=True,
         )
         canonicalizer_input.unlink()
+    stage_viewer(pathlib.Path(flutter_build_dir_2), viewer_runner, pathlib.Path('target/rustdesk-viewer-payload'))
+
+
+VIEWER_PROGRAM = 'rustdesk-viewer.exe'
+
+
+def stage_viewer(release, runner, payload):
+    """What the viewer in a single file contains (libs/portable/build.rs): the folder of the program with a small runner of
+    its own, which can only control others, and without what only the installed program starts."""
+    installed_only = {'rustdesk.exe', 'rustdesk-privacy-cover.exe'}
+    if payload.exists():
+        shutil.rmtree(payload)
+    shutil.copytree(release, payload, ignore=lambda folder, names: installed_only if pathlib.Path(folder) == release else ())
+    shutil.copy2(runner, payload / VIEWER_PROGRAM)
+    subprocess.run([sys.executable, 'scripts/windows-imports.py', str(payload)], check=True)
 
 
 def main():

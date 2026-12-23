@@ -115,6 +115,7 @@ class _NativeSettings implements RustdeskImpl {
   final saveOptions = <String, Future<String> Function(String)>{};
   final refuseOptionReads = <String>{};
   final fixedOptions = <String>{};
+  String viewerFile = '';
 
   String readOption(String key) {
     optionReaders.update(key, (count) => count + 1, ifAbsent: () => 1);
@@ -146,6 +147,9 @@ class _NativeSettings implements RustdeskImpl {
         return false;
       case #mainIsOptionFixed:
         return fixedOptions.contains(key);
+      case #mainGetCommonSync:
+        if (key != 'viewer-file') break;
+        return viewerFile;
       case #mainGetBuildinOption:
         return '';
       case #mainGetLocalOption:
@@ -879,6 +883,17 @@ void main() {
     expect(native.themeWrites, ['dark', defaultOptionTheme]);
     expect(native.themeNotifications, 2);
     expect(_themeRadio(tester, 'system').groupValue, 'system');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('only the viewer in a single file says what it keeps', (tester) async {
+    await _mountTheme(tester);
+    expect(find.text('This viewer'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    native.viewerFile = 'nothing';
+    await _mountTheme(tester);
+    expect(find.text('This viewer'), findsOneWidget);
+    expect(find.text('Keep settings beside this file'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

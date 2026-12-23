@@ -856,8 +856,8 @@ pub struct Remote<T: InvokeUiSession> {
     video_threads: HashMap<usize, VideoThread>,
     /// The displays that this connection wants to see. The pictures of others are not decoded.
     wanted_displays: HashSet<usize>,
-    /// Those that it wants again as soon as somebody can see them.
-    resting_displays: Vec<i32>,
+    /// While nobody sees them, those that are wanted as soon as somebody does.
+    resting_displays: Option<Vec<i32>>,
     video_receipts: Option<VideoReceipts>,
     video_frame_receipt_tracker: VideoFrameReceiptTracker,
     decoder_progress: Arc<tokio::sync::Notify>,
@@ -1444,7 +1444,7 @@ impl<T: InvokeUiSession> Remote<T> {
             peer_info: Default::default(),
             video_threads: Default::default(),
             wanted_displays: Default::default(),
-            resting_displays: Vec::new(),
+            resting_displays: None,
             video_receipts: None,
             video_frame_receipt_tracker: Default::default(),
             decoder_progress: Default::default(),
@@ -2001,7 +2001,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         _ = self.recording_changed.notified() => {
-                            if !self.update_record_state(&mut peer).await {
+                            if !self.update_record_state(&mut peer).await || !self.rest_or_show_pictures(&mut peer).await {
                                 break;
                             }
                         }
@@ -2592,7 +2592,8 @@ impl<T: InvokeUiSession> Remote<T> {
 
     async fn select_displays(&mut self, command: super::DisplaySelectionCommand, peer: &mut Stream) -> bool {
         let (switch_display, capture_set, refresh) = command.into_parts();
-        self.want_displays(&capture_set);
+        let rest = self.resting_displays.is_some();
+        self.want_displays(if rest { &[] } else { &capture_set });
         if let Some(switch_display) = switch_display {
             let message = super::DisplaySelectionCommand::switch_message(switch_display);
             if let Err(err) = peer.send(&message).await {
@@ -2600,10 +2601,21 @@ impl<T: InvokeUiSession> Remote<T> {
                 return false;
             }
         }
-        let message = super::DisplaySelectionCommand::capture_message(&capture_set);
+        let message = if rest {
+            // The host shows a display that it is switched to.
+            let mut displays = capture_set.to_vec();
+            displays.extend(switch_display.map(|switch| switch.display()).filter(|display| !capture_set.contains(display)));
+            super::DisplaySelectionCommand::no_capture_message(&displays)
+        } else {
+            super::DisplaySelectionCommand::capture_message(&capture_set)
+        };
         if let Err(err) = peer.send(&message).await {
             log::error!("failed to send ordered display capture set to peer: {err}");
             return false;
+        }
+        if rest {
+            self.resting_displays = Some(capture_set.to_vec());
+            return true;
         }
         match refresh {
             Some(super::DisplaySelectionRefresh::All) => {
@@ -2623,31 +2635,54 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     /// While the app of a phone is in the background, nobody sees the pictures. They would still use the battery, the memory and
-    /// the mobile data. Sound, copies and all else go on, and a recording keeps its pictures.
-    async fn rest_pictures(&mut self, rests: bool, peer: &mut Stream) -> bool {
-        let message = if rests {
-            if self.recording_requested || self.recording.is_some() || self.wanted_displays.is_empty() {
+    /// the mobile data. Sound, copies and all else go on, and a recording keeps its pictures. To be called whenever one of these
+    /// conditions may have changed.
+    async fn rest_or_show_pictures(&mut self, peer: &mut Stream) -> bool {
+        let is_recording = self.recording_requested || self.recording.is_some();
+        let rests = self.handler.pictures_unseen.load(Ordering::Acquire) && !is_recording;
+        let message = match self.resting_displays.take() {
+            None if rests => {
+                let mut displays: Vec<_> = self.wanted_displays.iter().filter_map(|display| i32::try_from(*display).ok()).collect();
+                if displays.is_empty() {
+                    // The login has not been answered yet.
+                    return true;
+                }
+                displays.sort_unstable();
+                self.want_displays(&[]);
+                let message = super::DisplaySelectionCommand::no_capture_message(&displays);
+                self.resting_displays = Some(displays);
+                message
+            }
+            Some(mut displays) if !rests => {
+                // The host would end the session of a viewer that asks for one that is gone. The window chooses another one.
+                displays.retain(|display| usize::try_from(*display).map_or(false, |display| self.peer_info.video_display_announced(display)));
+                if displays.is_empty() {
+                    return true;
+                }
+                self.want_displays(&displays);
+                super::DisplaySelectionCommand::capture_message(&displays)
+            }
+            displays => {
+                self.resting_displays = displays;
                 return true;
             }
-            let mut displays: Vec<_> = self.wanted_displays.iter().filter_map(|display| i32::try_from(*display).ok()).collect();
-            displays.sort_unstable();
-            self.want_displays(&[]);
-            let message = super::DisplaySelectionCommand::no_capture_message(&displays);
-            self.resting_displays = displays;
-            message
-        } else {
-            let displays = std::mem::take(&mut self.resting_displays);
-            if displays.is_empty() {
-                return true;
-            }
-            self.want_displays(&displays);
-            super::DisplaySelectionCommand::capture_message(&displays)
         };
         if let Err(err) = peer.send(&message).await {
-            log::error!("The host does not learn that the pictures rest ({rests}): {err}");
+            log::error!("The host does not learn whether somebody sees the pictures: {err}");
             return false;
         }
         true
+    }
+
+    /// What waits for the first picture of a connection, or for the word that there will be none for now.
+    async fn begin_pictures(&mut self, peer: &mut Stream) {
+        if !self.first_frame {
+            self.first_frame = true;
+            self.handler.close_success();
+            self.handler.adapt_size();
+            self.send_toggle_virtual_display_msg(peer).await;
+            self.send_toggle_privacy_mode_msg(peer).await;
+        }
     }
 
     async fn handle_video_refresh(
@@ -2826,6 +2861,8 @@ impl<T: InvokeUiSession> Remote<T> {
                     .handle_login_from_ui(password, remember, peer)
                     .await;
             }
+            // The window clicks into the corner when no first picture comes, to wake the screen there. Now none is meant to come.
+            Data::InputOsPassword { password, .. } if password.is_empty() && self.resting_displays.is_some() => {}
             Data::InputOsPassword { password, activate } => {
                 let sequence =
                     client::prepare_input_os_password_sequence(password, activate, &self.handler);
@@ -3128,10 +3165,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     self.handle_job_status(id, 0, err);
                 }
             }
-            Data::RestPictures(rests) => return self.rest_pictures(rests, peer).await,
+            Data::PicturesSeen => return self.rest_or_show_pictures(peer).await,
             Data::RecordScreen(start) => {
                 self.recording_requested = start;
-                if !self.update_record_state(peer).await {
+                if !self.update_record_state(peer).await || !self.rest_or_show_pictures(peer).await {
                     return false;
                 }
             }
@@ -4129,13 +4166,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                     // Receipt is intentionally before decode/mailbox/publication/presentation. A
                     // backgrounded or unfocused renderer must not stall network freshness.
-                    if !self.first_frame {
-                        self.first_frame = true;
-                        self.handler.close_success();
-                        self.handler.adapt_size();
-                        self.send_toggle_virtual_display_msg(peer).await;
-                        self.send_toggle_privacy_mode_msg(peer).await;
-                    }
+                    self.begin_pictures(peer).await;
                     if !self.wanted_displays.contains(&display) {
                         // It was on its way when the user left that display, or nobody asked for it.
                         return true;
@@ -4274,6 +4305,13 @@ impl<T: InvokeUiSession> Remote<T> {
                                 }
                                 Err(error) => log::error!("No other display can be asked for: {error}"),
                             }
+                        }
+                        // The app may have been in the background when the last connection was lost.
+                        if !self.rest_or_show_pictures(peer).await {
+                            return false;
+                        }
+                        if self.resting_displays.is_some() {
+                            self.begin_pictures(peer).await;
                         }
                         #[cfg(all(target_os = "windows", not(feature = "flutter")))]
                         self.check_clipboard_file_context();
@@ -5620,7 +5658,6 @@ impl<T: InvokeUiSession> Remote<T> {
     /// Decode these displays from now on, and free what the decoders of the others hold. Coming back to a display
     /// takes no longer for that, because the refresh that goes with a selection starts its decoder anew anyway.
     fn want_displays(&mut self, displays: &[i32]) {
-        self.resting_displays.clear();
         self.wanted_displays = displays
             .iter()
             .filter_map(|display| usize::try_from(*display).ok())

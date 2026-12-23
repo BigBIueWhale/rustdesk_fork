@@ -5302,10 +5302,6 @@ class FFI {
     if (!suspended) {
       return false;
     }
-    if (isMobile) {
-      // The app is in the background. A phone would go on receiving and decoding.
-      bind.sessionRestPictures(sessionId: expectedSessionId, rests: true);
-    }
     imageModel.retirePresentation();
     return true;
   }
@@ -5325,9 +5321,6 @@ class FFI {
       throw StateError('presentation frame queue cannot recover');
     }
     imageModel.retirePresentation();
-    if (isMobile) {
-      bind.sessionRestPictures(sessionId: expectedSessionId, rests: false);
-    }
     await bind.sessionRefresh(
         sessionId: expectedSessionId,
         clientOwnerId: expectedClientOwnerId);

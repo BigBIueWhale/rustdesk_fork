@@ -4775,8 +4775,8 @@ pub enum Data {
     CloseVoiceCall,
     ResetDecoder(Option<usize>),
     DisplaySelection(DisplaySelectionCommand),
-    /// Nobody sees the pictures now, or somebody does again.
-    RestPictures(bool),
+    /// Nobody sees the pictures now, or somebody does again (`Session::pictures_unseen`).
+    PicturesSeen,
     KeyboardInput(KeyboardInputCommand),
     /// The clip in `ViewerCommandControl` is ready.
     LargeClip,
@@ -5026,7 +5026,7 @@ impl Data {
             | Self::CloseVoiceCall
             | Self::LargeClip
             | Self::OfferClip
-            | Self::RestPictures(_)
+            | Self::PicturesSeen
             | Self::ResetDecoder(_) => Some(0),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             Self::RequestRdpLaunch(_) => Some(0),

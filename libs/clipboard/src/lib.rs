@@ -32,6 +32,8 @@ mod copied_files;
 mod dropped_files;
 #[cfg(any(windows, test))]
 mod pasted_range;
+#[cfg(any(windows, all(target_os = "linux", feature = "unix-file-copy-paste"), test))]
+mod read_ahead;
 pub mod platform;
 #[cfg(any(
     target_os = "windows",
@@ -565,6 +567,9 @@ impl ClipboardFileEgressReceiver {
             }
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn try_next(&mut self) -> Result<Option<ClipboardFileEgressItem>, ()> { self.take_next() }
 
     #[cfg(test)]
     pub(crate) fn blocking_recv(&mut self) -> Option<ClipboardFileEgressItem> {

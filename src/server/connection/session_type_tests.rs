@@ -329,6 +329,7 @@ fn let_manager_read(conn: &mut Connection) -> mpsc::Receiver<ipc::Data> {
         first_file_num: 0,
         file_count: Some(1),
         list_goes_on: false,
+        ahead: false,
     });
     conn.start_cm_ipc_para.take().unwrap().rx_to_cm
 }
@@ -349,52 +350,80 @@ async fn next_file_response(peer: &mut FramedStream) -> Option<file_response::Un
 
 #[tokio::test]
 async fn a_folder_is_sent_without_waiting_for_a_clock() {
-    const FILES: usize = 40;
-    let id = 5_000_060;
-    let folder = std::env::temp_dir().join(format!("rustdesk-no-clock-{}", hbb_common::uuid::Uuid::new_v4()));
-    std::fs::create_dir(&folder).unwrap();
-    for index in 0..FILES {
-        std::fs::write(folder.join(format!("{index:02}.zip")), vec![7; index * 10_000]).unwrap();
-    }
-    let (mut conn, mailboxes, mut peer) = file_session(id).await;
-    // The connection manager takes what the window there shows.
-    let mut commands = conn.start_cm_ipc_para.take().unwrap().rx_to_cm;
-    let logs = tokio::spawn(async move {
-        let mut logs = 0;
-        while let Some(command) = commands.recv().await {
-            logs += usize::from(matches!(command, ipc::Data::FileTransferLog(_)));
-        }
-        logs
-    });
-    let started = Instant::now();
-    let session = serve_files(conn, mailboxes);
-    peer.send(&fs::new_send(17, JobType::Generic, folder.to_string_lossy().into_owned(), 0, true, String::new()))
-        .await.unwrap();
-    // In a test the clock of the files stands still, so nothing here comes from it.
-    let (mut bytes, mut files) = (0, 0);
-    let done = loop {
-        match next_file_response(&mut peer).await {
-            Some(file_response::Union::Dir(list)) => files = list.entries.len(),
-            Some(file_response::Union::Digest(digest)) => {
-                peer.send(&fs::new_send_confirm(FileTransferSendConfirmRequest {
-                    id: 17,
-                    file_num: digest.file_num,
-                    union: Some(file_transfer_send_confirm_request::Union::OffsetBlk(0)),
-                    ..Default::default()
-                })).await.unwrap();
+    use crate::receive_test::{assert_folder, folder_of_all_sizes, Receiver};
+    const FILES: usize = 50;
+    let (folder, contents) = folder_of_all_sizes(FILES);
+    // An older viewer does not answer for files that are announced before their turn.
+    for (ahead, id) in [(true, 5_000_060), (false, 5_000_059)] {
+        let to = folder.with_extension(if ahead { "ahead" } else { "to" });
+        let (mut conn, mailboxes, mut peer) = file_session(id).await;
+        // The connection manager takes what the window there shows.
+        let mut commands = conn.start_cm_ipc_para.take().unwrap().rx_to_cm;
+        let logs = tokio::spawn(async move {
+            let mut logs = 0;
+            while let Some(command) = commands.recv().await {
+                logs += usize::from(matches!(command, ipc::Data::FileTransferLog(_)));
             }
-            Some(file_response::Union::Block(block)) => bytes += block.data.len(),
-            other => break other,
+            logs
+        });
+        let started = Instant::now();
+        let session = serve_files(conn, mailboxes);
+        let path = folder.to_string_lossy().into_owned();
+        let mut request = fs::new_send(17, JobType::Generic, path, 0, true, String::new());
+        request.mut_file_action().mut_send().ahead = ahead;
+        peer.send(&request).await.unwrap();
+        // In a test the clock of the files stands still, so nothing here comes from it.
+        let mut receiver = Receiver::new(17, &to);
+        while receiver.end.is_none() {
+            let response = next_file_response(&mut peer).await.expect("the host stands still");
+            if let Some(answer) = receiver.take(FileResponse { union: Some(response), ..Default::default() }).await {
+                peer.send(&answer).await.unwrap();
+            }
         }
-    };
-    let ended = session.is_finished();
-    session.abort();
+        session.abort();
+        assert_eq!(receiver.end, Some(Ok(())));
+        assert_eq!((receiver.digests, receiver.bundles > 0), if ahead { (0, true) } else { (FILES, false) });
+        assert_folder(&to, &contents);
+        // Each log goes through another process, so there is not one for every step.
+        let logs = logs.await.unwrap();
+        assert!(logs < 10 + started.elapsed().as_millis() as usize / 200, "{logs} logs");
+        std::fs::remove_dir_all(&to).unwrap();
+    }
     std::fs::remove_dir_all(&folder).unwrap();
-    assert!(matches!(done, Some(file_response::Union::Done(_))), "{done:?} after {bytes} bytes, ended: {ended}");
-    assert_eq!((files, bytes), (FILES, (0..FILES).map(|index| index * 10_000).sum()));
-    // Each log goes through another process, so there is not one for every step.
-    let logs = logs.await.unwrap();
-    assert!(logs < 10 + started.elapsed().as_millis() as usize / 200, "{logs} logs");
+}
+
+/// After a power failure at the viewer, its part can have the right size and another content.
+#[tokio::test]
+async fn a_viewer_whose_part_is_something_else_gets_the_whole_file() {
+    let _turn = CREDENTIAL_TEST.lock().unwrap();
+    let file = std::env::temp_dir().join(format!("rustdesk-part-differs-{}", uuid::Uuid::new_v4()));
+    std::fs::write(&file, b"content").unwrap();
+    let (conn, mailboxes, mut peer) = file_session(5_000_065).await;
+    let session = serve_files(conn, mailboxes);
+    peer.send(&fs::new_send(17, JobType::Generic, file.to_string_lossy().into_owned(), 0, true, String::new())).await.unwrap();
+    let mut begins_at = None;
+    loop {
+        match next_file_response(&mut peer).await.expect("the host stands still") {
+            file_response::Union::Digest(digest) => {
+                let mut action = FileAction::new();
+                action.set_send_confirm(FileTransferSendConfirmRequest { id: 17, file_num: digest.file_num,
+                    union: Some(file_transfer_send_confirm_request::Union::Resume(FileTransferResume { offset: 3,
+                        prefix_sha256: vec![0; 32].into(), ..Default::default() })), ..Default::default() });
+                let mut answer = Message::new();
+                answer.set_file_action(action);
+                peer.send(&answer).await.unwrap();
+            }
+            file_response::Union::Start(start) => begins_at = Some((start.id, start.file_num, start.offset)),
+            file_response::Union::Block(block) => {
+                assert_eq!((begins_at, block.data.as_ref()), (Some((17, 0, 0)), b"content".as_ref()));
+                break;
+            }
+            file_response::Union::Error(error) => panic!("{}", error.error),
+            _ => {}
+        }
+    }
+    session.abort();
+    std::fs::remove_file(&file).unwrap();
 }
 
 /// Whether the connection manager hears soon that the line has taken a message of job 17.
@@ -449,6 +478,42 @@ async fn the_manager_hears_what_the_line_has_taken() {
     }
 }
 
+/// After four messages of which it hears nothing, the manager waits, and the download stands still.
+#[tokio::test]
+async fn the_manager_hears_of_each_kind_of_message() {
+    use ipc::CmFileResponseKind::*;
+    let piece = ipc::CmFileListPiece { first: 40, size_before: 0, more: false, empty_dirs: Vec::new(), changed_names: None,
+        windows_names: None };
+    let responses = [
+        ReadAhead { id: 17, generation: 4, files: (0..32).map(|file_num| (file_num, 1, 1)).collect() },
+        ReadBundle { id: 17, generation: 4, files: vec![0, 1], sizes: vec![1, 1], data: vec![7; 2].into(), compressed: false },
+        ReadBlock { id: 17, generation: 4, file_num: 2, data: vec![7; 5].into(), compressed: false },
+        ReadError { id: 17, generation: 4, file_num: 3, error: "no".to_owned(), continues: true },
+        ReadError { id: 17, generation: 4, file_num: -1, error: "no".to_owned(), continues: true },
+        ReadList { id: 17, generation: 4, result: Ok(ipc::CmFileDirectory { id: 17, path: String::new(), entries: Vec::new(),
+            piece: Some(piece) }) },
+        ReadDigest { id: 17, generation: 4, file_num: 4, last_modified: 1, file_size: 1, is_resume: false },
+    ];
+    let _turn = CREDENTIAL_TEST.lock().unwrap();
+    let (mut conn, mailboxes, mut peer) = file_session(5_000_064).await;
+    let mut commands = let_manager_read(&mut conn);
+    if let Some(job) = conn.cm_read_jobs.get_mut(&17) {
+        job.file_count = Some(40);
+        job.list_goes_on = true;
+        job.ahead = true;
+    }
+    let (manager, token) = (mailboxes.tx_from_cm_holder.clone(), conn.cm_auth_token.clone());
+    let session = serve_files(conn, mailboxes);
+    for response in responses {
+        let kind = format!("{response:?}");
+        manager.send(ipc::Data::CmFileResponse(ipc::CmFileResponse {
+            conn_id: 5_000_064, cm_auth_token: token.clone(), response: Box::new(response) })).unwrap();
+        assert!(next_file_response(&mut peer).await.is_some(), "{}", kind);
+        assert!(is_reported(&mut commands, Duration::from_secs(5)).await, "{}", kind);
+    }
+    session.abort();
+}
+
 /// What a refused job has on the way would keep the places of the others, and they would stand still.
 #[tokio::test]
 async fn the_manager_hears_that_a_job_is_refused() {
@@ -486,4 +551,107 @@ async fn the_manager_hears_that_a_job_is_refused() {
     let (conn_id, cm_auth_token) = (conn.inner.id(), conn.cm_auth_token.clone());
     conn.handle_cm_file_response(ipc::CmFileResponse { conn_id, cm_auth_token, response: Box::new(block(0, 5)) }).await;
     assert!(commands.try_recv().is_err() && next_file_response(&mut peer).await.is_none());
+}
+
+/// The manager takes nothing, because its drive is slower than the line. The viewer uploads job 17.
+#[tokio::test]
+async fn a_manager_that_saves_does_not_hold_up_its_session() {
+    const BLOCK: usize = 100_000;
+    let _turn = CREDENTIAL_TEST.lock().unwrap();
+    let block = |number: i32| {
+        let mut data = vec![7; BLOCK];
+        data[..4].copy_from_slice(&number.to_le_bytes());
+        let mut response = FileResponse::new();
+        response.set_block(FileTransferBlock { id: 17, data: data.into(), ..Default::default() });
+        let mut message = Message::new();
+        message.set_file_response(response);
+        message
+    };
+    // An older viewer does not wait for confirmations. At last such a one is not read any more, but nothing is lost.
+    // Files with administrator rights go to a process of their own, whatever the manager does that only shows them.
+    for (moves, most, cancels, id, is_administrator) in [(true, 400, true, 5_000_080, false), (false, 120, true, 5_000_081, false),
+        (false, 160, false, 5_000_082, false), (true, 400, true, 5_000_083, true)] {
+        let (mut conn, mailboxes, mut peer) =
+            if moves { moving_file_session(id).await } else { file_session(id).await };
+        conn.cm_file_login_published = true;
+        conn.cm_write_jobs.insert(17, CmWriteAuthority { generation: 4, phase: CmWritePhase::Active });
+        let mut commands = conn.start_cm_ipc_para.take().unwrap().rx_to_cm;
+        let mut hanging_manager = None;
+        if is_administrator {
+            let (files, taken) = mpsc::channel(CM_COMMAND_QUEUE_CAPACITY);
+            conn.administrator_files = Some(AdministratorFiles::with_commands(files));
+            for _ in 0..CM_COMMAND_QUEUE_CAPACITY { conn.tx_to_cm.try_send(ipc::Data::CmLost).unwrap(); }
+            hanging_manager = Some(std::mem::replace(&mut commands, taken));
+        }
+        let session = serve_files(conn, mailboxes);
+        let signals = peer.signals();
+        // Longer than a message to the manager may take in other sessions.
+        let end = Instant::now() + CM_COMMAND_QUEUE_SEND_TIMEOUT + Duration::from_secs(2);
+        let (mut sent, mut probes) = (0, 0);
+        loop {
+            tokio::select! {
+                biased;
+                _ = time::sleep_until(end) => break,
+                bytes = peer.next() => {
+                    let message = Message::parse_from_bytes(&bytes.unwrap().unwrap()).unwrap();
+                    if matches!(message.union, Some(message::Union::TestDelay(_))) {
+                        probes += 1;
+                        peer.send(&message).await.unwrap();
+                    }
+                }
+                _ = signals.room(), if sent < most => {
+                    peer.send(&block(sent)).await.unwrap();
+                    if !moves { peer.flush_writer().await.unwrap(); }
+                    sent += 1;
+                }
+            }
+        }
+        assert!(!session.is_finished(), "moves: {moves}");
+        // The host hears the answers, although it has more files than it wants.
+        assert!(probes >= 5 || !cancels, "{probes} probes, moves: {moves}");
+        if moves {
+            assert!((80..140).contains(&sent), "{sent} blocks without a brake");
+        } else {
+            assert_eq!(sent, most);
+        }
+        if cancels {
+            let mut action = FileAction::new();
+            action.set_cancel(FileTransferCancel { id: 17, ..Default::default() });
+            let mut message = Message::new();
+            message.set_file_action(action);
+            peer.send(&message).await.unwrap();
+            time::sleep(Duration::from_millis(500)).await;
+        }
+        // Now the manager is ready.
+        let mut blocks = 0;
+        while blocks < sent {
+            let command = time::timeout(Duration::from_secs(5), commands.recv()).await.unwrap().unwrap();
+            match command {
+                ipc::Data::AuthorizedFS { fs: ipc::FS::WriteBlock { data, .. }, .. } => {
+                    assert_eq!(data[..4], i32::to_le_bytes(blocks), "moves: {moves}");
+                    blocks += 1;
+                }
+                ipc::Data::AuthorizedFS { fs: ipc::FS::CancelWrite { id: 17, generation: 4, .. }, .. } => break,
+                _ => {}
+            }
+        }
+        if cancels {
+            assert!(blocks <= CM_COMMAND_QUEUE_CAPACITY as i32, "{blocks} blocks before the cancellation");
+        } else {
+            assert_eq!(blocks, sent);
+        }
+        // The next job gets all the room.
+        if moves {
+            let room = async { tokio::join!(time::sleep(Duration::from_millis(500)), signals.room()) };
+            tokio::select! {
+                room = time::timeout(Duration::from_secs(5), room) => { room.expect("no room for the next job"); }
+                _ = async { while peer.next().await.is_some() {} } => panic!("the session has ended"),
+            }
+        }
+        assert!(!session.is_finished(), "moves: {moves}");
+        session.abort();
+        while let Some(Ok(told)) = hanging_manager.as_mut().map(|manager| manager.try_recv()) {
+            assert!(matches!(told, ipc::Data::CmLost), "the manager gets {told:?}");
+        }
+    }
 }

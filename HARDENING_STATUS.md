@@ -79,6 +79,11 @@ A Windows 11 and a Debian 12 computer, each controlling the other:
 - the sound and the camera of the Windows computer, seen and heard from Linux; a voice call in both directions
 - the file manager from Windows to Linux over a line of 10 Mbit/s: 200 MB, 5,000 small files, two downloads of which one was cancelled, and the
   cable out for ten seconds; a tunnel with 300 MB
+- the file manager in both directions with either one as the viewer, 40 ms apart: 3,000 small files in four to eight seconds, 186 MB in many
+  sizes, sticks with FAT32 and exFAT, a drive of 3 MB/s with other folders opened meanwhile, a transfer that was cancelled, a window that was
+  closed and opened again, and the cable out for 20 seconds
+- the power of the Windows computer cut in the middle of an upload, nine times on NTFS, exFAT and FAT32, once with minutes at the login screen
+  after it, and that of the viewer's computer in the middle of a download: the transfer went on by itself, and all 3,000 files arrived whole
 - the file manager and the terminal of Windows with ordinary and with administrator rights: files and folders below `Program Files`, one with a
   path of 382 characters, created, renamed and deleted, an installer started in the terminal, and the files three seconds after a restart. A
   standard user gets ordinary rights and reads why. Nothing of a session runs on after it.
@@ -514,6 +519,9 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
   (tested on Linux; the notice has not been seen on Windows)
 - A paste that the other computer does not serve ends at once. A Windows program can read any length of a pasted file at once.
   (tested on Linux; the part in C is only type-checked)
+- Many small files of a pasted folder come without a pause between them: when a program reads them in their order, up to 32 are
+  asked for ahead, also from an older computer. A slow line gets fewer, because the picture uses it too. (used between two Linux
+  computers with 40 ms of delay: 3,000 files in five seconds; on Windows only type-checked)
 - On Linux, copied files are found under any name, also with `%`, `#` or `?` in it, and in all forms in which programs write
   their list. (tested with an emulated X server, not with the file managers themselves)
 - On Wayland, no program can end ours or hold up the clipboard: not by adding a type to its copy while that is read, not by asking for ours without
@@ -554,7 +562,23 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
   used)
 - A transfer does its next step as soon as the line has taken the last one. A Windows host reads a file only as fast as the line
   takes it. (used)
-- Small files are written to the drive in groups. After a power failure, a file that has its name has its content.
+- Many small files go as fast as large ones, also over a line that is slow to answer: up to 256 files are announced ahead, and
+  small ones share a message. Before a file is written, the receiver looks again whether there is one with its name. With an
+  older computer on the other side, each file waits for its answer. (used between two Linux computers with 40 ms of delay: 3,000
+  files in two seconds, also with the cable pulled for 40 seconds, and with Windows on either side; tested in thousands of random
+  courses with interruptions)
+- Small files are written to the drive in groups. After a power failure, a file that has its name has its content, and a
+  transfer goes on at the first file that has none. An unfinished file that has its size without its content begins again. (used with
+  Linux and Windows computers that were reset, also with FAT, and tested with an emulated power cut at random places)
+- A drive may be slower than the line. The computer that receives goes on answering while it saves, takes no more than some
+  megabytes ahead, and a cancellation works at once. A large file goes to the drive while it arrives, so the progress is
+  what is saved. (used on Linux and Windows with a drive of 3 MB/s, uploads and downloads) The process that has administrator rights on
+  Windows works in the same way. (tested on Linux, not yet used with a slow drive or a power cut)
+- Two files whose names differ only in their case both arrive on a drive that does not tell them apart, such as many network
+  drives: one of them gets a number, and the end of the transfer says so. (used with ext4 without case, not with a network drive)
+- Versions up to hardened.5 can be on the other side. They go file by file as before, and begin an interrupted file anew.
+  (used with hardened.1 and .5 as the viewer, and with hardened.1 as a Windows host, also with an outage)
+- A file session with a Windows computer on which nobody is logged on tries again until somebody is, and its transfers go on then. (used)
 - A file that appears under the same name during a transfer stays, and the new one becomes `name (1)`. A transfer that goes on
   by itself does not replace what was changed at the destination since it began, also after "overwrite all": such a file
   stays and is named at the end. (tested)
@@ -579,8 +603,6 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 **Open.**
 
 - The window cannot show a single folder with more than about 325,000 entries, but it can copy one.
-- Each file of a folder is sent only when the other computer has answered for it, so many small files take one way there and
-  back each. The same holds for a pasted folder.
 - A file that a program rewrites in place while it is sent arrives as a mix of both versions, as in any copy.
 - If the receiving computer has an older version, a file that goes on in its middle can replace one that appeared there
   meanwhile. That version does not tell that there is one.
@@ -589,7 +611,7 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 - File names from the other computer are shown as they are. Characters that turn the direction of writing can disguise the ending of
   a name.
 - When the cancellation of a transfer fails, the button does nothing visible.
-- Never run: NTFS and shares on Windows, NFS, shared storage on Android, macOS.
+- Never run: shares on Windows, NFS, shared storage on Android, macOS.
 - *Still refused, on purpose:* on Windows, a process with administrator rights does not follow a link that other accounts can
   change, if it leads to a directory that they cannot change; the user himself counts as another one, because his programs
   without these rights have the same account. On Unix, root does not follow another user's link to a directory

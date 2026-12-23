@@ -889,6 +889,88 @@ async fn a_request_for_too_much_of_a_file_has_an_answer() {
     }
 }
 
+fn ahead(id: i32, files: &[i32], overwrite: Option<bool>) -> Message {
+    let mut message = Message::new();
+    message.mut_file_response().set_ahead(FileTransferAhead {
+        id,
+        files: files.iter().map(|file_num| AheadFile { file_num: *file_num, size: 1, ..Default::default() }).collect(),
+        overwrite,
+        resumes: true,
+        ..Default::default()
+    });
+    message
+}
+
+fn bundle(id: i32, files: &[i32]) -> Message {
+    let mut message = Message::new();
+    message.mut_file_response().set_bundle(FileTransferBundle {
+        id,
+        files: files.to_vec(),
+        sizes: vec![1; files.len()],
+        data: vec![b'x'; files.len()].into(),
+        ..Default::default()
+    });
+    message
+}
+
+/// What a host says about files before their turn decides nothing here, and concerns only its own job.
+#[tokio::test(flavor = "current_thread")]
+async fn a_host_cannot_abuse_files_that_it_announces() {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.0.join("b"), "mine").unwrap();
+    let (mut viewer, mut host) = keyed_pair().await;
+    let download = |id| {
+        let mut job = fs::TransferJob::new_write(id, fs::JobType::Generic, "/srv".to_owned(), fixture.0.clone(), 0, false,
+            true, true);
+        job.conn_id = -1;
+        job
+    };
+    let mut list = listing(371, &["a", "b", "c"]);
+    list.mut_file_response().mut_dir().piece = Some(FileListPiece::default()).into();
+    let is_cancel = |sent: &[Message], id| matches!(sent, [message]
+        if matches!(&message.file_action().union, Some(file_action::Union::Cancel(cancel)) if cancel.id == id));
+
+    let mut remote = remote(ConnType::FILE_TRANSFER);
+    remote.write_jobs.push(download(371));
+    exchange(&mut remote, &mut viewer, &mut host, &list).await;
+    // Nobody asked for job 9.
+    for message in [ahead(9, &[0], None), bundle(9, &[0])] {
+        assert!(exchange(&mut remote, &mut viewer, &mut host, &message).await.is_empty());
+    }
+    // The host claims that the user replaces everything, and that this is another attempt.
+    let sent = exchange(&mut remote, &mut viewer, &mut host, &ahead(371, &[0, 1], Some(true))).await;
+    let [answer] = sent.as_slice() else { panic!("{sent:?}") };
+    let answers = answer.file_action().ahead_answers();
+    assert_eq!((answers.files.as_slice(), answers.answers.iter().map(|answer| answer.value()).collect::<Vec<_>>()),
+        (&[0, 1][..], vec![file_ahead_answers::Answer::Send as i32, file_ahead_answers::Answer::AtItsTurn as i32]));
+    // It sends the other one nevertheless.
+    let sent = exchange(&mut remote, &mut viewer, &mut host, &bundle(371, &[0, 1])).await;
+    assert!(is_cancel(&sent, 371) && remote.write_jobs.is_empty(), "{sent:?}");
+    assert_eq!(std::fs::read(fixture.0.join("b")).unwrap(), b"mine");
+    assert!(!fixture.0.join("a").exists());
+    // The job is over, and what still comes for it changes nothing.
+    for message in [bundle(371, &[2]), ahead(371, &[2], None)] {
+        assert!(exchange(&mut remote, &mut viewer, &mut host, &message).await.is_empty());
+    }
+
+    // Answers for files that nobody announced end that upload, and not the other one.
+    for id in [5, 6] {
+        use hbb_common::path_style::PathStyle::Unix;
+        let pieces = fs::Pieces { styles: (Unix, Unix), start_at: String::new() };
+        let mut job = fs::TransferJob::new_read_in_pieces(id, fs::JobType::Generic, "/srv".to_owned(), fixture.0.clone(), 0,
+            true, false, true, pieces).unwrap();
+        job.announce_ahead();
+        remote.read_jobs.push(job);
+    }
+    let mut message = Message::new();
+    message.mut_file_action().set_ahead_answers(FileAheadAnswers { id: 5, files: vec![0], answers: vec![
+        file_ahead_answers::Answer::Send.into()], ..Default::default() });
+    let sent = exchange(&mut remote, &mut viewer, &mut host, &message).await;
+    assert!(is_cancel(&sent, 5), "{sent:?}");
+    assert_eq!(remote.read_jobs.iter().map(|job| job.id()).collect::<Vec<_>>(), [6]);
+    remote.read_jobs.clear();
+}
+
 fn asks(action: file_action::Union) -> Data {
     let mut message = Message::new();
     message.set_file_action(FileAction { union: Some(action), ..Default::default() });

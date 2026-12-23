@@ -728,9 +728,9 @@ function Assert-WindowsExecutableVersionInfo([string]$Path, [string]$Version, [s
     }
 }
 
-# Setup runs as administrator from a folder that others can write to, so no import may be looked up there.
-# libs/portable/build.rs sets the linker options; this checks what the linker made of them.
-function Assert-SetupImports([string]$Path) {
+# Setup runs as administrator from a folder that others can write to, and the viewer from any stick, so no import may be
+# looked up there. libs/portable/build.rs sets the linker options; this checks what the linker made of them.
+function Assert-SetupImports([string]$Path, [string]$Delayed) {
     $lines = @(& $LLVM_READOBJ_EXE --coff-imports --coff-load-config $Path)
     if ($LASTEXITCODE -ne 0) { Die "llvm-readobj cannot read the imports of $Path" }
     $table = ''
@@ -740,25 +740,25 @@ function Assert-SetupImports([string]$Path) {
         elseif ($line -cmatch '^  Name: (.+)$' -and $table) { $imports[$table] += $Matches[1].ToLowerInvariant() }
         elseif ($line -cmatch '^\S') { $table = '' }
     }
-    if ($imports.Import -cnotcontains 'kernel32.dll') { Die 'setup import table is unreadable' }
-    if ($imports.DelayImport -cnotcontains 'msi.dll') { Die 'setup does not delay-load msi.dll' }
+    if ($imports.Import -cnotcontains 'kernel32.dll') { Die "the import table of $Path is unreadable" }
+    if ($imports.DelayImport -cnotcontains $Delayed) { Die "$Path does not delay-load $Delayed" }
     # Windows never looks for these beside a program: ntdll is always mapped, the others are KnownDLLs, and it
     # resolves an API set name before it searches any folder. libs/portable/build.rs delay-loads the rest.
     $allowed = @('kernel32.dll', 'ntdll.dll', 'advapi32.dll', 'user32.dll', 'shell32.dll', 'ole32.dll',
         'oleaut32.dll', 'ws2_32.dll')
     foreach ($name in $imports.Import) {
         if ($allowed -cnotcontains $name -and $name -cnotmatch '^api-ms-win-[a-z0-9-]+\.dll$') {
-            Die "setup imports $name, which Windows may look up beside setup"
+            Die "$Path imports $name, which Windows may look up beside it"
         }
     }
     if (@($lines | Where-Object { $_ -cmatch '^\s*DependentLoadFlags: 0x800$' }).Count -ne 1) {
-        Die 'setup does not restrict its imports to System32 (DependentLoadFlags 0x800)'
+        Die "$Path does not restrict its imports to System32 (DependentLoadFlags 0x800)"
     }
     $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($Path))
     if ($text.IndexOf('Microsoft.Windows.Common-Controls', [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-        Die 'setup names the Common-Controls assembly, which Windows can take from a folder beside setup'
+        Die "$Path names the Common-Controls assembly, which Windows can take from a folder beside it"
     }
-    Write-Host "[harness] setup imports OK: static=$($imports.Import -join ',') delayed=$($imports.DelayImport -join ',')"
+    Write-Host "[harness] imports of $Path OK: static=$($imports.Import -join ',') delayed=$($imports.DelayImport -join ',')"
 }
 
 function Assert-MachineCredentialDesign {
@@ -878,6 +878,8 @@ function Build {
     $msiContract = Join-Path $canonicalMsiDir 'cabinet-contract.json'
     $rustLibrary = Join-Path $SRC 'target\release\librustdesk.dll'
     $setupOut = Join-Path $SRC 'target\release\rustdesk-portable-packer.exe'
+    $viewerOut = Join-Path $SRC 'target\release\rustdesk-viewer.exe'
+    $viewerPayload = Join-Path $SRC 'target\rustdesk-viewer-payload'
     $setupPayloadDir = Join-Path $SRC 'target\rustdesk-setup-payload'
     $setupPayloadMsi = Join-Path $setupPayloadDir 'rustdesk-installer.msi'
     $legacyStagedMsi = Join-Path $msiDist 'rustdesk-installer.msi'
@@ -889,12 +891,15 @@ function Build {
         $msiOut,
         $msiContract,
         $setupOut,
+        $viewerOut,
         $legacyStagedMsi,
         $textureCoreTest,
         (Join-Path $artifactDir 'rustdesk-setup.exe'),
         (Join-Path $artifactDir 'rustdesk-setup.exe.sha256'),
         (Join-Path $artifactDir 'rustdesk.msi'),
-        (Join-Path $artifactDir 'rustdesk.msi.sha256')
+        (Join-Path $artifactDir 'rustdesk.msi.sha256'),
+        (Join-Path $artifactDir 'rustdesk-viewer.exe'),
+        (Join-Path $artifactDir 'rustdesk-viewer.exe.sha256')
     )
     foreach ($path in $staleFiles) {
         if (Test-Path -LiteralPath $path) {
@@ -909,9 +914,11 @@ function Build {
         }
         Remove-Item -LiteralPath $canonicalMsiDir -Force
     }
-    if (Test-Path -LiteralPath $setupPayloadDir) {
-        [void](Get-OrdinaryPathItem $setupPayloadDir $false)
-        Remove-Item -LiteralPath $setupPayloadDir -Recurse -Force
+    foreach ($payload in @($setupPayloadDir, $viewerPayload)) {
+        if (Test-Path -LiteralPath $payload) {
+            [void](Get-OrdinaryPathItem $payload $false)
+            Remove-Item -LiteralPath $payload -Recurse -Force
+        }
     }
     # R-B2 PE determinism: /Brepro makes the MSVC linker stamp a CONTENT-HASH into the PE TimeDateStamp instead
     # of the wall-clock build time. Inject it via the LINK env var, which EVERY link.exe invocation in the build
@@ -1297,6 +1304,8 @@ if /I "%~1"=="build" (
     $wixLockBefore = (Get-FileHash -LiteralPath $wixLock -Algorithm SHA256).Hash
     if (-not (Test-Path (Join-Path $msiDist 'rustdesk.exe') -PathType Leaf)) { Die ".msi: flutter dist (rustdesk.exe) not at $msiDist -- build.py --flutter should produce it" }
     if (-not (Test-Path (Join-Path $msiDist 'rustdesk-privacy-cover.exe') -PathType Leaf)) { Die ".msi: the privacy cover is not at $msiDist -- without it the installed service cannot offer privacy mode" }
+    if (-not (Test-Path (Join-Path $viewerPayload 'rustdesk-viewer.exe') -PathType Leaf)) { Die "build.py --flutter did not put the files of the viewer into $viewerPayload" }
+    if (Test-Path (Join-Path $msiDist 'rustdesk-viewer.exe')) { Die '.msi: the installed program must not contain the runner of the viewer' }
     # msbuild lives in the same already-validated VS install dir, NOT on PATH by default (the golden
     # has no CI "Add MSBuild to PATH" step). Prepend only its exact directory.
     $msbuildDir = Join-Path $vsPath 'MSBuild\Current\Bin'
@@ -1529,7 +1538,12 @@ if /I "%~1"=="build" (
     $portableVersion = Get-CargoPackageVersion (Join-Path $SRC 'libs\portable\Cargo.toml')
     Assert-WindowsExecutableVersionInfo $setupOut $portableVersion 'RustDesk portable packer'
     if ($applicationVersion -cne $portableVersion) { Die 'root and portable crates have different versions' }
-    Assert-SetupImports $setupOut
+    Assert-SetupImports $setupOut 'msi.dll'
+    if (-not (Test-Path -LiteralPath $viewerOut -PathType Leaf) -or (Get-OrdinaryPathItem $viewerOut $true).Length -le 0) {
+        Die "the viewer in a single file is absent or empty: $viewerOut"
+    }
+    Assert-WindowsExecutableVersionInfo $viewerOut $portableVersion 'RustDesk viewer'
+    Assert-SetupImports $viewerOut 'bcrypt.dll'
 
     Write-Host '[harness] testing redirected, bounded CPace probe credential ingress -- Windows x64, offline/locked'
     cargo test --offline --locked --example probe_client --features flutter --color never redirected_probe_password_is_bounded_and_line_framed
@@ -1556,9 +1570,10 @@ function Emit-Artifacts {
     if (-not (Test-Path -LiteralPath $msi -PathType Leaf)) { Die "MSI missing at exact output path $msi" }
     Copy-Item -LiteralPath $setup -Destination (Join-Path $out 'rustdesk-setup.exe')
     Copy-Item -LiteralPath $msi -Destination (Join-Path $out 'rustdesk.msi')
+    Copy-Item -LiteralPath (Join-Path $SRC 'target\release\rustdesk-viewer.exe') -Destination (Join-Path $out 'rustdesk-viewer.exe')
     # Record the pinned SHA-256 (R-B2): the tamper-evidence anchor in place of a
     # code signature, verified on the target over the operator's trusted channel.
-    foreach ($artifact in @((Join-Path $out 'rustdesk-setup.exe'), (Join-Path $out 'rustdesk.msi'))) {
+    foreach ($artifact in @('rustdesk-setup.exe', 'rustdesk.msi', 'rustdesk-viewer.exe' | ForEach-Object { Join-Path $out $_ })) {
         $item = Get-Item -LiteralPath $artifact
         $h = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLower()
         "$h  $($item.Name)" | Tee-Object -FilePath "$artifact.sha256"
@@ -1594,14 +1609,16 @@ function Build-FullPeerPresentationProbe {
             sha256 = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         }
     }
-    if ($distBefore.Count -ne 4) {
-        Die "full-peer presentation expected exactly four release dist files, found $($distBefore.Count)"
+    if ($distBefore.Count -ne 6) {
+        Die "full-peer presentation expected exactly six release dist files, found $($distBefore.Count)"
     }
     $expectedDistNames = @(
         'rustdesk-setup.exe',
         'rustdesk-setup.exe.sha256',
         'rustdesk.msi',
-        'rustdesk.msi.sha256'
+        'rustdesk.msi.sha256',
+        'rustdesk-viewer.exe',
+        'rustdesk-viewer.exe.sha256'
     )
     $actualDistNames = @($distBefore.Keys | Sort-Object -CaseSensitive)
     $canonicalDistNames = @($expectedDistNames | Sort-Object -CaseSensitive)

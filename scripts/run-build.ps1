@@ -640,7 +640,8 @@ try {
     if (-not (Test-Path -LiteralPath $installedServiceReceipt -PathType Leaf)) {
         Fail 'installed-service probe did not publish its exact result receipt'
     }
-    foreach ($name in @('rustdesk-setup.exe', 'rustdesk-setup.exe.sha256', 'rustdesk.msi', 'rustdesk.msi.sha256')) {
+    foreach ($name in @('rustdesk-setup.exe', 'rustdesk-setup.exe.sha256', 'rustdesk.msi', 'rustdesk.msi.sha256',
+            'rustdesk-viewer.exe', 'rustdesk-viewer.exe.sha256')) {
         $artifact = Join-Path $dist $name
         if (-not (Test-Path -LiteralPath $artifact -PathType Leaf)) {
             Fail "validated guest artifact is missing: $name"

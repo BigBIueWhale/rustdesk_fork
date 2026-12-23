@@ -106,17 +106,24 @@ def package(work, version, sources, prerm):
 def removed_and_installed(work, sources):
     """What a removed version up to hardened.6 has left in the settings of root must not become the password of the service.
     A newer one had a password of its own, and after a purge there is nothing. The service runs again each time, unless the
-    owner had disabled it: hardened.6 did so itself when it was removed."""
+    owner had disabled it: hardened.6 did so itself when it was removed, and deleted a unit of his own."""
     settings = Path('/root/.config/rustdesk')
     mark = settings / 'former_passwords'
     new = package(work, '1.4.7-hardened.8', sources, sources['prerm'])
     former = {'1.4.7': package(work, '1.4.7', sources, (REPO / 'res/DEBIAN/released-prerm').read_bytes()),
               '1.4.7-hardened.7': package(work, '1.4.7-hardened.7', sources, sources['prerm'])}
-    for version, removal, is_disabled, is_marked in [
-            ('1.4.7', '--remove', False, True), ('1.4.7', '--remove', True, True), ('1.4.7', '--purge', False, False),
-            ('1.4.7-hardened.7', '--remove', False, False), ('1.4.7-hardened.7', '--remove', True, False)]:
-        case = f'{removal} of {version}, disabled={is_disabled}'
-        require(not settings.exists(), f'{case}: earlier settings are left')
+    own_unit = Path('/etc/systemd/system') / UNIT
+    for version, removal, is_disabled, is_marked, has_own_unit in [
+            ('1.4.7', '--remove', False, True, False), ('1.4.7', '--remove', True, True, False),
+            ('1.4.7', '--remove', False, True, True), ('1.4.7', '--remove', True, True, True),
+            ('1.4.7', '--purge', False, False, False),
+            ('1.4.7-hardened.7', '--remove', False, False, False), ('1.4.7-hardened.7', '--remove', True, False, False),
+            ('1.4.7-hardened.7', '--remove', False, False, True), ('1.4.7-hardened.7', '--remove', True, False, True)]:
+        case = f'{removal} of {version}, disabled={is_disabled}, own unit={has_own_unit}'
+        require(not settings.exists() and not own_unit.exists(), f'{case}: earlier settings are left')
+        if has_own_unit:
+            write(own_unit, b'[Service]\nType=oneshot\nExecStart=/bin/true\nRemainAfterExit=yes\n'
+                            b'[Install]\nWantedBy=graphical.target\n')
         run(['dpkg', '--install', str(former[version])])
         require(service_state() == 'active', f'{case}: the former version does not run')
         write(settings / 'RustDesk.toml', b"password_prs = '01'\n", 0o600)
@@ -128,6 +135,8 @@ def removed_and_installed(work, sources):
         require(not is_marked or mark.stat().st_size > 1, f'{case}: the mark does not tell one end from the next')
         require(service_state() == ('inactive' if is_disabled else 'active'), f'{case}: the service is {service_state()}')
         run(['dpkg', '--purge', PACKAGE])
+        own_unit.unlink(missing_ok=True)
+        run(['systemctl', 'daemon-reload'])
 
 
 def refusals(work, sources, candidate):

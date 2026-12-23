@@ -31,9 +31,17 @@ if [ -d /run/systemd/system ]; then
 	case "$unit_load_state" in
 		loaded)
 			# hardened.5 and .6 disabled the service when they were removed. What is left of that looks like a decision of the
-			# owner, and then nothing would start. Where he has disabled it himself, there is a note about the link as well.
+			# owner, and then nothing would start. Where he has disabled it himself, there is a note about each link as well.
+			# A unit of his own can have others than this package, and hardened.5 and .6 have deleted that unit.
 			notes=/var/lib/systemd/deb-systemd-helper-enabled
-			if [ ! -e "$notes/multi-user.target.wants/$unit" ]; then rm -f "$notes/$unit.dsh-also"; fi
+			if [ -e "$notes/$unit.dsh-also" ]; then
+				while read -r link; do
+					if [ ! -e "$notes/${link#/etc/systemd/system/}" ]; then
+						rm -f "$notes/$unit.dsh-also"
+						break
+					fi
+				done <"$notes/$unit.dsh-also"
+			fi
 			deb-systemd-helper enable "$unit" >/dev/null
 			;;
 		masked)

@@ -87,6 +87,11 @@ impl Captures {
         true
     }
 
+    /// The first of these needs that fits.
+    fn begin_with_one_of(&mut self, name: &str, needs: &[Need], memory: Memory, now: Instant) -> Option<usize> {
+        needs.iter().position(|need| self.begin(name, *need, memory, now))
+    }
+
     /// What it was promised stays promised for its three seconds, so quick openings and closings gain nothing.
     fn end(&mut self, name: &str, now: Instant) {
         if let Some(need) = self.running.remove(name) {
@@ -119,10 +124,10 @@ impl Memory {
 pub(super) struct CaptureMemory(String);
 
 impl CaptureMemory {
-    /// `None` if such a capture does not fit now. `name` is that of its service.
-    pub(super) fn hold(name: String, need: Need) -> Option<Self> {
-        let begins = CAPTURES.lock().unwrap().begin(&name, need, Memory::now(), Instant::now());
-        begins.then_some(Self(name))
+    /// For the first of these needs that fits now, with its place among them. `name` is that of the service of the capture.
+    pub(super) fn hold(name: String, needs: &[Need]) -> Option<(Self, usize)> {
+        let fits = CAPTURES.lock().unwrap().begin_with_one_of(&name, needs, Memory::now(), Instant::now())?;
+        Some((Self(name), fits))
     }
 }
 
@@ -165,6 +170,21 @@ mod tests {
         // No product of a wrong size becomes a small number.
         assert_eq!(Need::of(usize::MAX, 2, Some(true)).most, usize::MAX);
         assert_eq!(Need::of(usize::MAX, 2, Some(true)).rest(), 0);
+    }
+
+    #[test]
+    fn a_capture_begins_with_less_before_it_is_refused_and_goes_on_with_what_it_had() {
+        let start = Instant::now();
+        let with = |free: usize| Memory { total: 6_000 * MIB, free: free * MIB };
+        let (colours, vp9, vp8) = (Need { least: 429 * MIB, most: 556 * MIB }, Need { least: 279 * MIB, most: 350 * MIB }, Need { least: 158 * MIB, most: 221 * MIB });
+        let mut captures = Captures::default();
+        let mut begin = |display: usize, free, after| {
+            captures.begin_with_one_of(&format!("monitor{display}"), &[colours, vp9, vp8], with(free), start + SECOND * after)
+        };
+        assert_eq!([begin(0, 1_000, 0), begin(1, 700, 10), begin(2, 700, 20), begin(3, 500, 30)], [Some(0), Some(2), Some(2), None]);
+        // Another viewer comes, and with him the wish for VP9. If there is no room for that, this one stays with VP8.
+        captures.end("monitor2", start + SECOND * 40);
+        assert_eq!(captures.begin_with_one_of("monitor2", &[vp9, vp8], with(300), start + SECOND * 41), Some(1));
     }
 
     /// Four displays on which nothing moves would fit. If a film begins on all of them, they would not.

@@ -555,6 +555,13 @@ impl Encoder {
         matches!(config, EncoderCfg::VPX(vpx) if vpx.codec == VpxVideoCodecId::VP9) && Self::vp9_uses_i444()
     }
 
+    /// Whether every viewer that gets pictures could show this codec.
+    pub fn all_decode(format: CodecFormat) -> bool {
+        let peers = PEER_DECODINGS.lock().unwrap();
+        let mut served = peers.iter().filter(|peer| peer.served).peekable();
+        served.peek().is_some() && served.all(|peer| can_decode(&peer.decoding, format))
+    }
+
     /// Whether VP9 would carry all colours for the viewers that there are now.
     pub fn vp9_uses_i444() -> bool {
         let peers = PEER_DECODINGS.lock().unwrap();

@@ -984,6 +984,7 @@ pub(super) struct CapturerInfo {
     pub privacy_mode_id: i32,
     pub _capturer_privacy_mode_id: i32,
     pub capturer: Box<dyn TraitCapturer>,
+    saves: Option<Saves>,
     /// The last field, because it is dropped last.
     _memory: CaptureMemory,
 }
@@ -1036,10 +1037,36 @@ fn tell_no_picture(sp: &GenericService, text: String) -> bool {
     tells
 }
 
-/// What a capture of this size takes with the encoder that the viewers get now.
-fn capture_need(width: usize, height: usize) -> Need {
-    let vp9 = (Encoder::negotiated_codec() != CodecFormat::VP8).then(Encoder::vp9_uses_i444);
-    Need::of(width, height, vp9)
+/// What a display goes without if there is not enough memory for all that its viewers want. A picture with less is better than
+/// none. It stays so until the capture starts anew.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Saves {
+    /// VP9 without 4:4:4.
+    Colours,
+    /// VP8, which needs more of the line for the same picture.
+    Vp9,
+}
+
+fn hold_memory(service: String, width: usize, height: usize) -> ResultType<(CaptureMemory, Option<Saves>)> {
+    let codec = Encoder::negotiated_codec();
+    let vp8 = (Some(Saves::Vp9), None);
+    let choices: Vec<_> = match codec {
+        CodecFormat::VP8 => vec![(None, None)],
+        _ => {
+            let has_all_colours = Encoder::vp9_uses_i444();
+            let mut choices = vec![(None, Some(has_all_colours))];
+            choices.extend(has_all_colours.then_some((Some(Saves::Colours), Some(false))));
+            choices.extend(Encoder::all_decode(CodecFormat::VP8).then_some(vp8));
+            choices
+        }
+    };
+    let needs: Vec<_> = choices.iter().map(|(_, vp9)| Need::of(width, height, *vp9)).collect();
+    let (memory, choice) = CaptureMemory::hold(service.clone(), &needs).ok_or(DoesNotFit)?;
+    let saves = choices[choice].0;
+    if let Some(saves) = saves {
+        log::warn!("{service} begins with less, because there is not enough memory: {saves:?}");
+    }
+    Ok((memory, saves))
 }
 
 /// This display has to wait until there is memory for it. It is tried again as long as somebody wants to see it.
@@ -1134,7 +1161,7 @@ fn get_capturer_monitor(
         }
     }
     let service = get_service_name(VideoSource::Monitor, current);
-    let memory = CaptureMemory::hold(service, capture_need(width, height)).ok_or(DoesNotFit)?;
+    let (memory, saves) = hold_memory(service, width, height)?;
     let capturer = create_capturer(capturer_privacy_mode_id, display, current)?;
     Ok(CapturerInfo {
         origin,
@@ -1147,6 +1174,7 @@ fn get_capturer_monitor(
         privacy_mode_id,
         _capturer_privacy_mode_id: capturer_privacy_mode_id,
         capturer,
+        saves,
         _memory: memory,
     })
 }
@@ -1172,7 +1200,7 @@ fn get_capturer_camera(
     let (width, height) = (camera.width as usize, camera.height as usize);
     // All cameras are of one generation, or on their way out.
     let service = get_service_name(VideoSource::Camera(0), current);
-    let memory = CaptureMemory::hold(service, capture_need(width, height)).ok_or(DoesNotFit)?;
+    let (memory, saves) = hold_memory(service, width, height)?;
     #[cfg(not(target_os = "linux"))]
     let capturer = camera::Cameras::get_capturer(current)?;
     #[cfg(target_os = "linux")]
@@ -1203,6 +1231,7 @@ fn get_capturer_camera(
         privacy_mode_id,
         _capturer_privacy_mode_id: privacy_mode_id,
         capturer,
+        saves,
         _memory: memory,
     });
 }
@@ -1826,6 +1855,14 @@ fn setup_encoder(
         let encoder_cfg = get_encoder_config(c, CodecFormat::VP9, quality, record);
         let encoder = Encoder::new(encoder_cfg.clone(), false)?;
         return Ok((encoder, encoder_cfg, negotiated, false));
+    }
+    if let Some(saves) = c.saves {
+        let codec = if saves == Saves::Vp9 { CodecFormat::VP8 } else { CodecFormat::VP9 };
+        let encoder_cfg = get_encoder_config(c, codec, quality, record);
+        let encoder = Encoder::new(encoder_cfg.clone(), false)?;
+        // The other displays have what was agreed on, and this one starts anew when that changes.
+        let wanted_i444 = Encoder::use_i444(&encoder_cfg);
+        return Ok((encoder, encoder_cfg, negotiated, wanted_i444));
     }
     let start = |encoder_cfg: EncoderCfg| -> ResultType<(Encoder, EncoderCfg, CodecFormat, bool)> {
         let codec_format = Encoder::set_fallback(negotiated, &encoder_cfg);

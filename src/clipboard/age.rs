@@ -192,7 +192,7 @@ pub(crate) fn mark() -> Vec<u8> {
 }
 
 /// The mark of the clip that is there, for a program of ours that begins later.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn mark_of_clip() -> Option<Vec<u8>> {
     match watch().clip() {
         Clip::There(copied) => Some(copied.mark()),

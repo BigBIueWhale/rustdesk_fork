@@ -399,31 +399,41 @@ pub(crate) fn read_for_viewer(ctx: &mut Option<ClipboardContext>) -> Option<Mess
     read_clipboard_message(ctx, ClipboardSide::Host, true).map(|(msg, _)| msg)
 }
 
-/// How often the clipboard of this desktop has changed, as Windows counts.
+/// What only programs with the same clipboard have in common. Each user who is logged in has one. Windows counts its
+/// changes, and on Wayland it is the socket of the desktop.
 #[cfg(target_os = "windows")]
-fn sequence_number() -> u32 {
-    unsafe { winapi::um::winuser::GetClipboardSequenceNumber() }
+fn same_clipboard() -> Option<String> {
+    Some(unsafe { winapi::um::winuser::GetClipboardSequenceNumber() }.to_string())
 }
 
-/// What this host tells a viewer on the same computer: since when the clip is there. It runs from the start of the
-/// computer, and a viewer mostly from the moment in which its user wants to connect. Only Windows needs that.
+#[cfg(target_os = "linux")]
+fn same_clipboard() -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    // A full path stands for itself.
+    let socket = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join(std::env::var_os("WAYLAND_DISPLAY")?);
+    let socket = std::fs::metadata(socket).ok()?;
+    Some(format!("{}:{}:{}", socket.dev(), socket.ino(), socket.ctime()))
+}
+
+/// What this host tells a viewer on the same computer: since when the clip is there. It runs from the login on, and a
+/// viewer mostly from the moment in which its user wants to connect. Neither Windows nor Wayland says it.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn told_mark() -> Option<String> {
-    #[cfg(target_os = "windows")]
-    return Some(format!("{} {}", sequence_number(), crate::encode64(age::mark_of_clip()?)));
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(target_os = "macos"))]
+    return Some(format!("{} {}", same_clipboard()?, crate::encode64(age::mark_of_clip()?)));
+    #[cfg(target_os = "macos")]
     None
 }
 
-/// What the host on this computer says, if it means the same clipboard: each user who is logged in has one.
-#[cfg(target_os = "windows")]
+/// What the host on this computer says, if it means the same clipboard.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn ask_host_for_mark() -> Option<Vec<u8>> {
     if crate::common::is_server() {
         return None;
     }
     let told = crate::ipc::get_config(crate::ipc::CLIP_MARK_CONFIG_NAME).ok()??;
-    let (number, mark) = told.split_once(' ')?;
-    (number.parse() == Ok(sequence_number())).then(|| crate::decode64(mark).ok()).flatten()
+    let (clipboard, mark) = told.split_once(' ')?;
+    (same_clipboard()? == clipboard).then(|| crate::decode64(mark).ok()).flatten()
 }
 
 /// Whether nothing is on the clipboard. Not for the host itself, see `has_local_files`.
@@ -2551,7 +2561,7 @@ pub mod clipboard_listener {
     fn begins() {
         age::begins();
         let mark = crate::clipboard::read_mark(&mut CTX.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
-        #[cfg(target_os = "windows")]
+        #[cfg(not(target_os = "macos"))]
         let mark = mark.or_else(crate::clipboard::ask_host_for_mark);
         if let Some(mark) = mark {
             age::begins_with_mark(&mark);

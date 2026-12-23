@@ -23,10 +23,18 @@ struct Budget {
     taken: usize,
     /// How much may be taken in all, as of the last look at the free memory.
     limit: usize,
-    last_given: Option<Instant>,
+    /// What was given a moment ago and is still held.
+    fresh: Vec<Fresh>,
+    last_holder: u64,
 }
 
-static BUDGET: Mutex<Budget> = Mutex::new(Budget { taken: 0, limit: 0, last_given: None });
+struct Fresh {
+    holder: u64,
+    bytes: usize,
+    at: Instant,
+}
+
+static BUDGET: Mutex<Budget> = Mutex::new(Budget { taken: 0, limit: 0, fresh: Vec::new(), last_holder: 0 });
 
 /// Two fifths of the memory of this computer, and no more than is free.
 fn limit(total: usize, free: usize, taken: usize) -> usize {
@@ -43,9 +51,7 @@ fn limit(total: usize, free: usize, taken: usize) -> usize {
 
 impl Budget {
     fn look(&mut self) {
-        if self.last_given.map_or(false, |at| at.elapsed() < IN_USE_AFTER) {
-            return;
-        }
+        self.fresh.retain(|fresh| fresh.at.elapsed() < IN_USE_AFTER);
         let mut system = System::new();
         system.refresh_memory();
         let total = match usize::try_from(system.total_memory()) {
@@ -54,7 +60,28 @@ impl Budget {
         };
         // With swap or a page file the system moves out what rests, before it ends a program.
         let free = usize::try_from(system.available_memory().saturating_add(system.free_swap())).unwrap_or(usize::MAX);
-        self.limit = limit(total, free, self.taken);
+        self.sees(total, free);
+    }
+
+    fn sees(&mut self, total: usize, free: usize) {
+        if self.fresh.is_empty() || free == 0 {
+            self.limit = limit(total, free, self.taken);
+            return;
+        }
+        // Perhaps nothing of it is used yet. If there is more nevertheless, somebody has given back memory. Otherwise the last look
+        // is the better one, because it was before that.
+        let not_used = self.fresh.iter().map(|fresh| fresh.bytes).sum();
+        self.limit = self.limit.max(limit(total, free.saturating_sub(not_used).max(1), self.taken));
+    }
+
+    /// `holder` keeps no more than `bytes`.
+    fn keeps(&mut self, holder: u64, bytes: usize) {
+        let mut left = bytes;
+        for fresh in self.fresh.iter_mut().filter(|fresh| fresh.holder == holder) {
+            fresh.bytes = fresh.bytes.min(left);
+            left -= fresh.bytes;
+        }
+        self.fresh.retain(|fresh| fresh.bytes > 0);
     }
 }
 
@@ -66,7 +93,9 @@ pub fn taken() -> usize {
 /// How much a display needs that lacked `missing` bytes, once it has given back everything else that it held. It is worth another
 /// try when `room` reaches this, whoever has given the memory back.
 pub fn need_of(missing: usize) -> usize {
-    room().saturating_add(missing)
+    // Not with another look: so much was missing with the last one.
+    let budget = BUDGET.lock().unwrap();
+    budget.limit.saturating_sub(budget.taken).saturating_add(missing)
 }
 
 /// For the log, when a picture has no memory.
@@ -91,34 +120,46 @@ pub fn room() -> usize {
 
 /// A part of the budget. It is given back when this is dropped.
 #[derive(Debug, Default)]
-pub struct Held(usize);
+pub struct Held {
+    bytes: usize,
+    /// Zero if it has never held anything.
+    holder: u64,
+}
 
 impl Held {
     /// Holds `bytes` from now on, instead of what it held before. If there is no room for them, nothing changes.
     pub fn resize(&mut self, bytes: usize) -> Result<()> {
-        if bytes == self.0 {
+        if bytes == self.bytes {
             return Ok(());
         }
         let mut budget = BUDGET.lock().unwrap();
-        let all = (budget.taken - self.0).saturating_add(bytes);
-        if bytes > self.0 {
+        let all = (budget.taken - self.bytes).saturating_add(bytes);
+        if bytes > self.bytes {
             budget.look();
             let missing = all.saturating_sub(budget.limit);
             if missing > 0 {
                 return Err(Error::NoMemory { missing });
             }
-            budget.last_given = Some(Instant::now());
+            if self.holder == 0 {
+                budget.last_holder += 1;
+                self.holder = budget.last_holder;
+            }
+            budget.fresh.push(Fresh { holder: self.holder, bytes: bytes - self.bytes, at: Instant::now() });
+        } else {
+            budget.keeps(self.holder, bytes);
         }
         budget.taken = all;
-        self.0 = bytes;
+        self.bytes = bytes;
         Ok(())
     }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        if self.0 > 0 {
-            BUDGET.lock().unwrap().taken -= self.0;
+        if self.bytes > 0 {
+            let mut budget = BUDGET.lock().unwrap();
+            budget.taken -= self.bytes;
+            budget.keeps(self.holder, 0);
         }
     }
 }
@@ -141,5 +182,40 @@ mod tests {
         assert_eq!(limit(15_000 * MIB, 9_000 * MIB, 0), 6_000 * MIB);
         assert_eq!(limit(15_000 * MIB, 1_256 * MIB, 700 * MIB), 1_700 * MIB);
         assert_eq!(limit(15_000 * MIB, 0, 700 * MIB), 6_000 * MIB);
+    }
+
+    #[test]
+    fn what_was_given_a_moment_ago_does_not_hide_what_others_give_back() {
+        let mut budget = Budget { taken: 0, limit: 0, fresh: Vec::new(), last_holder: 0 };
+        let give = |budget: &mut Budget, holder, bytes| {
+            budget.taken += bytes;
+            budget.fresh.push(Fresh { holder, bytes, at: Instant::now() });
+        };
+        budget.sees(959 * MIB, 217 * MIB);
+        assert_eq!(budget.limit, 185 * MIB);
+        // A display has got its decoder. The system calls that free until it is used, and there is no more than before.
+        give(&mut budget, 1, 64 * MIB);
+        for free in [217, 200, 153] {
+            budget.sees(959 * MIB, free * MIB);
+            assert_eq!(budget.limit, 185 * MIB, "{free}");
+        }
+        // The window of a closed display gives its picture back, before the decoder has used anything and after that.
+        for free in [249, 185] {
+            let limit = budget.limit;
+            budget.sees(959 * MIB, free * MIB);
+            assert_eq!(budget.limit, if free == 249 { 217 * MIB } else { limit }, "{free}");
+        }
+        // The display was refused, and has given back its decoder as well. Now the system is right at once.
+        budget.taken = 0;
+        budget.keeps(1, 0);
+        assert!(budget.fresh.is_empty());
+        budget.sees(959 * MIB, 230 * MIB);
+        assert_eq!(budget.limit, 198 * MIB);
+        // A smaller picture keeps a part.
+        give(&mut budget, 2, 60 * MIB);
+        give(&mut budget, 3, 10 * MIB);
+        give(&mut budget, 2, 30 * MIB);
+        budget.keeps(2, 70 * MIB);
+        assert_eq!(budget.fresh.iter().map(|fresh| fresh.bytes / MIB).collect::<Vec<_>>(), [60, 10, 10]);
     }
 }

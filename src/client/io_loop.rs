@@ -5593,7 +5593,7 @@ impl<T: InvokeUiSession> Remote<T> {
     /// Asks for a picture of each display that had no memory, as soon as so much is free as it needs. Each try costs the other
     /// viewers a key frame, so the next one waits longer if this one fails as well.
     fn show_what_fits_again(&mut self, now: std::time::Instant) {
-        const FIRST_PAUSE: Duration = Duration::from_secs(5);
+        const FIRST_PAUSE: Duration = Duration::from_secs(2);
         const LONGEST_PAUSE: Duration = Duration::from_secs(60);
         if self.video_threads.values().any(|video| video.picture.needs.load(Ordering::Relaxed) > 0) {
             // What was freed since then may still be kept for this program, and would not count as free. Most of it is freed in the

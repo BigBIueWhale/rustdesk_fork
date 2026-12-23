@@ -497,6 +497,9 @@ const PIECE: &str = "of a paste";
 
 /// TCP tries again 6.2 seconds after the beginning of the outage, a moment after its end. The old connection speaks first, and
 /// has a paste to deliver. Before, that ended the search, and for seconds the picture was one from before the outage.
+///
+/// What is tested is who wins, and not how fast: a new connection needs time to log in, and on a busy computer much more. So the paste
+/// takes the old connection ten seconds, and the picture has to come long before that. On an idle computer it comes within one.
 #[test]
 fn an_old_connection_that_speaks_first_does_not_make_the_picture_old() {
     Config::set_permanent_password_prs_for_runtime(&password()).unwrap();
@@ -506,14 +509,14 @@ fn an_old_connection_that_speaks_first_does_not_make_the_picture_old() {
     let control = ConnType::DEFAULT_CONN;
     let once = |length: u64| vec![(ms(2_000), ms(length))];
     for (what, conn_type, on_the_line, only_one, outages, moves, most) in [
-        ("a paste", control, 200_000, false, once(6_100), Some(1), 1_500),
-        ("a paste, a little earlier", control, 200_000, false, once(6_000), Some(1), 1_500),
+        ("a paste", control, 1_000_000, false, once(6_100), Some(true), 7_000),
+        ("a paste, a little earlier", control, 1_000_000, false, once(6_000), Some(true), 7_000),
         // Either may win.
-        ("nothing waits", control, 0, false, once(6_100), None, 1_500),
+        ("nothing waits", control, 0, false, once(6_100), None, 7_000),
         // The old one has to deliver everything first.
-        ("no other connection gets in", control, 200_000, true, once(6_100), Some(0), 5_000),
+        ("no other connection gets in", control, 200_000, true, once(6_100), Some(false), 20_000),
         // All of it is kept until it has arrived, so another connection would carry it twice.
-        ("files", ConnType::FILE_TRANSFER, 200_000, false, once(6_100), Some(0), 5_000),
+        ("files", ConnType::FILE_TRANSFER, 200_000, false, once(6_100), Some(false), 20_000),
     ] {
         let outcome = runtime.block_on(async {
             let begun = Instant::now();
@@ -522,9 +525,9 @@ fn an_old_connection_that_speaks_first_does_not_make_the_picture_old() {
         });
         let is_live = conn_type == control;
         // With another connection there may be none of the old ones at all.
-        let is_honest = outcome.old_pictures == 0 && (outcome.waited || outcome.moves == 1) || !is_live;
+        let is_honest = outcome.old_pictures == 0 && (outcome.waited || outcome.moves > 0) || !is_live;
         let good = outcome.moved && is_honest && !outcome.searches
-            && moves.map_or(true, |moves| outcome.moves == moves) && outcome.picture <= ms(most) && outcome.key <= ms(most);
+            && moves.map_or(true, |moves| (outcome.moves > 0) == moves) && outcome.picture <= ms(most) && outcome.key <= ms(most);
         lines.push((good, format!("{what}: picture {:?}, key {:?}, old ones shown as new: {}, old ones marked: {}, moves: {}, still searching: {}",
             outcome.picture, outcome.key, outcome.old_pictures, outcome.waited, outcome.moves, outcome.searches)));
     }

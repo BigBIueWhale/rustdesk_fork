@@ -664,7 +664,7 @@ async fn a_display_without_memory_is_asked_for_again_when_there_is_enough() {
 async fn a_display_without_a_new_picture_says_so_until_it_has_one() {
     let (mut viewer, mut host) = keyed_pair().await;
     let mut remote = remote(ConnType::DEFAULT_CONN);
-    let (requests, _requested) = viewer_video_refresh_channel();
+    let (requests, mut requested) = viewer_video_refresh_channel();
     *remote.handler.video_refresh_sender.write().unwrap() = Some(requests);
     let displays = PeerInfo { displays: vec![DisplayInfo { width: 64, height: 64, ..Default::default() }; 2], ..Default::default() };
     remote.peer_info.display_count = 2;
@@ -691,8 +691,19 @@ async fn a_display_without_a_new_picture_says_so_until_it_has_one() {
     remote.video_threads[&0].media_thread.admit_received_frame(VideoFrame::default(), true, begun);
     tokio::time::sleep(Duration::from_millis(200)).await;
     shows(&remote, 0);
+    while requested.try_recv().is_some() {}
     remote.tell_missing_pictures(after(11));
     assert_eq!(noted(), [(1, general())]);
+    // The request for it can be lost, and then a screen that rests would stay covered. So it is asked for again.
+    let mut asked = Vec::new();
+    for second in 11..200 {
+        remote.tell_missing_pictures(after(second));
+        while let Some(request) = requested.try_recv() {
+            assert_eq!(request, ViewerVideoRefreshRequest::Display(1));
+            asked.push(second);
+        }
+    }
+    assert_eq!(asked, [11, 16, 26, 46, 86, 146]);
 
     // The host says why, also for a display whose last picture was fine. That is a line on it and no dialog.
     let says = |display: u32, text: &str| {
@@ -706,6 +717,10 @@ async fn a_display_without_a_new_picture_says_so_until_it_has_one() {
     exchange(&mut remote, &mut viewer, &mut host, &says(1, "The screen cannot be read")).await;
     assert_eq!(noted(), [(0, "The screen cannot be".to_owned()), (1, "There is not enough ".to_owned())]);
     assert_eq!(remote.handler.ui_handler.message_boxes(), 0);
+    // One that came before the message and took long to decode says nothing against it.
+    *remote.video_threads[&0].picture.last_shown.lock().unwrap() = Some(begun);
+    remote.tell_missing_pictures(after(12));
+    assert_eq!(noted().len(), 2);
     // A new picture is the better answer.
     shows(&remote, 0);
     remote.tell_missing_pictures(after(12));

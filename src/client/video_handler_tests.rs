@@ -383,11 +383,13 @@ mod worker_tests {
         );
         let (visible, _) = visible_and_hidden_frames();
         let mut generation = 0;
+        let received = std::cell::Cell::new(Instant::now());
         let mut send = |key| {
             generation += 1;
             let mut frame = visible.clone();
             frame.generation = generation;
-            sender.admit_received_frame(frame, key, Instant::now())
+            received.set(Instant::now());
+            sender.admit_received_frame(frame, key, received.get())
         };
         let sentence = || picture.reason.lock().unwrap().clone().unwrap_or_default();
         let waits = || sender.shared.state.lock().unwrap().awaiting_keyframe;
@@ -415,6 +417,8 @@ mod worker_tests {
             assert_eq!(send(true), VideoFrameAdmission::Queued);
             assert_eq!(publication.recv_timeout(Duration::from_secs(2)), Ok((WIDTH, HEIGHT)));
             wait_until(|| sentence().is_empty());
+            // What the host has said since it came is newer, however long it took to decode.
+            wait_until(|| *picture.last_shown.lock().unwrap() == Some(received.get()));
             // It goes at once, and not when the loop looks the next time.
             wait_until(|| session.ui_handler.picture_notes.lock().unwrap().is_empty());
             assert_eq!(picture.needs.load(Ordering::Relaxed), 0);

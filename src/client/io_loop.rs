@@ -847,11 +847,13 @@ pub struct Remote<T: InvokeUiSession> {
     decoder_progress: Arc<tokio::sync::Notify>,
     /// How many decoders have been left alone because they hung.
     hung_decoders: usize,
-    /// The displays that are watched and get no new picture, and since when.
-    missing_pictures: HashMap<usize, std::time::Instant>,
+    /// The displays that are watched and get no new picture.
+    missing_pictures: HashMap<usize, MissingPicture>,
     /// Why, and when that was said. `None` is about all displays.
     no_picture_because: HashMap<Option<usize>, (String, std::time::Instant)>,
     has_shown_pictures: bool,
+    /// For how many seconds a display has lacked memory.
+    lacks_memory_for: usize,
     chroma: Arc<RwLock<Option<Chroma>>>,
     recording: Option<Arc<RecordingAttempt>>,
     recording_changed: Arc<tokio::sync::Notify>,
@@ -1433,6 +1435,7 @@ impl<T: InvokeUiSession> Remote<T> {
             missing_pictures: Default::default(),
             no_picture_because: Default::default(),
             has_shown_pictures: false,
+            lacks_memory_for: 0,
             chroma: Default::default(),
             recording: None,
             recording_changed: Arc::new(tokio::sync::Notify::new()),
@@ -4933,17 +4936,19 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 }
                 Some(message::Union::MessageBox(msgbox)) => {
-                    let Some(msgbox) = self.peer_text_gate.admit_message_box(msgbox) else {
-                        return true;
-                    };
+                    // Not one of a dialog's few places: it is a line on the display, and each has one.
                     if msgbox.title == client::NO_PICTURE {
                         let display = usize::try_from(msgbox.display).ok().and_then(|display| display.checked_sub(1));
                         let display = display.filter(|display| self.peer_info.video_display_announced(*display));
                         let now = std::time::Instant::now();
-                        self.no_picture_because.insert(display, (msgbox.text, now));
+                        let reason = crate::peer_text::bound_peer_notification_details(msgbox.text);
+                        self.no_picture_because.insert(display, (reason, now));
                         self.tell_missing_pictures(now);
                         return true;
                     }
+                    let Some(msgbox) = self.peer_text_gate.admit_message_box(msgbox) else {
+                        return true;
+                    };
                     let mut link = msgbox.link;
                     if let Some(v) = config::HELPER_URL.get(&link as &str) {
                         link = v.to_string();
@@ -5572,8 +5577,14 @@ impl<T: InvokeUiSession> Remote<T> {
         const FIRST_PAUSE: Duration = Duration::from_secs(5);
         const LONGEST_PAUSE: Duration = Duration::from_secs(60);
         if self.video_threads.values().any(|video| video.picture.needs.load(Ordering::Relaxed) > 0) {
-            // What was freed since then may still be kept for this program, and would not count as free.
-            scrap::picture_memory::give_back_to_the_system();
+            // What was freed since then may still be kept for this program, and would not count as free. Most of it is freed in the
+            // first seconds.
+            if self.lacks_memory_for < 10 || self.lacks_memory_for % 10 == 0 {
+                scrap::picture_memory::give_back_to_the_system();
+            }
+            self.lacks_memory_for += 1;
+        } else {
+            self.lacks_memory_for = 0;
         }
         let taken = scrap::picture_memory::taken();
         for (display, video) in self.video_threads.iter_mut() {
@@ -5630,6 +5641,9 @@ impl<T: InvokeUiSession> Remote<T> {
     fn tell_missing_pictures(&mut self, now: std::time::Instant) {
         const SOON: Duration = Duration::from_secs(3);
         const GENERAL: &str = "There is no new picture at the moment. What you see here may be old.";
+        // A lost request would leave a screen that rests covered for good. Each one can cost the host a new capture.
+        const FIRST_PAUSE: Duration = Duration::from_secs(5);
+        const LONGEST_PAUSE: Duration = Duration::from_secs(60);
         if !self.is_connected || self.silence.is_away() || !(self.handler.is_default() || self.handler.is_view_camera()) {
             // The window says that the other computer does not answer.
             return;
@@ -5656,11 +5670,20 @@ impl<T: InvokeUiSession> Remote<T> {
         }).collect();
         let window = &self.handler.ui_handler;
         for (display, reason) in &missing {
-            let since = *self.missing_pictures.entry(*display).or_insert(now);
+            let missing = self.missing_pictures.entry(*display).or_insert(MissingPicture { asks: now + SOON, pause: FIRST_PAUSE, is_late: false });
+            missing.is_late |= now >= missing.asks;
             // Until the first one the window waits for it with a dialog.
-            let is_late = self.has_shown_pictures && now.saturating_duration_since(since) >= SOON;
-            if reason.is_some() || is_late {
+            if reason.is_some() || missing.is_late && self.has_shown_pictures {
                 window.picture_note(*display, Some(reason.as_deref().unwrap_or(GENERAL)));
+            }
+            // Without memory here `show_what_fits_again` asks when there is some.
+            let is_ours = self.video_threads.get(display).map_or(false, |video| video.picture.reason.lock().unwrap().is_some());
+            if now >= missing.asks && self.has_shown_pictures && !is_ours {
+                missing.asks = now + missing.pause;
+                missing.pause = (missing.pause * 2).min(LONGEST_PAUSE);
+                if let Err(err) = self.handler.refresh_video(*display as _) {
+                    log::error!("failed to ask for a new picture of display {display}: {err}");
+                }
             }
         }
         self.missing_pictures.retain(|display, _| {
@@ -6941,6 +6964,14 @@ impl RemoveJob {
 struct FpsControl {
     idle_counter: usize,
     inactive_counter: usize,
+}
+
+struct MissingPicture {
+    /// When to ask the host for one, and how long to wait after that.
+    asks: std::time::Instant,
+    pause: Duration,
+    /// It has been missing for some seconds.
+    is_late: bool,
 }
 
 /// The last time that a display without memory was asked for.

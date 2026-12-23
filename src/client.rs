@@ -3633,6 +3633,7 @@ pub(crate) struct PictureState {
     pub(crate) needs: AtomicUsize,
     /// The last frame that came was shown. On a screen that rests this stays true.
     pub(crate) is_fresh: AtomicBool,
+    /// When the last one that was shown had been received. What is said of the display later is newer.
     pub(crate) last_shown: Mutex<Option<std::time::Instant>>,
     /// Why this computer cannot show any.
     pub(crate) reason: Mutex<Option<String>>,
@@ -3667,10 +3668,10 @@ impl PictureState {
     fn begins_anew(&self) { self.is_fresh.store(false, Ordering::Relaxed); }
 
     /// Returns whether there was none before.
-    fn is_shown(&self) -> bool {
+    fn is_shown(&self, received_at: std::time::Instant) -> bool {
         self.needs.store(0, Ordering::Relaxed);
         *self.reason.lock().unwrap() = None;
-        *self.last_shown.lock().unwrap() = Some(std::time::Instant::now());
+        *self.last_shown.lock().unwrap() = Some(received_at);
         !self.is_fresh.swap(true, Ordering::Relaxed)
     }
 
@@ -3828,7 +3829,7 @@ where
                                             decoder_generation = None;
                                             continue;
                                         }
-                                        if picture.is_shown() {
+                                        if picture.is_shown(received_at) {
                                             session.ui_handler.picture_note(display, None);
                                         }
                                         drop(begins);

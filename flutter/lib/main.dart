@@ -27,6 +27,7 @@ import 'common.dart';
 import 'consts.dart';
 import 'mobile/pages/home_page.dart';
 import 'mobile/pages/server_page.dart';
+import 'models/chat_model.dart';
 import 'models/platform_model.dart';
 
 /// Basic window and launch properties.
@@ -345,14 +346,15 @@ Future<void> _changeCmWindow(Future<void> Function() change) =>
         .catchError((Object e) => debugPrint('The connection window: $e'));
 
 Future<void> _prepareCmWindow() async {
+  ChatModel.cmSidePageStays = isLinux && bind.mainCurrentIsWayland();
+  final size = ChatModel.cmSidePageStays
+      ? kConnectionManagerWindowSizeOpenChat
+      : kConnectionManagerWindowSizeClosedChat;
   await windowManager.setOpacity(0);
   await windowManager.waitUntilReadyToShow(
-      getHiddenTitleBarWindowOptions(
-          size: kConnectionManagerWindowSizeClosedChat, alwaysOnTop: true),
-      null);
+      getHiddenTitleBarWindowOptions(size: size, alwaysOnTop: true), null);
   bind.mainHideDock();
-  await windowManager.setSizeAlignment(
-      kConnectionManagerWindowSizeClosedChat, Alignment.topRight);
+  await windowManager.setSizeAlignment(size, Alignment.topRight);
   _isCmShown = false;
 }
 

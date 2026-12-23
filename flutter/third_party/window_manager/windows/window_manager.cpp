@@ -92,6 +92,7 @@ class WindowManager {
   bool WindowManager::IsMinimized();
   void WindowManager::Minimize();
   void WindowManager::ShowMinimized();
+  void WindowManager::ShowUnasked();
   void WindowManager::Restore();
   bool WindowManager::IsDockable();
   int WindowManager::IsDocked();
@@ -335,6 +336,14 @@ void WindowManager::Minimize() {
 
 void WindowManager::ShowMinimized() {
   ShowWindow(GetMainWindow(), SW_SHOWMINNOACTIVE);
+}
+
+void WindowManager::ShowUnasked() {
+  // The program that the user works in stays active and keeps the keyboard.
+  HWND hWnd = GetMainWindow();
+  ShowWindow(hWnd, SW_SHOWNOACTIVATE);
+  FLASHWINFO flash = {sizeof(FLASHWINFO), hWnd, FLASHW_TRAY, 3, 0};
+  FlashWindowEx(&flash);
 }
 
 void WindowManager::Restore() {

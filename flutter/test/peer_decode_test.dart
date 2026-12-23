@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart' show desktopType, DesktopType;
+import 'package:flutter_hbb/desktop/widgets/unasked_window.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/chat_page.dart'
     show ChatInput, ChatMessages;
@@ -149,9 +150,11 @@ class _DraftChat extends ChatModel {
   }
 }
 
-Future<void> _mountDraftToolbar(WidgetTester tester, _DraftChat model) async {
+Future<void> _mountDraftToolbar(WidgetTester tester, _DraftChat model,
+    {Widget Function(Widget)? around}) async {
+  final input = Scaffold(body: ChatInput(model));
   await tester.pumpWidget(MaterialApp(
-    home: Scaffold(body: ChatInput(model)),
+    home: around == null ? input : around(input),
   ));
 }
 
@@ -168,7 +171,7 @@ class _ChatDelivery {
     const windowChannel = MethodChannel('window_manager');
     messenger.setMockMethodCallHandler(windowChannel, (call) async {
       windowCalls.add(call.method);
-      return call.method == 'isMinimized' ? false : null;
+      return call.method == 'isMinimized' || call.method == 'isFocused' ? false : null;
     });
     messenger.setMockMethodCallHandler(miltiWindowChannel, (call) async {
       windowCalls.add('multi.${call.method}');
@@ -921,6 +924,62 @@ void main() {
     }
   });
 
+  testWidgets('what the owner types elsewhere never goes to a viewer that writes to him',
+      (tester) async {
+    debugPrint = tester.binding.debugPrintOverride;
+    final panel = _ChatPanel();
+    final window = <String>[];
+    var isFocused = false;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('window_manager'), (call) async {
+      window.add(call.method);
+      return call.method == 'isFocused' ? isFocused : null;
+    });
+    final owner = panel.owner;
+    final model = _DraftChat(owner, interceptSubmission: true)
+      ..isConnManager = true;
+    try {
+      await _mountDraftToolbar(tester, model, around: unaskedWindow.around);
+      // He has written to this viewer before, and there is still a draft in the field.
+      await tester.enterText(find.byType(TextField), 'draft');
+      await tester.pump();
+      expect(model.inputNode.hasFocus, isTrue);
+      unaskedWindow.onWindowBlur();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+
+      for (var i = 0; i < 8; i++) {
+        await model.receive(7, 'message $i');
+        // The desktop gives the window the keyboard, and he types on.
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        unaskedWindow.onWindowFocus();
+        await tester.pump(const Duration(milliseconds: 200));
+        for (final key in [LogicalKeyboardKey.keyP, LogicalKeyboardKey.tab, LogicalKeyboardKey.enter]) {
+          await tester.sendKeyEvent(key);
+        }
+        expect(model.inputNode.hasFocus, isFalse);
+        expect(tester.testTextInput.hasAnyClients, isFalse);
+      }
+      expect(model.submitted, isEmpty);
+      expect(model.textController.text, 'draft');
+      expect(window, isNot(contains('focus')));
+      expect(window, isNot(contains('show')));
+
+      // Now he comes to the window and answers.
+      await tester.tap(find.byType(TextField));
+      await tester.pump();
+      isFocused = true;
+      await model.receive(7, 'last message');
+      expect(model.inputNode.hasFocus, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      expect(model.submitted, ['draft']);
+    } finally {
+      await tester.pumpWidget(const SizedBox());
+      model.inputNode.dispose();
+      model.dispose();
+    }
+  });
+
   testWidgets('chat held Enter cannot submit a later draft', (tester) async {
     debugPrint = tester.binding.debugPrintOverride;
     final owner = _ChatOwner();
@@ -976,6 +1035,31 @@ void main() {
         panel.expectLayout(open);
       }
     }
+  });
+
+  test('a message opens the chat panel and takes neither focus nor keyboard', () async {
+    final panel = _ChatPanel();
+    await panel.model.toggleCMSidePage(takeFocus: false);
+    expect(panel.model.isShowCMSidePage, isTrue);
+    expect(panel.model.focusRequests, 0);
+    expect(panel.calls.map((call) => call.method), isNot(contains('show')));
+    expect(panel.calls.map((call) => call.method), isNot(contains('focus')));
+  });
+
+  test('a window that cannot move itself keeps its size and its chat', () async {
+    ChatModel.cmSidePageStays = true;
+    addTearDown(() => ChatModel.cmSidePageStays = false);
+    final panel = _ChatPanel();
+    final client = panel.owner.serverModel.clients.single;
+    for (var click = 0; click < 2; click++) {
+      client.unreadChatMessageCount.value = 9;
+      expect(panel.model.isShowCMSidePage, isTrue);
+      await panel.model.toggleCMSidePage();
+      expect(panel.model.isShowCMSidePage, isTrue);
+      expect(client.unreadChatMessageCount.value, 0);
+    }
+    expect(panel.model.focusRequests, 2);
+    expect(panel.calls.map((call) => call.method), isNot(contains('setBounds')));
   });
 
   for (final wasOpen in [false, true]) {
@@ -1126,7 +1210,10 @@ void main() {
     delivery.owner.sessionId = Uuid().v4obj();
     delivery.model.page!.complete();
     await task;
-    await Future<void>.delayed(Duration.zero);
+    // The answers of the window arrive one turn after the other.
+    for (var turn = 0; turn < 3; turn++) {
+      await Future<void>.delayed(Duration.zero);
+    }
 
     final key = delivery.model.messages.keys.single;
     expect(key.isOut, isFalse);
@@ -1136,7 +1223,8 @@ void main() {
     expect(delivery.model.latestReceivedKey, key);
     expect(delivery.notifications, 1);
     expect(delivery.owner.serverModel.jumps, 1);
-    expect(delivery.windowCalls, ['isMinimized', 'show', 'focus']);
+    // It comes forward without the keyboard, in which the owner may be typing a password for another program.
+    expect(delivery.windowCalls, ['isFocused', 'showUnasked']);
   });
 
   test('chat delivery refuses replaced incoming generation after page wait',

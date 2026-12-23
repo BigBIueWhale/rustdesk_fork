@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/desktop/widgets/unasked_window.dart';
 import 'package:flutter_hbb/mobile/pages/home_page.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -152,7 +153,11 @@ class ChatModel with ChangeNotifier {
 
   MessageKey get currentKey => _currentKey;
 
-  bool get isShowCMSidePage => _isShowCMSidePage;
+  bool get isShowCMSidePage => _isShowCMSidePage || cmSidePageStays;
+
+  /// On Wayland no window can move itself, and one that grows may reach past the edge of the screen. So the window of the incoming
+  /// sessions has room for the side page from the start.
+  static bool cmSidePageStays = false;
 
   void setOverlayState(BlockableOverlayState blockableOverlayState) {
     if (_disposed ||
@@ -314,8 +319,8 @@ class ChatModel with ChangeNotifier {
   showChatPage(MessageKey key, {bool takeFocus = true}) async {
     if (isDesktop) {
       if (isConnManager) {
-        if (!_isShowCMSidePage) {
-          await toggleCMChatPage(key);
+        if (!isShowCMSidePage) {
+          await toggleCMChatPage(key, takeFocus: takeFocus);
         }
       } else {
         if (_isChatOverlayHide()) {
@@ -331,11 +336,11 @@ class ChatModel with ChangeNotifier {
     }
   }
 
-  toggleCMChatPage(MessageKey key) async {
-    if (gFFI.chatModel.currentKey != key) {
-      gFFI.chatModel.changeCurrentKey(key);
+  toggleCMChatPage(MessageKey key, {bool takeFocus = true}) async {
+    if (currentKey != key) {
+      changeCurrentKey(key);
     }
-    await toggleCMSidePage();
+    await toggleCMSidePage(takeFocus: takeFocus);
   }
 
   toggleCMFilePage() async {
@@ -343,28 +348,30 @@ class ChatModel with ChangeNotifier {
   }
 
   var _togglingCMSidePage = false; // protect order for await
-  toggleCMSidePage() async {
+  toggleCMSidePage({bool takeFocus = true}) async {
     if (_togglingCMSidePage) return false;
     _togglingCMSidePage = true;
     try {
-      final show = !_isShowCMSidePage;
+      final show = !_isShowCMSidePage || cmSidePageStays;
       if (!show) _cancelChatInputFocus();
       final server = show ? parent.target?.serverModel : null;
       final currentSelectedTab = server?.tabController.state.value.selectedTabInfo;
       final client = server?.clients.firstWhereOrNull(
           (client) => client.id.toString() == currentSelectedTab?.key);
-      await windowManager.show();
-      await windowManager.setSizeAlignment(
-          show
-              ? kConnectionManagerWindowSizeOpenChat
-              : kConnectionManagerWindowSizeClosedChat,
-          Alignment.topRight);
+      if (takeFocus) await windowManager.show();
+      if (!cmSidePageStays) {
+        await windowManager.setSizeAlignment(
+            show
+                ? kConnectionManagerWindowSizeOpenChat
+                : kConnectionManagerWindowSizeClosedChat,
+            Alignment.topRight);
+      }
       _isShowCMSidePage = show;
       if (show) {
         if (client != null) {
           client.unreadChatMessageCount.value = 0;
         }
-        requestChatInputFocus();
+        if (takeFocus) requestChatInputFocus();
       }
       notifyListeners();
     } finally {
@@ -441,9 +448,9 @@ class ChatModel with ChangeNotifier {
       showChatIconOverlay();
     }
     // The user may be typing into another tab or program. A host must not draw these keys to itself, so its
-    // message opens the chat in its own tab only, and neither the window nor the tab nor the focus changes.
-    await showChatPage(messagekey,
-        takeFocus: !isDesktop || id != clientModeID);
+    // message opens the chat in its own tab only, and neither the window nor the tab nor the focus changes. A viewer
+    // must not draw the owner's keys to itself either: his window comes forward, but the field waits for his click.
+    await showChatPage(messagekey, takeFocus: !isDesktop);
     if (!isCurrent()) return;
     late final ChatUser chatUser;
     if (id == clientModeID) {
@@ -470,7 +477,7 @@ class ChatModel with ChangeNotifier {
         return;
       }
       if (isDesktop) {
-        windowOnTop(null);
+        unawaited(unaskedWindow.show(mayTakeKeyboard: false));
         // disable auto jumpTo other tab when hasFocus, and mark unread message
         final currentSelectedTab =
             session.serverModel.tabController.state.value.selectedTabInfo;

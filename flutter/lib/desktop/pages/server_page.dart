@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/desktop/widgets/unasked_window.dart';
 import 'package:flutter_hbb/main.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/cm_file_model.dart';
@@ -42,12 +43,14 @@ class _DesktopServerPageState extends State<DesktopServerPage>
   @override
   void initState() {
     windowManager.addListener(this);
+    windowManager.addListener(unaskedWindow);
     super.initState();
   }
 
   @override
   void dispose() {
     windowManager.removeListener(this);
+    windowManager.removeListener(unaskedWindow);
     super.dispose();
   }
 
@@ -93,7 +96,7 @@ class _DesktopServerPageState extends State<DesktopServerPage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    return MultiProvider(
+    return unaskedWindow.around(MultiProvider(
       providers: [
         ChangeNotifierProvider.value(value: gFFI.serverModel),
         ChangeNotifierProvider.value(value: gFFI.chatModel),
@@ -116,7 +119,7 @@ class _DesktopServerPageState extends State<DesktopServerPage>
                   ));
         },
       ),
-    );
+    ));
   }
 
   @override

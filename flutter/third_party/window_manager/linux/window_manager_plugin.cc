@@ -175,6 +175,30 @@ static FlMethodResponse* minimize(WindowManagerPlugin* self) {
   return FL_METHOD_RESPONSE(fl_method_success_response_new(result));
 }
 
+static FlMethodResponse* show_unasked(WindowManagerPlugin* self, FlValue* args) {
+  GtkWindow* window = get_window(self);
+  const bool may_take_keyboard = fl_value_get_bool(fl_value_lookup_string(args, "mayTakeKeyboard"));
+#ifdef GDK_WINDOWING_WAYLAND
+  if (GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(GTK_WIDGET(window)))) {
+    if (may_take_keyboard) {
+      gtk_window_deiconify(window);
+      raise_window(window);
+    } else {
+      // The desktop refuses the focus to a program that nobody has just used, and marks the window instead.
+      gtk_window_present(window);
+    }
+    return FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  }
+#endif
+  (void)may_take_keyboard;
+  gtk_window_set_focus_on_map(window, FALSE);
+  gtk_window_deiconify(window);
+  gtk_widget_show(GTK_WIDGET(window));
+  gdk_window_raise(gtk_widget_get_window(GTK_WIDGET(window)));
+  gtk_window_set_focus_on_map(window, TRUE);
+  return FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+}
+
 static FlMethodResponse* show_minimized(WindowManagerPlugin* self) {
   // In this order GTK asks for the minimized state when it maps the window.
   gtk_window_iconify(get_window(self));
@@ -887,6 +911,8 @@ static void window_manager_plugin_handle_method_call(
     response = is_focused(self);
   } else if (g_strcmp0(method, "show") == 0) {
     response = show(self);
+  } else if (g_strcmp0(method, "showUnasked") == 0) {
+    response = show_unasked(self, args);
   } else if (g_strcmp0(method, "hide") == 0) {
     response = hide(self);
   } else if (g_strcmp0(method, "isVisible") == 0) {

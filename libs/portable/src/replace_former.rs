@@ -63,7 +63,7 @@ const INSTALLED: &str = "installed.txt";
 const WAY_BACK: &str = "way-back.txt";
 const RESULT: &str = "result.txt";
 const LOG: &str = "update.log";
-/// In front of the exit code of Windows Installer, which can say that Windows has to be restarted.
+/// In front of the exit code of Windows Installer.
 const REPLACED: &str = "replaced ";
 /// For the start of the new release on a slow computer whose power has just come back.
 const START_PATIENCE: Duration = Duration::from_secs(5 * 60);
@@ -133,7 +133,7 @@ pub(super) fn replace(mut former: Former, package: InstallerPackage<'_>, silent:
     let result = replace_without_asking(&mut former, package);
     match &result {
         Ok(0) => tell("RustDesk was updated."),
-        // See tell_user_to_restart.
+        // See OLD_FILES_STAY.
         Ok(_) => {}
         Err(err) => show_error(err),
     }
@@ -462,7 +462,7 @@ impl Update {
         // For the case that setup has ended with the terminal.
         let (kind, text) = match result.strip_prefix(REPLACED) {
             Some(code) if code == crate::RESTART_REQUIRED.to_string() => {
-                ("INFORMATION", "RustDesk was updated. Restart Windows to finish the installation.".to_owned())
+                ("INFORMATION", crate::OLD_FILES_STAY.to_owned())
             }
             Some(_) => ("INFORMATION", "RustDesk was updated.".to_owned()),
             None => ("ERROR", result.to_owned()),

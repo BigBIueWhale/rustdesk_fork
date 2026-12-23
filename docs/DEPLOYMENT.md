@@ -37,7 +37,7 @@ the window of the program.
 
 - The original RustDesk has to be uninstalled first. The two do not install over each other.
 - `hardened.1` to `.6` are replaced only by the setup program, not by the MSI ([what happens then](RELEASE-NOTES.md#windows)).
-- `rustdesk-setup.exe --silent-install` asks nothing and returns 0 for success, 3010 if Windows has to be restarted to finish, and
+- `rustdesk-setup.exe --silent-install` asks nothing and returns 0 for success, 3010 if some old files go only when Windows starts again, and
   another number for a failure. It does not restart Windows, with one exception: while `hardened.1` to `.6` are replaced, another program
   deletes the service of RustDesk, and Windows cannot make it again.
 

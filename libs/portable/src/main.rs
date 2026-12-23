@@ -34,9 +34,11 @@ fn parse_installer_invocation(args: &[std::ffi::OsString]) -> Result<(bool, bool
     }
 }
 
-/// ERROR_SUCCESS_REBOOT_REQUIRED: installed, but Windows must restart to finish replacing files.
+/// ERROR_SUCCESS_REBOOT_REQUIRED: the new version runs, but some files of the one before go only when Windows starts again.
 #[cfg(any(windows, test))]
 const RESTART_REQUIRED: u32 = 3010;
+#[cfg(windows)]
+const OLD_FILES_STAY: &str = "RustDesk was updated. Some old files go when Windows starts the next time.";
 
 #[cfg(any(windows, test))]
 fn is_accepted_msi_exit_code(code: u32) -> bool {
@@ -109,8 +111,9 @@ fn main() {
     match win::run_protected_installer(package, silent, protected) {
         Ok(code) => {
             // An elevated child leaves the message to the setup process that started it.
-            if code == RESTART_REQUIRED && !silent && !protected {
-                win::tell_user_to_restart();
+            // Somebody may also have chosen in the window of the installer to remove it.
+            if code == RESTART_REQUIRED && !silent && !protected && win::new_product().is_some() {
+                win::tell(OLD_FILES_STAY);
             }
             std::process::exit(code as i32);
         }
@@ -208,10 +211,6 @@ mod win {
 
     pub(crate) fn tell(text: &str) {
         show_message(text, MB_ICONINFORMATION);
-    }
-
-    pub(super) fn tell_user_to_restart() {
-        tell("RustDesk is installed. Restart Windows to finish the installation.");
     }
 
     pub(crate) struct StagingDir {

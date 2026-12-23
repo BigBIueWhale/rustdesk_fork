@@ -932,7 +932,8 @@ processor, or about what a maker does with apps in the background.
   a phone is with them has not been measured.
 - *As viewer.* The clip of the phone goes to every open session, whenever it was copied.
 - *As viewer in the background* the phone gets no pictures, also from a new connection that begins meanwhile. Sound, copies and a
-  recording go on, and the picture is there again when the app comes to the front. (tested; AWAY) A host up to `hardened.6` goes on
+  recording go on, and the picture is there again when the app comes to the front. (used on 16 with Linux: 0.3 MB in half an hour with two
+  changes of the network instead of some 25, and a picture 1.3 seconds after the return) A host up to `hardened.6` goes on
   sending them, and they are not decoded. A host that records incoming sessions gets no pictures while its only viewer rests, as if
   nobody was connected, and goes on in another file after that. (read)
 
@@ -958,7 +959,7 @@ app over a dangerous button, and twenty crashes of the entry in a row.
   unlocking and after a wrong PIN) Input Control presses the keys of the pad with its arrow keys, for which the pad of Android
   has the same layout from 13 to 17. (read) That also works when the phone was locked in the middle of a text. (used on 16) Pads that a
   maker has built differently, and patterns, need taps without seeing. A password with letters goes into the field of the lock screen,
-  which a swipe opens, and an app above the lock screen gets what is typed. (PASSWORD)
+  which a swipe or a first digit opens. (used on 16) An app above the lock screen gets what is typed into its field. (tested)
 - Android's Advanced Protection on Android 17 switches Input Control off. (read)
 - Without the exemption from battery saving, the service comes back only after a restart or an update. Without Input Control,
   Android turns the app off when nobody has opened it for some months, unless a person allows otherwise. The page asks for both.

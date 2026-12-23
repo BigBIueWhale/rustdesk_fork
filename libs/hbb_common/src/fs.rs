@@ -207,7 +207,14 @@ impl Directory {
     /// The names in this directory in a fixed order, and which are directories.
     fn names(&self) -> std::io::Result<Vec<(std::ffi::OsString, bool)>> {
         let mut names = Vec::new();
-        for entry in self.reach(std::ffi::OsStr::new("")).read_dir()? {
+        let entries = match self.reach(std::ffi::OsStr::new("")).read_dir() {
+            // An empty stick with FAT has not even "." in it. Windows then finds no file, and Rust before 1.77 calls that an error
+            // (rust-lang/rust#120040). Of a folder that does not exist, Windows says that there is no such path.
+            #[cfg(windows)]
+            Err(error) if error.raw_os_error() == Some(winapi::shared::winerror::ERROR_FILE_NOT_FOUND as i32) => return Ok(names),
+            entries => entries?,
+        };
+        for entry in entries {
             let entry = entry?;
             names.push((entry.file_name(), entry.file_type().map_or(false, |kind| kind.is_dir())));
         }
@@ -2175,7 +2182,8 @@ mod nt_nofollow {
                 )
             };
             restart_scan = false;
-            if status == STATUS_NO_MORE_FILES {
+            // The second is the answer for a stick with FAT on which there is nothing, not even ".".
+            if status == STATUS_NO_MORE_FILES || status == STATUS_NO_SUCH_FILE {
                 break;
             }
             if !NT_SUCCESS(status) {

@@ -19,6 +19,7 @@ use std::io;
 use std::os::raw::c_void;
 use std::sync::{Arc, Mutex, RwLock};
 
+pub use super::frame_raw_generation::CaptureTrouble;
 use super::frame_raw_generation::{
     read_video_frame, GenerationOwnedScreenSize, GenerationOwnedVideoFrame,
 };
@@ -72,6 +73,11 @@ pub fn get_video_raw(
 /// The screen capture that is running, if one is. Each start of the capture has another number.
 pub fn video_capture_for_generation(generation: u64) -> Option<u64> {
     VIDEO_RAW.lock().ok()?.current_capture(generation)
+}
+
+/// Why there is no picture, or an old one, if the phone knows it.
+pub fn capture_trouble_for_generation(generation: u64) -> Option<CaptureTrouble> {
+    VIDEO_RAW.lock().ok()?.lasting_trouble(generation, std::time::Instant::now())
 }
 
 pub fn screen_size_for_generation(generation: u64) -> Option<(u16, u16, u16)> {
@@ -306,6 +312,19 @@ pub extern "system" fn Java_ffi_FFI_setVideoFrameRawEnable(
             .unwrap()
             .set_enable(generation, value.eq(&1)),
     )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_ffi_FFI_setCaptureTrouble(
+    _env: JNIEnv,
+    _class: JClass,
+    generation: jlong,
+    trouble: jint,
+) -> jboolean {
+    let (Ok(generation), Some(trouble)) = (u64::try_from(generation), CaptureTrouble::from_kotlin(trouble)) else {
+        return jboolean::from(false);
+    };
+    jboolean::from(VIDEO_RAW.lock().unwrap().set_trouble(generation, trouble, std::time::Instant::now()))
 }
 
 #[no_mangle]
@@ -1081,6 +1100,15 @@ pub fn call_main_service_set_half_scale_for_generation(
     generation: u64,
     half_scale: bool,
 ) -> JniResult<()> {
+    call_capture_of_service(generation, "rustSetHalfScale", "(Z)V", &[JValue::Bool(jboolean::from(half_scale))])
+}
+
+/// Android gives a picture of the whole screen soon after this, also if nothing on it changes.
+pub fn call_main_service_renew_picture_for_generation(generation: u64) -> JniResult<()> {
+    call_capture_of_service(generation, "rustRenewPicture", "()V", &[])
+}
+
+fn call_capture_of_service(generation: u64, method: &str, signature: &str, arguments: &[JValue]) -> JniResult<()> {
     let jvm = JVM.read().unwrap();
     let context = MAIN_SERVICE_CTX.read().unwrap();
     let (Some(jvm), Some(context)) = (jvm.as_ref(), context.as_ref()) else {
@@ -1090,14 +1118,8 @@ pub fn call_main_service_set_half_scale_for_generation(
         return Err(JniError::ThrowFailed(-1));
     }
     let mut env = jvm.attach_current_thread_as_daemon()?;
-    call_java(&mut env, "rustSetHalfScale", |env| -> JniResult<()> {
-        env.call_method(
-            &context.owner,
-            "rustSetHalfScale",
-            "(Z)V",
-            &[JValue::Bool(jboolean::from(half_scale))],
-        )?
-        .v()
+    call_java(&mut env, method, |env| -> JniResult<()> {
+        env.call_method(&context.owner, method, signature, arguments)?.v()
     })
 }
 

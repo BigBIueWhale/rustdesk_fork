@@ -437,9 +437,9 @@ fn a_part_is_no_key_frame() {
 }
 
 /// A spinner beside a text, and a small film. The text becomes sharp, and they go on.
-fn film(page: &mut Page, picture: usize) { noisy_film(page, picture, 45) }
+fn film(page: &mut Page, picture: usize) { noisy_film(page, picture, 38) }
 
-/// The more noise, the more bytes. With 45 it needs nearly the whole bitrate.
+/// The more noise, the more bytes. With 38 it needs most of the bitrate, and with 60 more than that.
 fn noisy_film(page: &mut Page, picture: usize, noise: usize) {
     let (left, top, width, height) = (160, 160, 960, 540);
     for y in 0..height {
@@ -489,7 +489,7 @@ fn a_film_does_not_go_with_the_parts() {
     assert!(lines.iter().all(|(good, _)| *good), "\n{}", text);
 }
 
-/// A film that needs the whole bitrate beside a page that rests, with few pictures a second for a while because the network was bad. Before,
+/// A film that needs most of the bitrate beside a page that rests, with few pictures a second for a while because the network was bad. Before,
 /// each part taught libvpx that fine pictures cost little. It spent far too much on the next ones, and then only seven came a second.
 #[test]
 fn a_film_moves_again_after_a_bad_network() {

@@ -123,6 +123,9 @@ What was found there and is still wrong:
 Corrected since, and not used again yet: the list of suggestions covered the Connect button; a window ended for good when the remote
 computer came back with fewer monitors; after a restart from the viewer one had to connect again by hand.
 
+On Linux, viewer and host no longer grow with every session. In six sessions in a row between two desktops, each with 60,000 files copied in
+both directions, the viewer stayed between 200 and 255 MB and the host below 100. A hidden session window keeps its last picture. (used)
+
 An earlier build of this year ran longer in test computers, with Linux on both sides:
 
 - Four hours of picture and four hours of input with a healthy network, and the same with jitter and little bandwidth: the

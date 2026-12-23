@@ -111,7 +111,8 @@ function Msi {
     $commit, $tree = Get-Content $out\commit.txt -TotalCount 2
     $version = (Get-Content $S\FORK_VERSION -Raw).Trim()
     Copy-Item Package\bin\x64\Release\en-us\Package.msi $out\built.msi -Force
-    Remove-Item $out\rustdesk.msi, $out\rustdesk-msi.json -ErrorAction SilentlyContinue
+    # The canonicalizer leaves them read-only, and refuses to write over them.
+    Remove-Item $out\rustdesk.msi, $out\rustdesk-msi.json -Force -ErrorAction SilentlyContinue
     $env:PYTHONPATH = (Get-Item C:\wix\olefile-*.whl).FullName
     Run 'canonical MSI' 'msi.log' {
         & $python $S\scripts\canonicalize-msi.py $out\built.msi --output $out\rustdesk.msi --contract-out $out\rustdesk-msi.json `
@@ -205,10 +206,16 @@ function Check {
 # One at a time, like in scripts/fast: some tests share the password or count what the whole process has open.
 function Test {
     Set-Location $S; $env:RUST_TEST_THREADS = '1'; $failed = @()
-    foreach ($package in 'clipboard', 'hbb_common', 'rustdesk', 'rustdesk-portable-packer') {
+    foreach ($package in 'clipboard', 'hbb_common', 'rustdesk', 'rustdesk-portable-packer', 'rustdesk-msi-guard') {
         $global:LASTEXITCODE = 0; $ErrorActionPreference = 'Continue'
         # Setup asks for administrator rights, and its tests with it. The viewer does not.
-        $what = switch ($package) { 'rustdesk' { '--lib', '--features', 'flutter' } 'rustdesk-portable-packer' { '--bin', 'rustdesk-viewer' } default { , '--lib' } }
+        # The guard of the package is a workspace of its own.
+        $what = switch ($package) {
+            'rustdesk' { '--lib', '--features', 'flutter' }
+            'rustdesk-portable-packer' { '--bin', 'rustdesk-viewer' }
+            'rustdesk-msi-guard' { '--manifest-path', 'libs\msi_guard\Cargo.toml', '--target-dir', 'target' }
+            default { , '--lib' }
+        }
         cargo test --offline --locked --package $package @what 2>&1 | Out-File $out\test-$package.log -Encoding utf8
         $result = Select-String -Path $out\test-$package.log -Pattern '^test result: .*' | Select-Object -Last 1
         Log "$package $($result.Matches.Value)"

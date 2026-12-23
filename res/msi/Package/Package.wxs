@@ -48,12 +48,18 @@
 
 		</InstallExecuteSequence>
 
-		<CustomAction Id="Safeguard" Directory="App.InstallFolder" ExeCommand="&quot;[App.InstallFolder]$(var.Product).exe&quot; --trial prepare [ProductCode] $(var.ForkVersion)" Execute="deferred" Impersonate="no" Return="ignore" />
+		<!-- Windows Installer waits for a program without an end, and the service is stopped then. So the steps that run RustDesk
+			go through a small program of this package that ends one that does not end by itself (libs/msi_guard). Safeguard runs
+			the installed version, whatever it is and does: the update then goes on without the task. Trial and Watch run the new
+			one: a version that does not end them fails, and the one before comes back. No step of this package may run a program
+			while the package is removed, because a later package runs those of this one and has no limit over them. -->
+		<Binary Id="Guard" SourceFile="$(var.GuardFile)" />
+		<CustomAction Id="Safeguard" BinaryRef="Guard" ExeCommand="&quot;[App.InstallFolder]$(var.Product).exe&quot; --trial prepare [ProductCode] $(var.ForkVersion)" Execute="deferred" Impersonate="no" Return="ignore" />
 		<!-- Any failure of the installed version is ignored, because this update may be what repairs it. It refuses an update by a
 			file, and only while it still runs. -->
 		<CustomAction Id="Refused" Directory="App.InstallFolder" ExeCommand="&quot;[System64Folder]cmd.exe&quot; /d /c if exist &quot;[App.InstallFolder]update-refused&quot; (del &quot;[App.InstallFolder]update-refused&quot; &amp; exit 1)" Execute="deferred" Impersonate="no" Return="check" />
-		<CustomAction Id="Trial" FileRef="App.exe" ExeCommand="--trial" Execute="deferred" Impersonate="no" Return="check" />
-		<CustomAction Id="Watch" FileRef="App.exe" ExeCommand="--trial service" Execute="deferred" Impersonate="no" Return="check" />
+		<CustomAction Id="Trial" BinaryRef="Guard" ExeCommand="&quot;[App.InstallFolder]$(var.Product).exe&quot; --trial" Execute="deferred" Impersonate="no" Return="check" />
+		<CustomAction Id="Watch" BinaryRef="Guard" ExeCommand="&quot;[App.InstallFolder]$(var.Product).exe&quot; --trial service" Execute="deferred" Impersonate="no" Return="check" />
 		<UI>
 			<ProgressText Action="Trial" Message="!(loc.Trial)" />
 			<ProgressText Action="Watch" Message="!(loc.Watch)" />

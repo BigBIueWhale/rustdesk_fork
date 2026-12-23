@@ -165,7 +165,7 @@ fn is_cm_egress_data(data: &Data) -> bool {
         | Data::FileTransferLog(_)
         | Data::VoiceCallCommand(_) => true,
         #[cfg(target_os = "windows")]
-        Data::ClipboardFile(_) | Data::CopiedFilesFollow | Data::NoCopiedFiles { .. } => true,
+        Data::ClipboardFile(_) | Data::CopiedFilesFollow | Data::NoCopiedFiles { .. } | Data::ClipboardIsClosed => true,
         _ => false,
     }
 }
@@ -1879,9 +1879,13 @@ where
                                     }
                                 }
                                 #[cfg(target_os = "windows")]
+                                Data::ClipboardReplaced => ContextSend::forget_unset_files(),
+                                #[cfg(target_os = "windows")]
                                 Data::AnnounceCopiedFiles => {
                                     // The list itself comes back through this loop, so it follows the answer.
-                                    let answer = if self.announce_copied_files() {
+                                    let answer = if !crate::clipboard::is_accessible() {
+                                        Data::ClipboardIsClosed
+                                    } else if self.announce_copied_files() {
                                         Data::CopiedFilesFollow
                                     } else {
                                         Data::NoCopiedFiles { is_empty: crate::clipboard::has_nothing() }

@@ -572,6 +572,10 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 - A secret of a password manager keeps its mark on the other computer. When the manager puts an empty text with the same mark in its
   place, as KeePassXC does, it disappears there as well, as long as the session lasts. (used with KeePassXC on Linux; on Windows with
   the same formats, not with the program)
+- A locked Windows computer lets no program at its clipboard. What a viewer has copied waits there and is put on it when the computer
+  is unlocked, and what was copied there before the lock reaches the viewer then. The same holds while a program keeps the clipboard.
+  Anything newer on either side takes its place. (used from Linux with X11 to Windows 11: text, pictures and files in both directions,
+  locked for up to three minutes; tested on Windows also with a program that holds the clipboard)
 - A program that hangs while it has the clipboard does not hold up the next copy. (used on Linux with X11)
 - Several computers: what was copied on one is there to paste on the next one that the user enters. Files are the exception.
 - A clip can have 256 MiB, on Windows 90 MiB for the list of files, which are about 159,000 files. Large ones travel in parts
@@ -934,6 +938,13 @@ the account of the login screen, for example `gdm-greeter`, and replaces it when
 - The service ends only when it is stopped. A server process that ends, cannot be started or whose network has not
   turned for a minute is replaced after 1 to 30 seconds. One whose sessions may still work, because only its local IPC is
   silent, gets ten minutes. If the service itself fails or its loop is stuck for five minutes, Windows starts it again.
+- Windows Installer waits for a program without an end, and the service is stopped meanwhile. So the package runs each of
+  its steps that starts RustDesk through a small program of its own (`libs/msi_guard`), which ends a step that has not ended
+  after 16 minutes, with all that it has started. An installed version that does not know how to prepare the update, or
+  hangs at it, is left behind and the update goes on. A new version that does not end its trial is a failed update, and the
+  version before comes back. (used on Windows 11 with the limit shortened to three minutes: an installed version that did
+  not know the step, for which the package before waited without end, and a new one whose trial opened its window; the
+  package with the real limit was used for an ordinary update)
 - The service holds the public port open for as long as it runs and gives every server process the same socket. A
   connection that comes while one is being replaced waits for the next, and no other program can take the port in
   between. (used)

@@ -4666,6 +4666,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 Some(message::Union::Clipboard(cb)) => {
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if let Some(writer) = self.clipboard_writer.as_ref() {
+                        // Files of the host that still wait for a closed clipboard are older than this.
+                        #[cfg(target_os = "windows")]
+                        ContextSend::forget_unset_files();
                         self.handler
                             .lc
                             .read()
@@ -4683,6 +4686,8 @@ impl<T: InvokeUiSession> Remote<T> {
                 Some(message::Union::MultiClipboards(_mcb)) => {
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if let Some(writer) = self.clipboard_writer.as_ref() {
+                        #[cfg(target_os = "windows")]
+                        ContextSend::forget_unset_files();
                         self.handler
                             .lc
                             .read()

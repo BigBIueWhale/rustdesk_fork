@@ -127,15 +127,15 @@ pub(crate) struct Door {
 }
 
 impl Door {
-    /// Begins with a port that is open already.
+    /// Begins with ports that are open already.
     #[cfg(target_os = "linux")]
-    pub(crate) fn with(listener: Option<TcpListener>) -> Self {
-        let place = listener.and_then(|listener| {
+    pub(crate) fn with(listeners: Vec<TcpListener>) -> Self {
+        let place = |listener: TcpListener| {
             let port = listener.local_addr().ok()?.port();
             Some(Place::new(port, Some(Arc::new(listener))))
-        });
+        };
         Self {
-            places: place.into_iter().collect(),
+            places: listeners.into_iter().filter_map(place).collect(),
             ..Self::default()
         }
     }
@@ -276,6 +276,17 @@ impl Door {
         }
     }
 
+    /// When to try again to open what is closed, if nothing changes meanwhile.
+    pub(crate) fn next_attempt(&self, now: Instant) -> Option<Instant> {
+        let closed = self.places.iter().filter(|place| self.has_password && place.listener.is_none());
+        closed
+            .map(|place| match place.next_attempt {
+                Some(attempt) if !place.is_reopening(now) => attempt,
+                _ => now + FIRST_RETRY,
+            })
+            .min()
+    }
+
     /// Why the chosen port did not open at the last attempt.
     pub(crate) fn refused(&self) -> Option<&io::Error> {
         self.places.first()?.refused.as_ref()
@@ -304,7 +315,12 @@ pub(crate) fn open_here() -> Option<Vec<u16>> {
 /// The port that an administrator has chosen, for whoever holds the door.
 static ASKED: Mutex<Option<(u16, oneshot::Sender<PublicPortChange>)>> = Mutex::new(None);
 
-/// Changes the port and returns what became of it. The door is looked after several times in a second.
+/// Wakes the accept loop of this process, because something about the public port has changed. If it is
+/// not asleep, its next sleep ends at once. The services hold their doors in a loop of their own, which
+/// looks after them several times in a second.
+pub(crate) static NEWS: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Changes the port and returns what became of it.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) async fn ask_for(port: u16) -> PublicPortChange {
     const LIMIT: Duration = Duration::from_secs(20);
@@ -312,6 +328,7 @@ pub(crate) async fn ask_for(port: u16) -> PublicPortChange {
     let _turn = ONE_AT_A_TIME.lock().await;
     let (answer, mut answered) = oneshot::channel();
     *ASKED.lock().unwrap() = Some((port, answer));
+    NEWS.notify_one();
     if let Ok(outcome) = tokio::time::timeout(LIMIT, &mut answered).await {
         return outcome.unwrap_or(PublicPortChange::Failed);
     }
@@ -421,6 +438,20 @@ mod tests {
         let mut greeting = [0; 5];
         served.read_exact(&mut greeting).await.unwrap();
         assert_eq!(&greeting, b"hello");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_systemd_has_kept_is_not_opened_again() {
+        let kept = vec![open(0).unwrap(), open(0).unwrap()];
+        let ports: Vec<_> = kept.iter().map(|port| port.local_addr().unwrap().port()).collect();
+        let mut door = Door::with(kept);
+        // In the other order, and one that nobody wants any more.
+        let now = Instant::now();
+        door.follow(true, &[ports[1], ports[0]], now, &mut |_| panic!("opened twice"));
+        assert_eq!(door.open_ports(), [ports[1], ports[0]]);
+        door.follow(true, &[ports[1]], now, &mut |_| panic!("opened twice"));
+        assert!(answers(ports[1]) && !answers(ports[0]));
     }
 
     #[test]

@@ -84,6 +84,7 @@ message LoginRequest {
     PortForward port_forward = 8;
     ViewCamera view_camera = 15;
     Terminal terminal = 16;
+    WakeComputer wake_computer = 21;
   }
   // Only a host up to 1.4.7-hardened.6 reads this. It then waits for `video_received` after each picture.
   bool video_ack_required = 9;
@@ -104,6 +105,18 @@ message LoginRequest {
   uint32 clipboard_parts_version = 19;
   // The session can go on with another connection (moving_session.rs), if the host agrees below.
   bool can_move = 20;
+}
+
+// Instead of a session: the host wakes another computer in its own networks, and the connection ends.
+message WakeComputer {
+  // The hardware addresses, six bytes each.
+  repeated bytes addresses = 1;
+}
+
+// The answer to WakeComputer. A host that does not know that message sends an error instead.
+message ComputerWoken {
+  // Empty if the packet was sent. Nobody can tell whether the other computer has heard it.
+  string problem = 1;
 }
 
 message Terminal {
@@ -159,6 +172,18 @@ message PeerInfo {
   uint32 clipboard_parts_version = 15;
 }
 
+// After the login: the cards by which the host can be woken when it sleeps, the best one first.
+message NetworkCards {
+  repeated NetworkCard cards = 1;
+}
+
+message NetworkCard {
+  // The six bytes of the hardware address.
+  bytes address = 1;
+  // Whether the card is set up to wake the host, if the system tells it.
+  OptionMessage.BoolOption is_ready = 2;
+}
+
 message WindowsSession {  
   uint32 sid = 1;  
   string name = 2;  
@@ -168,6 +193,7 @@ message LoginResponse {
   oneof union {
     string error = 1;
     PeerInfo peer_info = 2;
+    ComputerWoken computer_woken = 5;
   }
   // R-X7 / §18: the 2FA / trusted-devices cluster is excised. The responder's 2FA gate is removed,
   // so it never sets `enable_trusted_devices` and never sends REQUIRE_2FA; the viewer had a fully
@@ -1026,6 +1052,7 @@ message Misc {
     DisplayResolution change_display_resolution = 36;
     MessageQuery message_query = 37;
     int32 follow_current_display = 38;
+    NetworkCards network_cards = 39;
   }
 }
 

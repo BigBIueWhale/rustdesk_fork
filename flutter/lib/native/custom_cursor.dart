@@ -57,7 +57,7 @@ MouseCursor buildCursorOfCache(
         return false;
       }
       // The Windows engine copies as many bytes as the size asks for.
-      if (isWindows && data.length != target.rgbaBytes) {
+      if ((isWindows || isLinux) && data.length != target.rgbaBytes) {
         return false;
       }
       final String registered;

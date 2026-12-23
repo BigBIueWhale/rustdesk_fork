@@ -284,22 +284,14 @@ pub async fn effective_permanent_password_credential_snapshot(
     Config::read_permanent_password_credential_snapshot()
 }
 
-pub type Childs = Arc<Mutex<Vec<std::process::Child>>>;
 type ConnMap = HashMap<i32, ConnInner>;
 
 lazy_static::lazy_static! {
-    pub static ref CHILD_PROCESS: Childs = Default::default();
     // IDs are process-wide because controlled Server generations and the outgoing-audio
     // CLIENT_SERVER share connection-manager and live-connection bookkeeping.
     static ref LAST_CONNECTION_ID: AtomicI32 =
         AtomicI32::new(hbb_common::rand::random::<i32>() % 1000 + 1000);
-    // A client server used to provide local services(audio, video, clipboard, etc.)
-    // for all initiative connections.
-    //
-    // [Note]
-    // ugly
-    // Now we use this [`CLIENT_SERVER`] to do following operations:
-    // - record local audio, and send to remote
+    /// In a viewer: records the sound of its calls for the remote computers.
     pub static ref CLIENT_SERVER: ServerPtr = new_client_server();
 }
 
@@ -683,49 +675,42 @@ pub struct Server {
 pub type ServerPtr = Arc<RwLock<Server>>;
 pub type ServerPtrWeak = Weak<RwLock<Server>>;
 
-#[cfg(target_os = "android")]
+impl Server {
+    fn without_services(
+        #[cfg(target_os = "android")] android_generation: Option<std::num::NonZeroU64>,
+    ) -> Self {
+        Self {
+            connections: HashMap::new(),
+            services: HashMap::new(),
+            #[cfg(target_os = "linux")]
+            camera_pool: Arc::new(Mutex::new(camera::CameraCatalogPool::default())),
+            #[cfg(target_os = "linux")]
+            camera_connections: HashMap::new(),
+            #[cfg(target_os = "linux")]
+            retiring_camera_services: Vec::new(),
+            #[cfg(target_os = "android")]
+            android_generation,
+        }
+    }
+}
+
+/// Only the sound of the calls that a viewer makes. It has no other service, and on Android no generation of
+/// the MainService that could own one.
 fn new_client_server() -> ServerPtr {
-    let mut server = Server {
-        connections: HashMap::new(),
-        services: HashMap::new(),
-        android_generation: None,
-    };
-    // The Android client-side server owns outgoing voice-call audio only. It has no
-    // controlled MainService generation and therefore must not construct display/video workers.
+    let mut server = Server::without_services(
+        #[cfg(target_os = "android")]
+        None,
+    );
     server.add_service(Box::new(audio_service::new_for_viewer()));
     Arc::new(RwLock::new(server))
 }
 
-#[cfg(not(target_os = "android"))]
-fn new_client_server() -> ServerPtr {
-    new_with_audio(audio_service::new_for_viewer())
-}
-
 pub fn new(#[cfg(target_os = "android")] android_generation: std::num::NonZeroU64) -> ServerPtr {
-    new_with_audio(
-        audio_service::new(),
+    let mut server = Server::without_services(
         #[cfg(target_os = "android")]
-        android_generation,
-    )
-}
-
-fn new_with_audio(
-    audio: GenericService,
-    #[cfg(target_os = "android")] android_generation: std::num::NonZeroU64,
-) -> ServerPtr {
-    let mut server = Server {
-        connections: HashMap::new(),
-        services: HashMap::new(),
-        #[cfg(target_os = "linux")]
-        camera_pool: Arc::new(Mutex::new(camera::CameraCatalogPool::default())),
-        #[cfg(target_os = "linux")]
-        camera_connections: HashMap::new(),
-        #[cfg(target_os = "linux")]
-        retiring_camera_services: Vec::new(),
-        #[cfg(target_os = "android")]
-        android_generation: Some(android_generation),
-    };
-    server.add_service(Box::new(audio));
+        Some(android_generation),
+    );
+    server.add_service(Box::new(audio_service::new()));
     #[cfg(not(target_os = "ios"))]
     {
         server.add_service(Box::new(display_service::new(
@@ -1232,23 +1217,6 @@ impl Drop for Server {
     }
 }
 
-pub fn check_zombie() {
-    std::thread::spawn(|| loop {
-        let mut lock = CHILD_PROCESS.lock().unwrap();
-        let mut i = 0;
-        while i != lock.len() {
-            let c = &mut (*lock)[i];
-            if let Ok(Some(_)) = c.try_wait() {
-                lock.remove(i);
-            } else {
-                i += 1;
-            }
-        }
-        drop(lock);
-        std::thread::sleep(Duration::from_millis(100));
-    });
-}
-
 /// Start the host server that allows the remote peer to control the current machine.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 #[tokio::main]
@@ -1686,6 +1654,53 @@ mod stranger_tests {
         assert!(matches!(keyed, Err(HandshakeError::Paused(1..=30))));
         let (served, keyed) = attempt(password(1), Some(ticket)).await;
         assert_eq!((served, keyed), (true, Ok(None)), "it keeps its ticket");
+        Config::set_permanent_password_prs_for_runtime("").unwrap();
+        turns.abort();
+    }
+
+    /// The whole way: the password is proved, the packet is asked for, and the connection ends.
+    #[tokio::test]
+    async fn a_helper_answers_only_to_its_password() {
+        use crate::{client::wake::ask, wake_outcome::WakeOutcome};
+        use hbb_common::{
+            socket_client::connect_tcp_local, sodiumoxide::base64, wake::HardwareAddress,
+        };
+
+        let password = |byte| base64::encode([byte; 32], base64::Variant::Original);
+        let _turn = crate::direct_service::guesses::tests::password_turn();
+        Config::set_permanent_password_prs_for_runtime(&password(1)).unwrap();
+        let strangers = Strangers::new(Room::within(1024));
+        let turns = tokio::spawn({
+            let strangers = Arc::clone(&strangers);
+            async move { strangers.grant_turns().await }
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let helper = listener.local_addr().unwrap().to_string();
+        let cards = [HardwareAddress::from_bytes(&[2, 0, 0, 0, 0, 1]).unwrap()];
+        for (byte, is_right) in [(1, true), (2, false)] {
+            let host = async {
+                let (stream, peer) = listener.accept().await.unwrap();
+                let stranger = strangers.admit(peer.ip());
+                let end = CancellationToken::new();
+                create_tcp_connection(server(), stream, peer, stranger, None, end).await
+            };
+            let prs = password(byte);
+            let asked = async {
+                let stream = connect_tcp_local(&helper, None, 3000).await.unwrap();
+                ask(stream, &helper, &prs, &cards).await
+            };
+            let (served, asked) = tokio::join!(host, asked);
+            assert_eq!(served.is_ok(), is_right);
+            match asked {
+                Ok(answer) if is_right => {
+                    // The test computer may have no network.
+                    assert!(matches!(answer.outcome, WakeOutcome::Sent | WakeOutcome::NoNetwork));
+                }
+                Err(_) if !is_right => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        hbb_common::config::LocalConfig::set_ticket(&helper, None).unwrap();
         Config::set_permanent_password_prs_for_runtime("").unwrap();
         turns.abort();
     }

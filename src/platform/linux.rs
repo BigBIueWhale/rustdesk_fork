@@ -2,6 +2,7 @@ use super::{CursorData, ResultType};
 pub(crate) mod connections;
 mod descriptors;
 mod native_context;
+pub(crate) mod own_child;
 mod public_port;
 mod service_child;
 mod gnome_displays;
@@ -25,7 +26,7 @@ use service_child::ServiceChild;
 pub(crate) use connections::Passed;
 pub(crate) use descriptors::{block_on_without_waits, refuse_descriptors};
 pub use screen::{inherited_links, take_links};
-pub use systemd::stored_port;
+pub use systemd::stored_ports;
 pub use wishes::{ask_restart, forget_restart, is_updating, LIMIT_OF_UPDATE};
 pub use service_child::take_supervisor_link;
 pub(crate) use service_child::{follow_supervisor, is_current_child, update_service_child, ServiceChildState};
@@ -698,17 +699,80 @@ fn constrain_service_owned_descriptors(
 
 pub fn close_service_owned_nonstdio_descriptors(kept: &[c_int]) -> ResultType<()> {
     let last_fd = linux_service_descriptor_upper_bound()?;
-    let mut kept = kept.to_vec();
-    kept.sort_unstable();
-    let mut first = hbb_common::libc::STDERR_FILENO + 1;
-    for end in kept.into_iter().chain([c_int::MAX]) {
-        if first < end {
-            constrain_service_owned_descriptors(first, end - 1, last_fd, ServiceDescriptorDisposition::Close)
-                .map_err(|err| anyhow!("Failed to close inherited non-stdio descriptors: {err}"))?;
-        }
-        first = end + 1;
+    for (first, last) in descriptors_between(kept) {
+        constrain_service_owned_descriptors(first, last, last_fd, ServiceDescriptorDisposition::Close)
+            .map_err(|err| anyhow!("Failed to close inherited non-stdio descriptors: {err}"))?;
     }
     Ok(())
+}
+
+/// All descriptors but the standard streams and those that are `kept`: the first and the last of each row.
+fn descriptors_between(kept: &[c_int]) -> Vec<(c_int, c_int)> {
+    let mut kept = kept.to_vec();
+    kept.sort_unstable();
+    let mut rows = Vec::new();
+    let mut first = hbb_common::libc::STDERR_FILENO + 1;
+    for kept in kept {
+        if kept > first {
+            rows.push((first, kept - 1));
+        }
+        // It never goes back, for a standard stream or for one that is named twice.
+        first = first.max(kept.saturating_add(1));
+    }
+    rows.push((first, c_int::MAX));
+    rows
+}
+
+#[cfg(test)]
+mod descriptor_tests {
+    use super::*;
+    use hbb_common::libc;
+
+    #[test]
+    fn the_rows_leave_out_what_is_kept() {
+        const MAX: c_int = c_int::MAX;
+        for (kept, expected) in [
+            (&[][..], &[(3, MAX)][..]),
+            (&[3], &[(4, MAX)]),
+            (&[3, 4], &[(5, MAX)]),
+            (&[9, 5], &[(3, 4), (6, 8), (10, MAX)]),
+            (&[5, 5], &[(3, 4), (6, MAX)]),
+            (&[0, 2, 7], &[(3, 6), (8, MAX)]),
+            (&[MAX - 1], &[(3, MAX - 2), (MAX, MAX)]),
+        ] {
+            assert_eq!(descriptors_between(kept), expected, "{kept:?}");
+        }
+    }
+
+    /// In a process of its own, because it closes what the other tests have open.
+    #[test]
+    fn only_the_standard_streams_and_what_is_kept_stay_open() {
+        const TEST: &str =
+            "platform::linux::descriptor_tests::only_the_standard_streams_and_what_is_kept_stay_open";
+        const KEPT: &str = "RUSTDESK_TEST_KEPT_DESCRIPTORS";
+        let Ok(count) = std::env::var(KEPT) else {
+            for count in ["0", "1", "2"] {
+                let status = Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", TEST, "--nocapture"])
+                    .env(KEPT, count)
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "{count} kept: {status}");
+            }
+            return;
+        };
+        let opened: Vec<c_int> = (0..5)
+            .map(|_| unsafe { libc::open(b"/dev/null\0".as_ptr().cast(), libc::O_RDONLY) })
+            .collect();
+        // Neither the first nor neighbours, so there are rows before, between and behind them.
+        let kept: Vec<c_int> = opened.iter().skip(1).step_by(2).take(count.parse().unwrap()).copied().collect();
+        close_service_owned_nonstdio_descriptors(&kept).unwrap();
+        let is_open = |fd: c_int| unsafe { libc::fcntl(fd, libc::F_GETFD) } != -1;
+        for fd in opened {
+            assert_eq!(is_open(fd), kept.contains(&fd), "{fd} of {kept:?}");
+        }
+        assert!((0..3).all(is_open));
+    }
 }
 
 fn arm_linux_child_parent_death(expected_parent: hbb_common::libc::pid_t) -> std::io::Result<()> {
@@ -1141,14 +1205,7 @@ pub fn start_os_service() -> ResultType<()> {
         );
     }
     // Before any program is started, which would inherit it.
-    let stored_port = systemd::take_stored_port().unwrap_or_else(|err| {
-        log::warn!("The public port that systemd has kept is of no use: {err}");
-        // Kept any longer, it would only stand in the way of the next one.
-        if let Err(err) = notification.drop_port() {
-            log::warn!("systemd was not told to give it up: {err}");
-        }
-        None
-    });
+    let stored_ports = systemd::take_stored_ports();
 
     let (ipc_startup_tx, ipc_startup_rx) = mpsc::sync_channel(1);
     let mut ipc_thread = Some(
@@ -1187,7 +1244,7 @@ pub fn start_os_service() -> ResultType<()> {
     let mut root_server_desktop = ServiceChildDesktopIdentity::default();
     let mut user_server_desktop = ServiceChildDesktopIdentity::default();
     let mut monitor = monitor::Monitor::new();
-    let mut public_port = PublicPort::new(stored_port)
+    let mut public_port = PublicPort::new(stored_ports)
         .map_err(|err| anyhow!("Failed to start the reception: {err}"))?;
     let nobody = Desktop::default();
     let mut without_desktop = None;
@@ -3242,8 +3299,11 @@ mod desktop {
             self.apply_environment(fallback);
         }
 
-        fn get_display_x11(&mut self) -> ResultType<()> {
-            let authority = get_x11_session_authority(&self.sid)?;
+        fn get_display_x11(&mut self, on_screen: Option<SessionOnScreen>) -> ResultType<()> {
+            let authority = match on_screen {
+                Some(session) => session.x11_authority,
+                None => get_x11_session_authority(&self.sid)?,
+            };
             let display = match authority {
                 None => String::new(),
                 Some(X11SessionAuthority { display: Some(display), .. }) => display,
@@ -3286,10 +3346,11 @@ mod desktop {
                 .unwrap_or_default();
         }
 
-        fn refresh_selected_environment(&mut self) -> ResultType<()> {
+        /// `on_screen` is what is known already about the session of `self`.
+        fn refresh_selected_environment(&mut self, on_screen: Option<SessionOnScreen>) -> ResultType<()> {
             let is_wayland = self.is_wayland();
             if !is_wayland {
-                self.get_display_x11()?;
+                self.get_display_x11(on_screen)?;
                 if self.display.is_empty() {
                     self.xauth.clear();
                     return Ok(());
@@ -3331,7 +3392,11 @@ mod desktop {
 
         fn observe(&self) -> ResultType<Self> {
             let mut desktop = self.clone();
-            if self.sid.is_empty() || !is_active_and_seat0(&self.sid) {
+            let on_screen = match self.sid.as_str() {
+                "" => None,
+                sid => session_on_screen(sid),
+            };
+            if on_screen.is_none() {
                 let [sid, uid, username, protocol, kind] = controlled_session(&self.sid)?;
                 if sid.is_empty() {
                     return Ok(Self::default());
@@ -3346,7 +3411,7 @@ mod desktop {
                 desktop.is_text_login = matches!(kind.as_str(), "tty" | "unspecified");
                 desktop.get_home();
             }
-            match desktop.refresh_selected_environment() {
+            match desktop.refresh_selected_environment(on_screen) {
                 Ok(()) => Ok(desktop),
                 Err(err) if desktop.sid == self.sid => Err(err),
                 Err(err) => {

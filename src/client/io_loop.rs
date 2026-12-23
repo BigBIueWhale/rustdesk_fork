@@ -91,7 +91,7 @@ mod display_list_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod file_resume_tests;
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, target_os = "linux", feature = "flutter"))]
 mod frame_rate_tests;
 
 #[cfg(all(test, target_os = "linux"))]
@@ -863,6 +863,7 @@ pub struct Remote<T: InvokeUiSession> {
     sent_close_reason: bool,
     silence: Silence,
     peer_text_gate: crate::peer_text::PeerTextGate,
+    has_named_cards: bool,
     pending_screenshot_requests: PendingScreenshotRequests,
     pending_privacy_mode_request: Option<PendingPrivacyModeRequest>,
     file_writes: ViewerFileWriteTracker,
@@ -1441,6 +1442,7 @@ impl<T: InvokeUiSession> Remote<T> {
             sent_close_reason: false,
             silence: Default::default(),
             peer_text_gate: Default::default(),
+            has_named_cards: false,
             pending_screenshot_requests: Default::default(),
             pending_privacy_mode_request: None,
             file_writes: ViewerFileWriteTracker::new(),
@@ -4947,6 +4949,11 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                     Some(misc::Union::FollowCurrentDisplay(d_idx)) => {
                         self.handler.set_current_display(d_idx);
+                    }
+                    // Once for each connection, because it can write a file.
+                    Some(misc::Union::NetworkCards(cards)) if !self.has_named_cards => {
+                        self.has_named_cards = true;
+                        self.handler.lc.write().unwrap().remember_network_cards(&cards);
                     }
                     _ => {}
                 },

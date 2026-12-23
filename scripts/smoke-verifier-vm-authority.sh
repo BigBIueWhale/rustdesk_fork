@@ -335,7 +335,7 @@ fail() {
 
 source "$SCRIPT_DIR/vm-transient-storage.sh"
 vm_storage_locate
-# Builds publish here, and replays read the artifacts of landed commits from here.
+# Builds publish here, and replays read their artifacts from here.
 readonly FLUTTER_ENGINE_STATE_ROOT="$VM_ARTIFACT_ROOT/flutter-linux-engine-artifacts"
 readonly ANDROID_PEER_STATE_ROOT="$VM_ARTIFACT_ROOT/android-peer-artifacts"
 if [ "$MODE" = android-peer-build ]; then
@@ -349,6 +349,28 @@ else
     readonly ARTIFACT_PUBLICATION_STATE_ROOT="$ANDROID_ARTIFACT_STATE_ROOT"
 fi
 readonly RUN_ROOT="$VM_RUN_ROOT"
+
+# Only one build of the engine is kept, and it takes hours.
+refuse_former_engine() {
+    [ -e "$FLUTTER_ENGINE_STATE_ROOT" ] || [ -L "$FLUTTER_ENGINE_STATE_ROOT" ] || return 0
+    [ -d "$FLUTTER_ENGINE_STATE_ROOT" ] && [ ! -L "$FLUTTER_ENGINE_STATE_ROOT" ] \
+        && [ "$(/usr/bin/readlink -f -- "$FLUTTER_ENGINE_STATE_ROOT")" = "$FLUTTER_ENGINE_STATE_ROOT" ] \
+        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$FLUTTER_ENGINE_STATE_ROOT")" = "$HOST_UID:$HOST_GID:700" ] \
+        || fail 'Flutter engine artifact state authority differs'
+    [ -z "$(/usr/bin/find "$FLUTTER_ENGINE_STATE_ROOT" -mindepth 1 -maxdepth 1 -print -quit)" ] \
+        || fail 'an earlier Flutter engine artifact remains; reuse it or explicitly reconcile it before building another'
+}
+
+# `refuse_leftovers WHERE NAME`: what an interrupted run has left there and nobody has cleaned up.
+refuse_leftovers() {
+    local entry
+    for entry in "$1"/run.*; do
+        # A run removes its entries before it gives up its ticket, so look again after that.
+        if vm_run_is_live "${entry##*/}"; then continue; fi
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        fail "earlier verifier run remains: $2/${entry##*/}; recover it as \"Interrupted runs\" in scripts/VMS.md describes"
+    done
+}
 
 # Diagnostics live under the run root. The shared input root holds an empty marker of the same
 # name, which the acquisition launcher refuses, and the lock that keeps its writers alone.
@@ -388,26 +410,14 @@ reserve_verifier_run() {
         && [ "$(/usr/bin/stat -Lc '%d:%i:%u:%g:%a' -- \
              "/proc/$$/fd/$descriptor")" = "$root_id:$HOST_UID:$HOST_GID:700" ] \
         || fail 'retained verifier-VM run-root authority differs'
-    if [ "${MODE:-}" = linux-flutter-engine-build ] && { [ -e "$FLUTTER_ENGINE_STATE_ROOT" ] || [ -L "$FLUTTER_ENGINE_STATE_ROOT" ]; }; then
-        [ -d "$FLUTTER_ENGINE_STATE_ROOT" ] && [ ! -L "$FLUTTER_ENGINE_STATE_ROOT" ] \
-            && [ "$(/usr/bin/readlink -f -- "$FLUTTER_ENGINE_STATE_ROOT")" = "$FLUTTER_ENGINE_STATE_ROOT" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$FLUTTER_ENGINE_STATE_ROOT")" = "$HOST_UID:$HOST_GID:700" ] \
-            || fail 'Flutter engine artifact state authority differs'
-        [ -z "$(/usr/bin/find "$FLUTTER_ENGINE_STATE_ROOT" -mindepth 1 -maxdepth 1 -print -quit)" ] \
-            || fail 'an earlier Flutter engine artifact remains; reuse it or explicitly reconcile it before building another'
-    fi
+    [ "${MODE:-}" != linux-flutter-engine-build ] || refuse_former_engine
     if [ "${MODE:-}" = android-peer-build ] && { [ -e "$ANDROID_ARTIFACT_STATE_ROOT" ] || [ -L "$ANDROID_ARTIFACT_STATE_ROOT" ]; }; then
         [ -d "$ANDROID_ARTIFACT_STATE_ROOT" ] && [ ! -L "$ANDROID_ARTIFACT_STATE_ROOT" ] \
             && [ "$(/usr/bin/readlink -f -- "$ANDROID_ARTIFACT_STATE_ROOT")" = "$ANDROID_ARTIFACT_STATE_ROOT" ] \
             && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ANDROID_ARTIFACT_STATE_ROOT")" = "$HOST_UID:$HOST_GID:700" ] \
             || fail 'Android peer artifact state authority differs'
     fi
-    for entry in "/proc/$$/fd/$shared_descriptor"/run.*; do
-        # A run removes its entries before it gives up its ticket, so look again after that.
-        if vm_run_is_live "${entry##*/}"; then continue; fi
-        [ -e "$entry" ] || [ -L "$entry" ] || continue
-        fail "earlier verifier run remains: $INPUT_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/VMS.md describes"
-    done
+    refuse_leftovers "/proc/$$/fd/$shared_descriptor" "$INPUT_ROOT"
     acquisition_root="/proc/$$/fd/$shared_descriptor/online-fetch-runs"
     if [ -e "$acquisition_root" ] || [ -L "$acquisition_root" ]; then
         [ -d "$acquisition_root" ] && [ ! -L "$acquisition_root" ] \
@@ -419,12 +429,7 @@ reserve_verifier_run() {
             fail "earlier verifier run remains: $INPUT_ROOT/online-fetch-runs/${entry##*/}; recover it as \"Interrupted runs\" in scripts/VMS.md describes"
         done
     fi
-    for entry in "/proc/$$/fd/$descriptor"/run.*; do
-        # A run removes its entries before it gives up its ticket, so look again after that.
-        if vm_run_is_live "${entry##*/}"; then continue; fi
-        [ -e "$entry" ] || [ -L "$entry" ] || continue
-        fail "earlier verifier run remains: $RUN_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/VMS.md describes"
-    done
+    refuse_leftovers "/proc/$$/fd/$descriptor" "$RUN_ROOT"
     allocated="/proc/$$/fd/$shared_descriptor/$VM_RUN_NAME"
     /usr/bin/mkdir -m 0700 -- "$allocated" \
         || fail 'cannot reserve the shared verifier-VM run marker'
@@ -531,11 +536,46 @@ linux_receiver_input_inventory() {
         [ -f "$file" ] && [ ! -L "$file" ] || fail 'Linux receiver source is absent or ambiguous'
         files+=("$file")
     done
+    engine_xvfb_input_inventory
+}
+
+# The build that this run tests. It has to be made of the sources of the commit that is checked out; whether that
+# has landed does not matter.
+admit_peer_artifact() {
+    local parent peer_parent="$ANDROID_PEER_STATE_ROOT/$ANDROID_RUNTIME_PEER_COMMIT"
+    [[ "$ANDROID_RUNTIME_PEER_COMMIT" =~ ^[0-9a-f]{40}$ ]] \
+        && [[ "$ANDROID_RUNTIME_PEER_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]] \
+        || fail 'Android peer artifact identity is malformed'
+    [ "$(git_closed -C "$REPO_ROOT" rev-parse --verify "${ANDROID_RUNTIME_PEER_COMMIT}^{commit}")" = \
+      "$ANDROID_RUNTIME_PEER_COMMIT" ] || fail 'there is no such commit'
+    ANDROID_RUNTIME_PEER_TREE="$(git_closed -C "$REPO_ROOT" rev-parse --verify "${ANDROID_RUNTIME_PEER_COMMIT}^{tree}")" \
+        || fail 'cannot resolve the Android peer artifact source tree'
     git_closed -C "$REPO_ROOT" diff --quiet "$ANDROID_RUNTIME_PEER_COMMIT" HEAD -- \
         src libs Cargo.toml Cargo.lock build.rs .cargo examples/probe_client.rs examples/smoke_readiness.rs \
         res/rustdesk.service res/com.carriez.RustDesk.policy \
         || fail 'Linux receiver production sources differ from the retained binary source'
-    engine_xvfb_input_inventory
+    ANDROID_PEER_SHARE_ROOT=$peer_parent
+    ANDROID_PEER_INPUT_ROOT="$peer_parent/linux-x86_64-peer"
+    for parent in "$ANDROID_PEER_STATE_ROOT" "$peer_parent"; do
+        [ -d "$parent" ] && [ ! -L "$parent" ] \
+            && [ "$(/usr/bin/readlink -f -- "$parent")" = "$parent" ] \
+            && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$parent")" = "$HOST_UID:$HOST_GID:700" ] \
+            || fail 'Android peer artifact parent authority differs'
+    done
+    [ "$(/usr/bin/find "$peer_parent" -mindepth 1 -maxdepth 1 -printf '%f\n')" = linux-x86_64-peer ] \
+        || fail 'Android peer share inventory differs'
+    ANDROID_PEER_SHARE_ID=$(/usr/bin/stat -c '%d:%i' -- "$peer_parent")
+    [ -d "$ANDROID_PEER_INPUT_ROOT" ] && [ ! -L "$ANDROID_PEER_INPUT_ROOT" ] \
+        && [ "$(/usr/bin/readlink -f -- "$ANDROID_PEER_INPUT_ROOT")" = "$ANDROID_PEER_INPUT_ROOT" ] \
+        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ANDROID_PEER_INPUT_ROOT")" = "$HOST_UID:$HOST_GID:500" ] \
+        && [ -z "$(/usr/bin/findmnt -rn -o TARGET --submounts "$ANDROID_PEER_INPUT_ROOT")" ] \
+        || fail 'Android peer capsule authority differs'
+    ANDROID_PEER_INPUT_ID=$(/usr/bin/stat -c '%d:%i' -- "$ANDROID_PEER_INPUT_ROOT")
+    android_peer_runtime_inventory >/dev/null \
+        || fail 'cannot inventory the Android peer capsule'
+    [ "$(/usr/bin/sha256sum "$ANDROID_PEER_INPUT_ROOT/peer-manifest.json" | /usr/bin/awk '{print $1}')" = \
+      "$ANDROID_RUNTIME_PEER_MANIFEST_SHA256" ] \
+        || fail 'Android peer manifest digest differs'
 }
 
 
@@ -1096,7 +1136,7 @@ for private_root in "$INPUT_ROOT" "$RUN_ROOT"; do
         || fail "verifier-VM private root is not current-user/current-group mode 0700: $private_root"
 done
 # Every workload runs on one exact clean commit, and its results name that commit. Where there are several worktrees, the
-# main checkout runs only pushed master, and every other one its own detached commit; the receipt says whether it has landed.
+# main checkout runs its master, and every other one its own detached commit; the receipt says whether it has landed.
 FOCUSED_TEST_COMMIT=
 FOCUSED_TEST_TREE=
 admit_source() {
@@ -1113,8 +1153,8 @@ admit_source() {
     if ! has_worktrees; then
         : # Nobody else reads what this run writes.
     elif [ "$REPO_ROOT" = "$MAIN_CHECKOUT" ]; then
-        [ "$head_branch" = refs/heads/master ] && [ "$FOCUSED_TEST_COMMIT" = "$pushed_commit" ] \
-            || fail 'the main checkout runs only pushed master; run other commits from a detached lane worktree'
+        [ "$head_branch" = refs/heads/master ] \
+            || fail 'the main checkout runs only master; run other commits from a detached lane worktree'
     else
         [ "$head_status" -eq 1 ] || fail 'a lane worktree must have a detached HEAD'
     fi
@@ -1130,6 +1170,34 @@ admit_source() {
     [ -z "$replacement_refs" ] || fail 'Git replacement refs are forbidden'
     # These run on the host before the full harness source check.
 }
+# What is certain before the wait is refused before it, because it can last hours. Only what the runs ahead can still
+# bring or change, the downloads and the boot cache, has to be looked at when it is this run's turn.
+admit_request() {
+    local result="$ARTIFACT_PUBLICATION_STATE_ROOT/$FOCUSED_TEST_COMMIT"
+    refuse_leftovers "$INPUT_ROOT" "$INPUT_ROOT"
+    refuse_leftovers "$RUN_ROOT" "$RUN_ROOT"
+    case "$MODE" in
+        linux-service-receiver-tests)
+            admit_peer_artifact
+            ;;
+        debian-systemd-lifecycle)
+            /usr/bin/python3 -I -S "$DEBIAN_PACKAGE_AUTHORITY_SOURCE" --repo "$REPO_ROOT" --deb "$LIFECYCLE_PACKAGE" \
+                || fail 'the package is not what this commit makes'
+            ;;
+        linux-flutter-engine-prepare|linux-flutter-engine-build)
+            [ "$HOST_UID:$HOST_GID" = 1000:1000 ] || fail 'engine candidate consumer requires UID/GID 1000'
+            case "$SHA256_FLUTTER_ENGINE_GRAPH_MANIFEST:$SHA256_FLUTTER_ENGINE_GIT_METADATA_MANIFEST:$SHA256_FLUTTER_ENGINE_SYSROOTS_MANIFEST" in
+                *"$SHA_PENDING"*) fail 'the engine sources of this Flutter version are not acquired or not pinned yet: run scripts/online-fetch.sh --maintenance-stage-flutter-engine-sources and record its values in scripts/pins.env' ;;
+            esac
+            [ "$MODE" = linux-flutter-engine-prepare ] || refuse_former_engine
+            ;;
+    esac
+    case "$MODE" in
+        android-peer-build|linux-flutter-engine-build)
+            [ ! -e "$result" ] && [ ! -L "$result" ] || fail "commit-bound artifact output already exists: $result"
+            ;;
+    esac
+}
 # Only the main checkout publishes the shared boot cache, and it runs alone while it does.
 if [ "$REPO_ROOT" = "$MAIN_CHECKOUT" ] && [ ! -d "$INPUT_ROOT/direct-boot-${VERIFIER_VM_KERNEL_RELEASE}" ]; then
     VM_WRITES_INPUTS=1
@@ -1143,8 +1211,8 @@ if [ "$MODE" = debian-systemd-lifecycle ]; then
     [ -f "$LIFECYCLE_PACKAGE" ] || fail "there is no such package; scripts/build deb makes that of this commit: $LIFECYCLE_PACKAGE"
 fi
 # Refuse a wrong source before the wait for the slot, and one that changed during it.
-# Every later check of sources and inputs then runs after the wait.
 admit_source
+admit_request
 vm_storage_preflight
 admit_source
 source_landed=no
@@ -1231,10 +1299,6 @@ readonly BOOT_ROOT="$INPUT_ROOT/direct-boot-${VERIFIER_VM_KERNEL_RELEASE}"
 readonly KERNEL="$BOOT_ROOT/vmlinuz"
 readonly INITRD="$BOOT_ROOT/initrd.img"
 if [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engine-build ]; then
-    [ "$HOST_UID:$HOST_GID" = 1000:1000 ] || fail 'engine candidate consumer requires UID/GID 1000'
-    case "$SHA256_FLUTTER_ENGINE_GRAPH_MANIFEST:$SHA256_FLUTTER_ENGINE_GIT_METADATA_MANIFEST:$SHA256_FLUTTER_ENGINE_SYSROOTS_MANIFEST" in
-        *"$SHA_PENDING"*) fail 'the engine sources of this Flutter version are not acquired or not pinned yet: run scripts/online-fetch.sh --maintenance-stage-flutter-engine-sources and record its values in scripts/pins.env' ;;
-    esac
     for input in \
         "$DEV_CHECK_IMAGE_ARCHIVE:$SIZE_DEV_CHECK_IMAGE_ARCHIVE:$SHA256_DEV_CHECK_IMAGE_ARCHIVE" \
         "$VIRTIOFSD_PACKAGE:$SIZE_VERIFIER_VM_VIRTIOFSD_PACKAGE:$SHA256_VERIFIER_VM_VIRTIOFSD_PACKAGE" \
@@ -1388,39 +1452,7 @@ fi
 
 
 if [ "$MODE" = linux-service-receiver-tests ]; then
-    [[ "$ANDROID_RUNTIME_PEER_COMMIT" =~ ^[0-9a-f]{40}$ ]] \
-        && [[ "$ANDROID_RUNTIME_PEER_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]] \
-        || fail 'Android peer artifact identity is malformed'
-    [ "$(git_closed -C "$REPO_ROOT" rev-parse --verify "${ANDROID_RUNTIME_PEER_COMMIT}^{commit}")" = \
-      "$ANDROID_RUNTIME_PEER_COMMIT" ] || fail 'there is no such commit'
-    ! has_worktrees || git_closed -C "$REPO_ROOT" merge-base --is-ancestor "$ANDROID_RUNTIME_PEER_COMMIT" refs/remotes/origin/master \
-        || fail 'Android peer artifact source is not on pushed master history'
-    ANDROID_RUNTIME_PEER_TREE="$(git_closed -C "$REPO_ROOT" rev-parse --verify "${ANDROID_RUNTIME_PEER_COMMIT}^{tree}")" \
-        || fail 'cannot resolve the Android peer artifact source tree'
-    peer_state="$ANDROID_PEER_STATE_ROOT"
-    peer_parent="$peer_state/$ANDROID_RUNTIME_PEER_COMMIT"
-    ANDROID_PEER_SHARE_ROOT=$peer_parent
-    ANDROID_PEER_INPUT_ROOT="$peer_parent/linux-x86_64-peer"
-    for parent in "$peer_state" "$peer_parent"; do
-        [ -d "$parent" ] && [ ! -L "$parent" ] \
-            && [ "$(/usr/bin/readlink -f -- "$parent")" = "$parent" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$parent")" = "$HOST_UID:$HOST_GID:700" ] \
-            || fail 'Android peer artifact parent authority differs'
-    done
-    [ "$(/usr/bin/find "$peer_parent" -mindepth 1 -maxdepth 1 -printf '%f\n')" = linux-x86_64-peer ] \
-        || fail 'Android peer share inventory differs'
-    ANDROID_PEER_SHARE_ID=$(/usr/bin/stat -c '%d:%i' -- "$peer_parent")
-    [ -d "$ANDROID_PEER_INPUT_ROOT" ] && [ ! -L "$ANDROID_PEER_INPUT_ROOT" ] \
-        && [ "$(/usr/bin/readlink -f -- "$ANDROID_PEER_INPUT_ROOT")" = "$ANDROID_PEER_INPUT_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ANDROID_PEER_INPUT_ROOT")" = "$HOST_UID:$HOST_GID:500" ] \
-        && [ -z "$(/usr/bin/findmnt -rn -o TARGET --submounts "$ANDROID_PEER_INPUT_ROOT")" ] \
-        || fail 'Android peer capsule authority differs'
-    ANDROID_PEER_INPUT_ID=$(/usr/bin/stat -c '%d:%i' -- "$ANDROID_PEER_INPUT_ROOT")
-    android_peer_runtime_inventory >/dev/null \
-        || fail 'cannot inventory the Android peer capsule'
-    [ "$(/usr/bin/sha256sum "$ANDROID_PEER_INPUT_ROOT/peer-manifest.json" | /usr/bin/awk '{print $1}')" = \
-      "$ANDROID_RUNTIME_PEER_MANIFEST_SHA256" ] \
-        || fail 'Android peer manifest digest differs'
+    admit_peer_artifact
     exec {ANDROID_PEER_INPUT_FD}<"$ANDROID_PEER_INPUT_ROOT" \
         || fail 'cannot retain the Android peer capsule'
     [ "$(/usr/bin/stat -Lc '%d:%i' -- "/proc/$$/fd/$ANDROID_PEER_INPUT_FD")" = "$ANDROID_PEER_INPUT_ID" ] \

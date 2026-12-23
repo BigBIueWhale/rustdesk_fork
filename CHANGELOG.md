@@ -11,6 +11,9 @@ How to update, what is different and what does not work yet: [docs/RELEASE-NOTES
 first and is not stopped by the wrong passwords of others. The viewer says why a connection failed and how long to wait. A changed password ends
 all sessions of the old one. A damaged settings file does not lose the password.
 
+**Waking.** "Wake up" in the menu of a saved computer wakes it through its network, also from far away, through another of your computers that is
+awake there. [How](docs/WAKE-ON-LAN.md).
+
 **When the network goes away.** The window says so within seconds, and nothing that you type meanwhile is carried out later. As soon as the network
 is back, the session goes on where it was: picture, files, terminal, tunnels, a call.
 

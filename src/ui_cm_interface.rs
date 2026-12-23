@@ -1228,6 +1228,8 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
                 );
             }
         }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        SESSION_BEGINS.notify_one();
         self.ui_handler.publish_connection(&client);
         Ok(owner)
     }
@@ -1419,8 +1421,12 @@ pub fn get_clients_length() -> usize {
     clients.clients.len()
 }
 
+/// Wakes what rests in a connection manager between two sessions, as soon as the next one is there.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) static SESSION_BEGINS: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
 #[inline]
-#[cfg(target_os = "android")]
+#[cfg(not(target_os = "ios"))]
 pub fn has_active_clients() -> bool {
     let clients = CLIENTS.read().unwrap();
     clients.clients.values().any(|c| !c.disconnected)

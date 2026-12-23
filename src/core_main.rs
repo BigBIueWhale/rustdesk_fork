@@ -347,7 +347,7 @@ pub fn core_main() -> Option<Vec<String>> {
     if linux_service_owned_config_role {
         let mut kept = crate::platform::linux::inherited_links();
         if service_supervisor_role == crate::common::ServiceSupervisorRole::Exact {
-            kept.extend(crate::platform::linux::stored_port());
+            kept.extend(crate::platform::linux::stored_ports());
         }
         if let Err(err) = crate::platform::close_service_owned_nonstdio_descriptors(&kept) {
             eprintln!(
@@ -496,6 +496,10 @@ pub fn core_main() -> Option<Vec<String>> {
         }
     }
     hbb_common::init_log(false, &log_name);
+    #[cfg(windows)]
+    if matches!(args.first().map(String::as_str), None | Some("--tray" | "--cm")) {
+        crate::ui_interface::forget_password_of_service();
+    }
 
     #[cfg(target_os = "linux")]
     if args.first().map(|arg| arg.as_str())
@@ -650,7 +654,9 @@ pub fn core_main() -> Option<Vec<String>> {
                     vec!["--tray"],
                     std::iter::empty::<(&str, &str)>(),
                 ) {
-                    Ok(child) => crate::server::CHILD_PROCESS.lock().unwrap().push(child),
+                    Ok(child) => {
+                        crate::platform::linux::own_child::OwnChild::new(child);
+                    }
                     Err(error) => log::error!("Failed to start user-session tray: {error}"),
                 }
             }

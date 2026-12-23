@@ -50,6 +50,7 @@ where
         )
         .await?;
     let silence = [0.; AUDIO_DATA_SIZE_U8 / 4];
+    let changed = sp.changed();
     let mut samples = Vec::new();
     loop {
         let latest = DEVICE_REVISION.load(Ordering::SeqCst);
@@ -62,14 +63,16 @@ where
         if admit_listeners(sp)? && recording.is_microphone() {
             return Ok(());
         }
-        let frame = stream
-            .next_pulse_audio_frame_timeout(PULSE_AUDIO_IPC_IO_TIMEOUT_MS)
-            .await?;
+        let frame = tokio::select! {
+            frame = stream.next_pulse_audio_frame_timeout(PULSE_AUDIO_IPC_IO_TIMEOUT_MS) => frame?,
+            () = changed.notified() => None,
+        };
         if !sp.ok() {
             return Ok(());
         }
-        let Some(frame) = frame else { continue };
+        // Whoever captures relies on this: the stream ends with the right to it, also while there is no sound.
         let recipients = authority.current_subscribers()?;
+        let Some(frame) = frame else { continue };
         let frame = if frame.is_empty() {
             &silence[..]
         } else {

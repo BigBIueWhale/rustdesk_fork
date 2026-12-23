@@ -8,7 +8,7 @@ use crate::clipboard_file::*;
 use crate::clipboard::{gate::Gate, wire};
 use crate::input::{MOUSE_TYPE_MASK, MOUSE_TYPE_TRACKPAD, MOUSE_TYPE_WHEEL};
 #[cfg(target_os = "linux")]
-use crate::platform::linux_desktop_manager;
+use crate::platform::{linux::own_child::OwnChild, linux_desktop_manager};
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 use crate::platform::WallPaperRemover;
 // R-X9 (slices 2-4): the `portable_service::client as portable_client` import is excised
@@ -34,6 +34,7 @@ use hbb_common::tokio::sync::oneshot;
 mod latency_probe;
 use latency_probe::LatencyProbe;
 mod old_viewer;
+mod wake;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod cm_backlog;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -76,6 +77,8 @@ mod peer_display_tests;
 mod session_place_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod tunnel_tests;
+#[cfg(test)]
+mod wake_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod voice_call_tests;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -898,28 +901,20 @@ impl CmOwnedProcess for MacosCmProcess {
     }
 }
 
-/// The number of a child in `CHILD_PROCESS`, where those that have ended are removed.
 #[cfg(target_os = "linux")]
-struct LinuxCmProcess(u32);
-
-#[cfg(target_os = "linux")]
-impl CmOwnedProcess for LinuxCmProcess {
+impl CmOwnedProcess for OwnChild {
     type Identity = u32;
 
     fn identity(&self) -> Self::Identity {
-        self.0
+        self.id()
     }
 
     fn try_reap_exited(&mut self) -> ResultType<bool> {
-        let mut children = super::CHILD_PROCESS.lock().unwrap();
-        let child = children.iter_mut().find(|child| child.id() == self.0);
-        child.map_or(Ok(true), |child| Ok(child.try_wait()?.is_some()))
+        Ok(self.try_wait()?.is_some())
     }
 
     fn end(&mut self) -> ResultType<()> {
-        let mut children = super::CHILD_PROCESS.lock().unwrap();
-        let child = children.iter_mut().find(|child| child.id() == self.0);
-        child.map_or(Ok(()), |child| child.kill().map_err(Into::into))
+        self.kill().map_err(Into::into)
     }
 }
 
@@ -945,7 +940,7 @@ type PlatformCmProcess = MacosCmProcess;
 #[cfg(target_os = "windows")]
 type PlatformCmProcess = crate::platform::WindowsConnectionManagerProcess;
 #[cfg(target_os = "linux")]
-type PlatformCmProcess = LinuxCmProcess;
+type PlatformCmProcess = OwnChild;
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 lazy_static::lazy_static! {
@@ -5218,8 +5213,7 @@ mod cm_process_generation_tests {
     #[test]
     fn a_child_that_hangs_is_ended() {
         let child = std::process::Command::new("sleep").arg("600").spawn().unwrap();
-        let mut process = LinuxCmProcess(child.id());
-        crate::server::CHILD_PROCESS.lock().unwrap().push(child);
+        let mut process = OwnChild::new(child);
         assert!(!process.try_reap_exited().unwrap());
         process.end().unwrap();
         let start = Instant::now();
@@ -5227,8 +5221,6 @@ mod cm_process_generation_tests {
             assert!(start.elapsed() < Duration::from_secs(5), "it still runs");
             std::thread::sleep(Duration::from_millis(10));
         }
-        crate::server::CHILD_PROCESS.lock().unwrap().retain(|child| child.id() != process.0);
-        assert!(process.try_reap_exited().unwrap(), "the server has removed it");
     }
 
     #[test]
@@ -8409,6 +8401,10 @@ impl Connection {
             );
             return None;
         }
+        // The viewer of a tunnel takes every byte from here on for one of its target.
+        if auth_conn_type != AuthConnType::PortForward {
+            self.name_network_cards();
+        }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if self.terminal {
             let Some(lease) = self.terminal_service_lease.as_mut() else {
@@ -9329,11 +9325,13 @@ impl Connection {
                 self.on_close("repeated login request", true).await;
                 return false;
             }
+            if let Some(login_request::Union::WakeComputer(request)) = &lr.union {
+                self.wake_computer(request).await;
+                return false;
+            }
             if !login_video_frame_receipt_version_is_compatible(&lr) {
-                self.send_login_error(
-                    "Incompatible remote video protocol. Upgrade both RustDesk peers.",
-                )
-                .await;
+                self.send_login_error(crate::client::LOGIN_MSG_OTHER_VIDEO_PROTOCOL)
+                    .await;
                 sleep(1.).await;
                 return false;
             }
@@ -14727,9 +14725,7 @@ fn lease_or_launch_platform_cm(
     lease_or_launch_cm_process(owned_cm_process(expected_role), expected_role, || {
         let child =
             crate::common::run_me_with_env_and_parent_death(vec![expected_role], cm_launch_env())?;
-        let process = LinuxCmProcess(child.id());
-        super::CHILD_PROCESS.lock().unwrap().push(child);
-        Ok(process)
+        Ok(OwnChild::new(child))
     })
 }
 
@@ -15095,11 +15091,6 @@ async fn open_cm(
                 lease_or_launch_platform_cm("--cm")?;
                 #[cfg(target_os = "windows")]
                 lease_or_launch_platform_cm("--cm")?;
-                #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-                super::CHILD_PROCESS
-                    .lock()
-                    .unwrap()
-                    .push(crate::run_me(vec![role])?);
             }
             for _ in 0..20 {
                 if rx_to_cm.is_closed() {

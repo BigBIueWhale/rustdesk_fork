@@ -3,6 +3,7 @@
 package ffi
 
 import android.content.Context
+import android.hardware.HardwareBuffer
 import java.nio.ByteBuffer
 
 import com.carriez.flutter_hbb.RdClipboardManager
@@ -30,6 +31,7 @@ object FFI {
     external fun resumeClientSessionOwner(generation: Long, sessionId: String): Long
     external fun retireClientSessions(generation: Long, sessionId: String): Int
     external fun onVideoFrameUpdate(generation: Long, buf: ByteBuffer)
+    external fun onHardwarePicture(generation: Long, buffer: HardwareBuffer): Boolean
     external fun translateLocale(localeName: String, input: String): String
     external fun updateScreenInfo(generation: Long, width: Int, height: Int, scale: Int): Boolean
     external fun setVideoFrameRawEnable(generation: Long, value: Boolean): Boolean

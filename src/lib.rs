@@ -96,6 +96,8 @@ mod viewer_file;
 mod wake_outcome;
 pub mod password_rules;
 mod terminal_flow;
+#[cfg(any(windows, target_os = "linux"))]
+mod trial;
 mod ui_session_interface;
 #[cfg(test)]
 mod receive_test;

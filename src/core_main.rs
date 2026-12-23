@@ -308,6 +308,22 @@ pub fn core_main() -> Option<Vec<String>> {
         std::process::exit(1);
     }
     #[cfg(windows)]
+    {
+        use crate::platform::windows::trial;
+        let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+        let arguments: Vec<_> = arguments.iter().map(|argument| argument.to_str().unwrap_or_default()).collect();
+        // Windows Installer calls these during an update.
+        let code = match arguments[..] {
+            ["--trial", "prepare", new_product, new_version] => Some(trial::prepare_update(new_product, new_version)),
+            ["--trial"] => Some(trial::run()),
+            ["--trial", "service"] => Some(trial::watch_service()),
+            _ => None,
+        };
+        if let Some(code) = code {
+            std::process::exit(code);
+        }
+    }
+    #[cfg(windows)]
     if service_supervisor_role == crate::common::ServiceSupervisorRole::Exact {
         // A SERVICE_WIN32_OWN_PROCESS image must connect its main thread to the
         // SCM before service-specific initialization. Keep only the mandatory
@@ -479,8 +495,8 @@ pub fn core_main() -> Option<Vec<String>> {
             // build time from the repo-root FORK_VERSION file (build.rs -> RUSTDESK_FORK_VERSION).
             // crate::VERSION (--version, above) stays the upstream base for tooling + wire negotiation.
             println!("{}", env!("RUSTDESK_FORK_VERSION"));
-            #[cfg(target_os = "linux")]
-            if let Some(failed) = crate::platform::linux::failed_update() {
+            #[cfg(any(windows, target_os = "linux"))]
+            if let Some(failed) = crate::trial::failed_update() {
                 println!("The update to {failed} did not work, so the former version is back.");
             }
             return None;
@@ -646,7 +662,9 @@ pub fn core_main() -> Option<Vec<String>> {
                     );
                     std::process::exit(1);
                 }
-                std::thread::spawn(crate::platform::windows::start_missing_tray);
+                if !crate::platform::windows::is_on_trial() {
+                    std::thread::spawn(crate::platform::windows::start_missing_tray);
+                }
             }
             #[cfg(target_os = "linux")]
             if linux_user_session_ui_allowed(crate::platform::is_root()) {

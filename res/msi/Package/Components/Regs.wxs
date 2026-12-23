@@ -48,6 +48,7 @@
 					<RegistryValue Type="string" Name="share_rdp" Value="[SHARE_RDP]" />
 					<!-- The next release replaces the product with this code. See Package.wxs. -->
 					<RegistryValue Type="string" Name="HardenedProductCode" Value="[ProductCode]" />
+					<RegistryValue Type="string" Name="HardenedFormerProductCode" Value="[WIX_UPGRADE_DETECTED]" />
 
 					<!--$ArpStart$-->
 					<!--$ArpEnd$-->

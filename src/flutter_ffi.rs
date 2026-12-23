@@ -2635,9 +2635,9 @@ pub fn main_get_common(key: String) -> String {
     } else if key == "permanent-password-writable" {
         return ui_interface::can_set_permanent_password().to_string();
     } else if key == "failed-update" {
-        #[cfg(target_os = "linux")]
-        return crate::platform::linux::failed_update().unwrap_or_default();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux"))]
+        return crate::trial::failed_update().unwrap_or_default();
+        #[cfg(not(any(windows, target_os = "linux")))]
         return "".to_owned();
     } else if key == "direct-listener-bound" {
         // T1 / BR-4: on the desktop the GUI is a SEPARATE process from the `--server` that binds

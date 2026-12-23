@@ -3084,6 +3084,13 @@ async fn run_desktop_ipc(
     #[cfg(all(target_os = "linux", feature = "linux-whiteboard-lifecycle-probe"))]
     crate::linux_whiteboard_lifecycle_probe::report_desktop_ipc_thread()?;
     Config::ensure_loaded();
+    #[cfg(windows)]
+    if crate::platform::windows::is_on_trial() {
+        // Nobody else reaches this server, and nobody can hinder it by taking the name of a pipe.
+        readiness.send(Ok(controller)).ok();
+        crate::server::shutdown_token().cancelled().await;
+        return Ok(());
+    }
     let main = match prepare_main_ipc().await {
         Ok(main) => main,
         Err(err) => {

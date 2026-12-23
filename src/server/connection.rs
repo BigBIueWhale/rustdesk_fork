@@ -4953,8 +4953,8 @@ pub struct Connection {
     voice_call_generation: i64,
     voice_call_input: Option<audio_service::VoiceCallInputLease>,
     options_in_login: Option<OptionMessage>,
-    /// The viewer has asked for files or a terminal with administrator rights.
-    #[cfg(windows)]
+    /// The viewer has asked for files or a terminal with administrator rights, which only Windows knows.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     wants_administrator: bool,
     /// Whether it has got them, or why not.
     #[cfg(windows)]
@@ -6612,7 +6612,7 @@ impl Connection {
             voice_call_generation: 0,
             voice_call_input: None,
             options_in_login: None,
-            #[cfg(windows)]
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             wants_administrator: false,
             #[cfg(windows)]
             administrator: Err(String::new()),
@@ -8748,6 +8748,7 @@ impl Connection {
             is_file_transfer: self.file_transfer.is_some(),
             is_view_camera: self.view_camera,
             is_terminal: self.terminal,
+            only_shown: self.is_only_shown(),
             port_forward: self.port_forward_address.clone(),
             conn_type: cm_conn_type,
             peer_id,
@@ -8773,18 +8774,19 @@ impl Connection {
         }
     }
 
-    /// The files or the terminal of this session have them.
-    fn has_administrator_rights(&self) -> bool {
-        #[cfg(windows)]
-        return self.administrator.is_ok();
-        #[cfg(not(windows))]
+    /// Whether the connection manager has no say in this session: files with administrator rights, and every terminal
+    /// that was asked for with them. Whether that terminal gets them can still change after the manager was told.
+    fn is_only_shown(&self) -> bool {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        return self.administrator_files.is_some() || self.terminal && self.wants_administrator;
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         false
     }
 
     #[inline]
     async fn send_to_cm(&mut self, data: ipc::Data) -> bool {
         // Whoever can hold up the manager must not hold up this session.
-        if self.has_administrator_rights() {
+        if self.is_only_shown() {
             if self.tx_to_cm.try_send(data).is_err() {
                 log::debug!("#{}: the connection manager misses something about this session", self.inner.id());
             }
@@ -9295,7 +9297,7 @@ impl Connection {
                 let session_id = crate::platform::get_current_process_session_id().unwrap_or_default();
                 self.administrator = crate::platform::check_administrator_rights(session_id);
             }
-            let only_shows = self.has_administrator_rights();
+            let only_shows = self.is_only_shown();
             let without_cm = if self.administrator_files.is_some() {
                 WithoutCm::GoesOn(None)
             } else if self.file_transfer.is_some() {
@@ -14284,14 +14286,17 @@ mod cm_startup_lifecycle_tests {
         }
     }
 
+    const ONLY_SHOWN: i32 = 6_300_009;
+
     struct Manager(ipc::ConnectionTmpl<tokio::net::UnixStream>);
 
     impl Manager {
         async fn hears(&mut self) -> String {
             let data = time::timeout(Duration::from_secs(10), self.0.next()).await;
             match data.expect("the manager hears nothing").unwrap().unwrap() {
-                ipc::Data::Login { id, .. } => {
+                ipc::Data::Login { id, only_shown, .. } => {
                     self.0.send(&ipc::Data::CmReady).await.unwrap();
+                    assert_eq!(only_shown, id == ONLY_SHOWN);
                     format!("login {id}")
                 }
                 ipc::Data::ClipboardFileEnabled(enabled) => format!("files {enabled}"),
@@ -14309,6 +14314,7 @@ mod cm_startup_lifecycle_tests {
             is_file_transfer: false,
             is_view_camera: false,
             is_terminal: false,
+            only_shown: id == ONLY_SHOWN,
             peer_id: String::new(),
             name: String::new(),
             authorized: true,
@@ -14370,7 +14376,7 @@ mod cm_startup_lifecycle_tests {
     /// The manager shows the session, but the programs of the user can reach into it.
     #[tokio::test]
     async fn files_with_administrator_rights_never_pass_the_connection_manager() {
-        const ID: i32 = 6_300_009;
+        const ID: i32 = ONLY_SHOWN;
         let (mut conn, _mailboxes, _viewer) = session_type_tests::connection(ID).await;
         conn.file_transfer = Some((String::new(), false));
         conn.authorized = true;
@@ -14392,11 +14398,28 @@ mod cm_startup_lifecycle_tests {
         assert_eq!(process.hears().await, format!("login {ID}"));
         let heard = time::timeout(Duration::from_secs(5), process.0.next()).await.unwrap();
         assert!(matches!(heard, Ok(Some(ipc::Data::AuthorizedFS { fs: ipc::FS::WriteTick, .. }))));
-        assert!(matches!(manager.rx_to_cm.recv().await, Some(ipc::Data::Login { .. })));
+        assert!(matches!(manager.rx_to_cm.recv().await, Some(ipc::Data::Login { only_shown: true, .. })));
         assert!(manager.rx_to_cm.try_recv().is_err(), "the manager has got a file command");
 
         drop(conn);
         assert_eq!(process.hears().await, "end");
+    }
+
+    /// The button of the manager works in every session except those in which nothing listens to it.
+    #[tokio::test]
+    async fn the_manager_only_shows_a_terminal_that_was_asked_for_with_administrator_rights() {
+        // Files for which these rights were refused go through the manager, which can end them.
+        for (id, terminal, asked) in [(6_300_011, true, false), (6_300_012, true, true), (6_300_013, false, true)] {
+            let (mut conn, _mailboxes, _viewer) = session_type_tests::connection(id).await;
+            conn.terminal = terminal;
+            conn.file_transfer = (!terminal).then(|| (String::new(), false));
+            conn.wants_administrator = asked;
+            // Whether it has got them does not matter: the answer can come after the login.
+            let mut manager = conn.start_cm_ipc_para.take().unwrap();
+            conn.try_start_cm("peer".to_owned(), "name".to_owned(), true).await;
+            let Some(ipc::Data::Login { only_shown, .. }) = manager.rx_to_cm.recv().await else { panic!("no login") };
+            assert_eq!(only_shown, terminal && asked);
+        }
     }
 
     #[tokio::test]

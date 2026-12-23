@@ -450,6 +450,8 @@ pub struct Client {
     pub is_file_transfer: bool,
     pub is_view_camera: bool,
     pub is_terminal: bool,
+    /// The session ignores what comes from here, so there is no button that would end it.
+    pub only_shown: bool,
     pub port_forward: String,
     pub conn_type: ipc::CmAuthConnType,
     pub name: String,
@@ -1168,6 +1170,7 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
         is_file_transfer: bool,
         is_view_camera: bool,
         is_terminal: bool,
+        only_shown: bool,
         port_forward: String,
         conn_type: ipc::CmAuthConnType,
         peer_id: String,
@@ -1191,6 +1194,7 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
             is_file_transfer,
             is_view_camera,
             is_terminal,
+            only_shown,
             port_forward,
             conn_type,
             name,
@@ -1512,7 +1516,7 @@ where
                                 break;
                             }
                             match data {
-                                Data::Login{id, is_file_transfer, is_view_camera, is_terminal, port_forward, conn_type, peer_id, name, authorized, connected_at, keyboard, clipboard, audio, file, file_transfer_enabled: _file_transfer_enabled, privacy_mode, cm_auth_token} => {
+                                Data::Login{id, is_file_transfer, is_view_camera, is_terminal, only_shown, port_forward, conn_type, peer_id, name, authorized, connected_at, keyboard, clipboard, audio, file, file_transfer_enabled: _file_transfer_enabled, privacy_mode, cm_auth_token} => {
                                     log::debug!("conn_id: {}", id);
                                     if self.client_owner.is_some() {
                                         log::warn!(
@@ -1590,6 +1594,7 @@ where
                                         is_file_transfer,
                                         is_view_camera,
                                         is_terminal,
+                                        only_shown,
                                         port_forward,
                                         conn_type,
                                         peer_id,
@@ -2359,6 +2364,7 @@ pub async fn start_listen<T: InvokeUiCM>(
                 is_file_transfer,
                 is_view_camera,
                 is_terminal,
+                only_shown,
                 port_forward,
                 conn_type,
                 peer_id,
@@ -2408,6 +2414,7 @@ pub async fn start_listen<T: InvokeUiCM>(
                     is_file_transfer,
                     is_view_camera,
                     is_terminal,
+                    only_shown,
                     port_forward,
                     conn_type,
                     peer_id,
@@ -3934,6 +3941,7 @@ mod tests {
             is_file_transfer: file,
             is_view_camera: conn_type == ipc::CmAuthConnType::ViewCamera,
             is_terminal: conn_type == ipc::CmAuthConnType::Terminal,
+            only_shown: false,
             port_forward: if conn_type == ipc::CmAuthConnType::PortForward {
                 "127.0.0.1:1".to_owned()
             } else {
@@ -6024,6 +6032,7 @@ mod tests {
                 false,
                 false,
                 false,
+                false,
                 String::new(),
                 ipc::CmAuthConnType::Remote,
                 "peer".to_owned(),
@@ -7446,6 +7455,7 @@ mod tests {
             is_file_transfer: false,
             is_view_camera: false,
             is_terminal: false,
+            only_shown: false,
             peer_id: "peer".to_owned(),
             name: "owner".to_owned(),
             authorized: true,
@@ -7489,6 +7499,7 @@ mod tests {
             is_file_transfer: false,
             is_view_camera: false,
             is_terminal: false,
+            only_shown: false,
             port_forward: String::new(),
             conn_type: ipc::CmAuthConnType::Remote,
             name: "owner".to_owned(),
@@ -7543,6 +7554,7 @@ mod tests {
             is_file_transfer: false,
             is_view_camera: false,
             is_terminal: false,
+            only_shown: false,
             port_forward: String::new(),
             conn_type: ipc::CmAuthConnType::Remote,
             name: "owner".to_owned(),

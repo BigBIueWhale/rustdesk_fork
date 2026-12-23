@@ -2172,6 +2172,8 @@ pub enum Data {
         is_file_transfer: bool,
         is_view_camera: bool,
         is_terminal: bool,
+        /// The manager has no say in this session: whatever it sends is ignored.
+        only_shown: bool,
         peer_id: String,
         name: String,
         authorized: bool,

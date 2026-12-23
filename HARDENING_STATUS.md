@@ -707,7 +707,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - The file manager and the terminal can have the administrator rights of the logged-on user, if the owner chooses that in the viewer. The
   service takes them from his logon, so nobody has to answer at the computer. A process of its own gets them, never the connection manager,
   because the other programs of the user can reach into that. The manager only shows such a session: it can neither answer for the process nor
-  end the session, or a program there could keep the owner out for good. The
+  end the session, or a program there could keep the owner out for good. In place of its button it says so. This goes for every terminal
+  that was asked for with these rights, also if it did not get them. The
   process takes neither the variables, the PowerShell profile, the history nor the modules of the user, and behind a link of his it changes
   only what he can change himself. It gets no rights if another program may have made the drives of this logon. A user without these rights
   keeps his own, and the viewer says why. (used, also with the server killed in the middle of a copy and with traps in the profile of the
@@ -736,7 +737,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 **Open.** In this order:
 
-1. Not tried yet: sound to the Windows computer, recording on it, unplugging the last monitor, two Windows computers with each other, Windows 10,
+1. Not tried yet: sound to the Windows computer, recording on it, unplugging the last monitor, Windows 10,
    and a real graphics card.
 2. Two builds from the same source, to compare them.
 3. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the

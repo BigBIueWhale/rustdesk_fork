@@ -9,7 +9,7 @@ use crate::{
     admit_peer_message, copied_files, dropped_files,
     copied_files::{MAX_LONG_PATH_UNITS, MAX_PATH_UNITS},
     exchange::{
-        descriptor_format_id, write_long_paths, FILE_CONTENTS_FORMAT, FILE_GROUP_DESCRIPTOR_FORMAT, LONG_PATHS_FORMAT_ID,
+        descriptor_format_id, write_long_paths, FILE_CONTENTS_FORMAT, FILE_GROUP_DESCRIPTOR_FORMAT, LONG_PATHS_FORMAT_ID, SAME_LIST_FOR,
     },
     paste_names::{adapt_descriptor_names, ToldNames},
     read_ahead::{listed_sizes, Pastes, Request, Step},
@@ -681,19 +681,26 @@ lazy_static::lazy_static! {
 struct Listed {
     /// Which copy it was, or 0 if Windows does not say.
     copy: u32,
+    /// When it has last asked for the list or for a piece of a file.
+    asked: Instant,
     /// The paths that have no room in the usual list, if the connection has asked for them, with the places of their files.
     takes_long_paths: bool,
     long_paths: Vec<(usize, Vec<u16>)>,
 }
 
 impl Listed {
-    /// Returns whether a connection has asked the same before. Then it gets the same list, even if something in the copied
-    /// folders has changed: each file keeps its place for a paste that still goes on, and an answer that comes late is right for
-    /// the next question too.
-    fn is_asked(all: &mut HashMap<i32, Listed>, conn_id: i32, takes_long_paths: bool, copy: u32) -> bool {
-        let is_same = |last: &Listed| copy != 0 && last.copy == copy && last.takes_long_paths == takes_long_paths;
-        if all.get(&conn_id).map_or(false, is_same) { return true; }
-        all.insert(conn_id, Listed { copy, takes_long_paths, long_paths: Vec::new() });
+    /// Returns whether a connection has asked the same not long before. Then it gets the same list, even if something in the
+    /// copied folders has changed: each file keeps its place for a paste that still goes on, and an answer that comes late is
+    /// right for the next question too.
+    fn is_asked(all: &mut HashMap<i32, Listed>, conn_id: i32, takes_long_paths: bool, copy: u32, now: Instant) -> bool {
+        if let Some(last) = all.get_mut(&conn_id) {
+            let is_recent = now.saturating_duration_since(last.asked) <= SAME_LIST_FOR;
+            if copy != 0 && last.copy == copy && last.takes_long_paths == takes_long_paths && is_recent {
+                last.asked = now;
+                return true;
+            }
+        }
+        all.insert(conn_id, Listed { copy, asked: now, takes_long_paths, long_paths: Vec::new() });
         false
     }
 }
@@ -893,7 +900,7 @@ pub fn server_clip_file(
             let takes_long_paths = requested_format_id == LONG_PATHS_FORMAT_ID;
             let usual = || crate::route_exchange(conn_id)?.lock().unwrap().announced_format_id();
             let requested_format_id = if takes_long_paths { usual() } else { None }.unwrap_or(requested_format_id);
-            let is_repeated = Listed::is_asked(&mut LISTED.lock().unwrap(), conn_id, takes_long_paths, copy_number());
+            let is_repeated = Listed::is_asked(&mut LISTED.lock().unwrap(), conn_id, takes_long_paths, copy_number(), Instant::now());
             ret = server_format_data_request(context, conn_id, requested_format_id, is_repeated);
             tell_left_out(conn_id, true);
             log::debug!(
@@ -956,6 +963,7 @@ pub fn server_clip_file(
             clip_data_id,
         } => {
             log::debug!("server_file_contents_request called");
+            if let Some(listed) = LISTED.lock().unwrap().get_mut(&conn_id) { listed.asked = Instant::now(); }
             tell_left_out(conn_id, false);
             ret = server_file_contents_request(
                 context,
@@ -1586,13 +1594,17 @@ mod tests {
     #[test]
     fn a_list_is_made_anew_only_for_another_copy_or_another_question() {
         let mut all = HashMap::new();
-        for (conn_id, takes_long_paths, copy, is_repeated) in [
-            (1, true, 5, false), (1, true, 5, true), (2, true, 5, false), (1, false, 5, false), (1, false, 5, true), (1, false, 6, false),
+        let begin = Instant::now();
+        for (second, conn_id, takes_long_paths, copy, is_repeated) in [
+            (0, 1, true, 5, false), (0, 1, true, 5, true), (0, 2, true, 5, false), (0, 1, false, 5, false), (0, 1, false, 6, false),
+            // Each question renews the pause. After it, a file that was put into the folder comes along.
+            (100, 1, false, 6, true), (200, 1, false, 6, true), (321, 1, false, 6, false), (321, 1, false, 6, true),
             // Windows does not say which copy it is.
-            (1, false, 0, false), (1, false, 0, false),
+            (321, 1, false, 0, false), (321, 1, false, 0, false),
         ] {
-            let was_asked = Listed::is_asked(&mut all, conn_id, takes_long_paths, copy);
-            assert_eq!(was_asked, is_repeated, "{conn_id} {takes_long_paths} {copy}");
+            let now = begin + std::time::Duration::from_secs(second);
+            let was_asked = Listed::is_asked(&mut all, conn_id, takes_long_paths, copy, now);
+            assert_eq!(was_asked, is_repeated, "{second} {conn_id} {takes_long_paths} {copy}");
             if was_asked { assert_eq!(all[&conn_id].long_paths.len(), 1, "the paths are lost"); }
             all.get_mut(&conn_id).unwrap().long_paths = vec![(0, vec![])];
         }
@@ -1627,7 +1639,7 @@ mod tests {
         block.extend([0, 0]);
 
         let mut places: Vec<String> = Vec::new();
-        assert!(!Listed::is_asked(&mut LISTED.lock().unwrap(), ID, true, 1));
+        assert!(!Listed::is_asked(&mut LISTED.lock().unwrap(), ID, true, 1, Instant::now()));
         let list = &mut places as *mut Vec<String>;
         let listed = unsafe { list_copied_files(ID as _, block.as_ptr().cast(), block.len(), list.cast(), add) };
         let long_paths = LISTED.lock().unwrap().remove(&ID).unwrap().long_paths;

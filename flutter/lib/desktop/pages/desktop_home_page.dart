@@ -53,6 +53,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   bool get _mayRecommendPassword =>
       bind.mainGetLocalOption(key: _passwordTip) != 'N';
   late final ServerStatusRefreshLoop _statusRefreshLoop;
+  late final AppLifecycleListener _visibility;
   bool isCardClosed = false;
 
   final RxBool _editHover = false.obs;
@@ -524,6 +525,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     super.initState();
     _statusRefreshLoop = ServerStatusRefreshLoop(
       interval: const Duration(seconds: 1),
+      isNeeded: () => canBeSeen,
       refresh: _refreshStatus,
       onError: (error, stackTrace) => debugPrintStack(
         label: 'Desktop home status refresh failed: $error',
@@ -531,6 +533,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       ),
     );
     _statusRefreshLoop.start();
+    _visibility = wakeWhenVisible(_statusRefreshLoop);
     Get.put<RxBool>(svcStopped, tag: 'stop-service');
     rustDeskWinManager.registerActiveWindowListener(onActiveWindowChanged);
 
@@ -657,6 +660,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     _leftPaneScrollController.dispose();
     _uniLinksSubscription?.cancel();
     Get.delete<RxBool>(tag: 'stop-service');
+    _visibility.dispose();
     unawaited(_statusRefreshLoop.close());
     super.dispose();
   }

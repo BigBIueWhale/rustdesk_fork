@@ -654,7 +654,9 @@ pub fn core_main() -> Option<Vec<String>> {
                     vec!["--tray"],
                     std::iter::empty::<(&str, &str)>(),
                 ) {
-                    Ok(child) => crate::server::CHILD_PROCESS.lock().unwrap().push(child),
+                    Ok(child) => {
+                        crate::platform::linux::own_child::OwnChild::new(child);
+                    }
                     Err(error) => log::error!("Failed to start user-session tray: {error}"),
                 }
             }

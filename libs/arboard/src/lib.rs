@@ -527,8 +527,9 @@ mod tests {
 				move || {
 					thread::sleep(Duration::from_millis(100));
 					let mut ctx = Clipboard::new().unwrap();
-					ctx.set_text("replacement text".to_owned()).unwrap();
+					// Before it is done: the other one can wake up before this thread goes on.
 					was_replaced.store(true, atomic::Ordering::Release);
+					ctx.set_text("replacement text".to_owned()).unwrap();
 				}
 			});
 

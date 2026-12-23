@@ -139,6 +139,11 @@ pub(super) fn replace(mut former: Former, package: InstallerPackage<'_>, silent:
 }
 
 fn replace_without_asking(former: &mut Former, package: InstallerPackage<'_>) -> Result<u32, String> {
+    require_what_the_former_package_needs(former).map_err(|err| {
+        // The terminal does not show what setup prints.
+        report("ERROR", &err).map_err(|err| eprintln!("{err}")).ok();
+        err
+    })?;
     let folder = create_staging_dir()?.keep();
     let prepared = prepare(&folder, former, package).and_then(|_| start_update_service(&folder));
     if let Err(err) = prepared {
@@ -152,6 +157,24 @@ fn replace_without_asking(former: &mut Former, package: InstallerPackage<'_>) ->
         .map_err(|err| format!("the update did not finish, and goes on when Windows starts: {err}"))?;
     let code = result.strip_prefix(REPLACED).and_then(|code| code.parse().ok());
     code.ok_or(result)
+}
+
+/// The package of hardened.5 fails when it cannot ask the firewall for its rules, and those before did not mind.
+fn require_what_the_former_package_needs(former: &Former) -> Result<(), String> {
+    let has_package = kept_package(FIRST_RELEASES).is_some();
+    if former.number != 5 || !has_package || service_state(w!("mpssvc")) == Some(SERVICE_RUNNING) {
+        return Ok(());
+    }
+    Err("RustDesk was not updated, and the installed 1.4.7-hardened.5 goes on running. Windows cannot remove it while the \
+         service Windows Defender Firewall is switched off. Switch it on, restart Windows, and start setup again."
+        .to_owned())
+}
+
+/// In the event log of Windows, where the release notes tell the owner to look.
+fn report(kind: &str, text: &str) -> Result<(), String> {
+    let text = text.replace(['"', '\r', '\n'], " ");
+    let event = format!("/L APPLICATION /SO \"RustDesk Update\" /ID 1 /T {kind} /D \"{text}\"");
+    run_system_program("eventcreate.exe", &event)
 }
 
 fn prepare(folder: &Path, former: &mut Former, package: InstallerPackage<'_>) -> Result<(), String> {
@@ -401,10 +424,9 @@ impl Update {
                 ("INFORMATION", "RustDesk was updated. Restart Windows to finish the installation.".to_owned())
             }
             Some(_) => ("INFORMATION", "RustDesk was updated.".to_owned()),
-            None => ("ERROR", result.replace(['"', '\r', '\n'], " ")),
+            None => ("ERROR", result.to_owned()),
         };
-        let event = format!("/L APPLICATION /SO \"RustDesk Update\" /ID 1 /T {kind} /D \"{text}\"");
-        self.attempt(run_system_program("eventcreate.exe", &event));
+        self.attempt(report(kind, &text));
         self.attempt(write_file(&self.folder.join(RESULT), result.as_bytes()));
         self.attempt(write_everything(&former.folder));
         if let Some(service) = open_service(UPDATE_SERVICE) {

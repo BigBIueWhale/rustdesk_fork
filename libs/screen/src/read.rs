@@ -282,14 +282,34 @@ pub fn pointer(plane: &Plane, buffers: &[OwnedFd], target: &mut Vec<u8>) -> io::
     if !rows.red_first {
         swap_red_and_blue(target);
     }
-    // Compositors multiply the colours with the alpha, and the viewer expects that they are not.
-    for pixel in target.chunks_exact_mut(4) {
+    plain_colors(target);
+    Ok(())
+}
+
+/// Compositors and X servers keep the colours of a pointer multiplied with its alpha. The viewer expects that they are not.
+pub fn plain_colors(rgba: &mut [u8]) {
+    for pixel in rgba.chunks_exact_mut(4) {
         let alpha = u32::from(pixel[3]);
         if alpha != 0 && alpha != 255 {
             for color in &mut pixel[..3] {
-                *color = (u32::from(*color) * 255 / alpha).min(255) as u8;
+                *color = ((u32::from(*color) * 255 + alpha / 2) / alpha).min(255) as u8;
             }
         }
     }
-    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn plain_colors_give_the_former_ones_when_multiplied_again() {
+        for alpha in 0..=255 {
+            for color in 0..=alpha {
+                let mut pixel = [color, 0, alpha, alpha];
+                super::plain_colors(&mut pixel);
+                let again = |plain: u8| ((u32::from(plain) * u32::from(alpha) + 127) / 255) as u8;
+                assert_eq!([again(pixel[0]), again(pixel[1]), again(pixel[2])], [color, 0, alpha]);
+                assert_eq!(pixel[3], alpha);
+            }
+        }
+    }
 }

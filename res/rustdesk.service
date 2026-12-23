@@ -43,8 +43,9 @@ OOMPolicy=continue
 Restart=always
 RestartSec=2
 # systemd keeps the port open while the service starts again, so whoever connects
-# then waits, and no other program can take the port.
-FileDescriptorStoreMax=1
+# then waits, and no other program can take the port. There are two of them until
+# somebody has logged in on a newly chosen one.
+FileDescriptorStoreMax=2
 # The loop that looks after the server process has hung.
 WatchdogSec=5min
 WatchdogSignal=SIGKILL

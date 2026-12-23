@@ -3,6 +3,7 @@ import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/peer_credential_badge.dart';
 import 'package:flutter_hbb/common/widgets/popup_menu_position.dart';
 import 'package:flutter_hbb/common/widgets/rdp_port_field.dart';
+import 'package:flutter_hbb/common/widgets/wake_dialog.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -503,6 +504,30 @@ abstract class BasePeerCard extends StatelessWidget {
     );
   }
 
+  /// Only for a computer that has named its network cards. A phone does not sleep like that.
+  @protected
+  Future<List<MenuEntryBase<String>>> _wakeActions(BuildContext context) async {
+    final WakeReadiness readiness;
+    try {
+      readiness =
+          WakeReadiness.decode(await bind.mainWakeReadiness(id: peer.id));
+    } catch (error) {
+      debugPrint('Whether the computer can be woken is not known: $error');
+      return [];
+    }
+    if (readiness.cards == 0) return [];
+    return [
+      MenuEntryButton<String>(
+        childBuilder: (TextStyle? style) =>
+            Text(translate('Wake up'), style: style),
+        proc: () => showWakeDialog(
+            peer, readiness, () => connectInPeerTab(context, peer, tab)),
+        padding: menuPadding,
+        dismissOnClicked: true,
+      )
+    ];
+  }
+
   @protected
   MenuEntryBase<String> _transferFileAction(BuildContext context) {
     return _connectCommonAction(
@@ -763,6 +788,7 @@ class RecentPeerCard extends BasePeerCard {
       _transferFileAction(context),
       _viewCameraAction(context),
       _terminalAction(context),
+      ...await _wakeActions(context),
     ];
 
     final List favs = (await bind.mainGetFav()).toList();
@@ -816,6 +842,7 @@ class FavoritePeerCard extends BasePeerCard {
       _transferFileAction(context),
       _viewCameraAction(context),
       _terminalAction(context),
+      ...await _wakeActions(context),
     ];
 
     if (isDesktop && peer.platform != kPeerPlatformAndroid) {

@@ -53,6 +53,8 @@ may succeed. Any other failure is a real one.
 
 Run anything that may queue detached. The source is checked before the wait and
 again as soon as the run is admitted, and the run refuses if it changed in between.
+Whatever else is certain by then, such as an artifact that does not belong to the commit,
+is refused before the wait as well. Only downloads and caches are looked at afterwards.
 The guest gets the files of the commit, so you can go on in the worktree. A run ends
 with 0 if everything in it passed. If not, it shows the end of the output and names the
 file with all of it.
@@ -60,13 +62,13 @@ file with all of it.
 ## Several worktrees
 
 Worktrees of one repository share the downloads and the caches. As soon as there is more than one, only the main
-one on `master` downloads, and it runs only what has been pushed. Every other one (a "lane") has a detached HEAD
+one on `master` downloads. Every other one (a "lane") has a detached HEAD
 and runs its own commit, landed or not, through the same command. The inputs (`online/`, `.harness-state/`) are
 in the folder for everything large; `python3 -I -S scripts/vm-transient-storage.py inputs` prints it.
 `VERIFIER_VM_SOURCE=admitted` in its output records the exact commit, the tree and
 whether the commit has landed. Builds publish to `vm/artifacts/<kind>/<commit>/`
-in the folder for everything large; the tests of the Linux service read that cache and accept only artifacts of landed
-commits. Each kind keeps 16 builds. A new one takes the place of the oldest that no run holds
+in the folder for everything large; the tests of the Linux service read that cache and accept only an artifact of the
+same sources as the commit that is checked out. Each kind keeps 16 builds. A new one takes the place of the oldest that no run holds
 ([vm-artifact-cache.py](./vm-artifact-cache.py)). A lane
 never writes the shared boot cache.
 

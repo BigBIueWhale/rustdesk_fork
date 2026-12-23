@@ -23,6 +23,8 @@ use super::{
 use anyhow::{anyhow, Result};
 use serde_derive::{Deserialize, Serialize};
 use sodiumoxide::base64;
+#[cfg(any(windows, test))]
+use std::path::Path;
 use std::{convert::TryInto, io, path::PathBuf};
 
 /// What the copy is for.
@@ -93,6 +95,24 @@ fn read() -> Option<Needed> {
     needed
         .map_err(|err| log::error!("The password in '{}' is of no use: {err}", file.display()))
         .ok()
+}
+
+/// What this release and older ones have made of damaged settings, and what a crash has left of unfinished ones.
+#[cfg(any(windows, test))]
+fn former_copies(settings: &Path) -> Vec<PathBuf> {
+    let (Some(folder), Some(name)) = (settings.parent(), settings.file_name().and_then(|name| name.to_str())) else {
+        return Vec::new();
+    };
+    let mut begins = vec![format!("{name}.corrupt."), format!(".{name}.tmp.")];
+    begins.extend(super::config_recovery_file_name(settings, 0).ok().and_then(|name| {
+        Some(name.strip_suffix('0')?.to_owned())
+    }));
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let is_copy = |entry: &std::fs::DirEntry| {
+        let name = entry.file_name();
+        name.to_str().map_or(false, |name| begins.iter().any(|begin| name.starts_with(begin.as_str())))
+    };
+    entries.filter(is_copy).map(|entry| entry.path()).collect()
 }
 
 fn write(needed: &Needed) -> Result<()> {
@@ -230,8 +250,41 @@ impl Config {
         // As with every change, the copy goes first.
         next.store_result_without(Some(&file()))?;
         *config = next;
+        drop(config);
         advance_permanent_password_credential_generation(&mut generation);
+        Self::publish_permanent_password_state(&generation);
         Ok(true)
+    }
+
+    /// Whether the settings of this account hold a password of this computer, in whatever state, or what older
+    /// releases have left of them.
+    #[cfg(any(windows, test))]
+    pub fn keeps_password() -> bool {
+        let is_kept = |config: &Self| !config.password.is_empty() || !config.password_prs.is_empty();
+        is_kept(&CONFIG.read().unwrap())
+            || is_kept(&read_config_view::<Config>(&Self::file()).unwrap_or_default())
+            || file().exists()
+            || !former_copies(&Self::file()).is_empty()
+    }
+
+    /// Removes the password from the settings of this account, for the case that the service of the computer has
+    /// it. Every program of the user can read them here, and whoever has the password gets the whole computer.
+    #[cfg(any(windows, test))]
+    pub fn forget_password_of_service() -> crate::ResultType<()> {
+        let mut generation = PERMANENT_PASSWORD_CREDENTIAL_GENERATION.write().unwrap();
+        let mut config = CONFIG.write().unwrap();
+        let mut next = config.clone();
+        next.password.clear();
+        next.password_prs.clear();
+        next.store_result_without(Some(&file()))?;
+        *config = next;
+        drop(config);
+        advance_permanent_password_credential_generation(&mut generation);
+        Self::publish_permanent_password_state(&generation);
+        for copy in former_copies(&Self::file()) {
+            std::fs::remove_file(&copy).map_err(|err| anyhow!("'{}' stays: {err}", copy.display()))?;
+        }
+        Ok(())
     }
 
     /// Makes the settings and the copy say the same again after damage or a crash. Only the process
@@ -478,7 +531,9 @@ pub(super) mod tests {
             set("password of a release that was removed");
             Config::set_public_ports(&[4443]).unwrap();
             fs::write(&former_options, "damaged").unwrap();
+            let news = Config::watch_permanent_password_state();
             assert!(Config::take_former_settings(&folder).unwrap());
+            assert!(news.has_changed().unwrap());
             assert_eq!(after_restart(), prs("former password"));
             assert_eq!(Config::public_ports(), [DIRECT_PORT as u16]);
             assert_eq!(Config::get_option("allow-auto-disconnect"), "Y");
@@ -492,6 +547,50 @@ pub(super) mod tests {
             assert_eq!(after_restart(), prs("former password"));
             fs::remove_dir_all(&folder).unwrap();
             *CONFIG2.write().unwrap() = before;
+        });
+    }
+
+    #[test]
+    fn the_password_of_the_service_leaves_the_settings_of_the_user() {
+        with_empty_settings(|settings| {
+            let folder = settings.parent().unwrap();
+            let name = settings.file_name().unwrap().to_str().unwrap();
+            let read_all = || {
+                let files = fs::read_dir(folder).unwrap().flatten().filter(|entry| entry.path().is_file());
+                files.map(|entry| fs::read_to_string(entry.path()).unwrap_or_default()).collect::<String>()
+            };
+            // Other tests damage these settings.
+            for copy in former_copies(settings) {
+                fs::remove_file(copy).unwrap();
+            }
+            assert!(!Config::keeps_password());
+            set("the password of the computer");
+            let sealed = CONFIG.read().unwrap().password_prs.clone();
+            let copies = [
+                format!("{name}.corrupt.1783200000"),
+                format!(".{name}.tmp.4711.1783200000.0"),
+                super::super::config_recovery_file_name(settings, 1_783_200_000).unwrap(),
+            ];
+            let other = folder.join(format!("{name}-of-somebody-else"));
+            fs::write(&other, "stays").unwrap();
+            for copy in &copies {
+                fs::copy(settings, folder.join(copy)).unwrap();
+            }
+            CONFIG.write().unwrap().salt = "stays as well".to_owned();
+            assert!(Config::keeps_password() && read_all().contains(&sealed));
+
+            Config::forget_password_of_service().unwrap();
+            assert!(!Config::keeps_password() && !read_all().contains(&sealed), "{}", read_all());
+            assert_eq!(after_restart(), None);
+            assert_eq!(CONFIG.read().unwrap().salt, "stays as well");
+            assert_eq!(fs::read_to_string(&other).unwrap(), "stays");
+            fs::remove_file(other).unwrap();
+
+            // Another program of the same account may still know it, and store it again.
+            fs::write(settings, format!("password_prs = '{sealed}'")).unwrap();
+            assert!(Config::keeps_password());
+            Config::forget_password_of_service().unwrap();
+            assert!(!Config::keeps_password());
         });
     }
 

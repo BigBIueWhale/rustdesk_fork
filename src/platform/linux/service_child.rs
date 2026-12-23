@@ -456,7 +456,11 @@ mod tests {
             assert_eq!(states.try_recv().unwrap(), (PRS.to_owned(), false));
         }
         let runtime = hbb_common::tokio::runtime::Runtime::new().unwrap();
-        assert!(runtime.block_on(connections::Passed::open()).is_ok());
+        assert!(runtime.block_on(async { connections::Passed::open() }).is_ok());
+        let news = async {
+            hbb_common::timeout(1000, crate::direct_service::door::NEWS.notified()).await
+        };
+        runtime.block_on(news).expect("the accept loop hears of the port");
         // Without the other end, the child would end this process.
         std::mem::forget(root);
     }

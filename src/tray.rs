@@ -54,9 +54,6 @@ pub fn start_tray() {
         }
     }
 
-    #[cfg(target_os = "linux")]
-    crate::server::check_zombie();
-
     allow_err!(make_tray());
 }
 
@@ -169,7 +166,7 @@ fn make_tray() -> hbb_common::ResultType<()> {
             // R-X6: the D-Bus IPC (org.rustdesk.rustdesk NewConnection) is excised — open a fresh
             // instance directly rather than forwarding to a running one over the session bus.
             if let Ok(task) = crate::run_me::<&str>(vec![]) {
-                crate::server::CHILD_PROCESS.lock().unwrap().push(task);
+                crate::platform::linux::own_child::OwnChild::new(task);
             }
         }
     };

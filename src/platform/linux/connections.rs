@@ -248,6 +248,7 @@ pub(super) fn take_channel(link: BorrowedFd) -> ResultType<()> {
 /// In the child: how it is with the public port.
 pub(super) fn note_port_state(state: DoorState) {
     PORT_STATE.store(state as u8, Ordering::Relaxed);
+    crate::direct_service::door::NEWS.notify_one();
 }
 
 /// In the child: the connections that the service has accepted for it.
@@ -255,15 +256,8 @@ pub(crate) struct Passed(AsyncFd<Arc<Socket>>);
 
 impl Passed {
     /// Says why there are none, if the service could not open the port.
-    pub(crate) async fn open() -> io::Result<Self> {
+    pub(crate) fn open() -> io::Result<Self> {
         let is = |state| PORT_STATE.load(Ordering::Relaxed) == state as u8;
-        // The first password arrives here a moment before the port that the service opens for it.
-        for _ in 0..20 {
-            if !is(DoorState::NoPassword) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
         if is(DoorState::Unavailable) {
             let text = "the service cannot open the port";
             return Err(io::Error::new(io::ErrorKind::AddrInUse, text));
@@ -273,6 +267,7 @@ impl Passed {
                 let channel = Arc::clone(channel);
                 Ok(Self(AsyncFd::with_interest(channel, Interest::READABLE)?))
             }
+            // The first password arrives a moment before the port that the service opens for it.
             _ => {
                 let text = "the service has not opened the port";
                 Err(io::Error::new(io::ErrorKind::NotFound, text))

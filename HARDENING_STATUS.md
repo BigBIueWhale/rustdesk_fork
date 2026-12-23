@@ -168,6 +168,13 @@ directions.
   new port, over a restart of the service and of the computer, with damaged settings, a taken port, open sessions, updates with
   a chosen port, and an older release and back; the same on Windows with `--port`, with its firewall, a taken port, a blocked one and a
   restart, but not in the window; on macOS it is a type check or less)
+- A sleeping computer can be woken: another computer of the owner in the same network sends the packet for him, after it has
+  checked its password, or the viewer does it itself at home. Computers name their network cards after each login, in the background, and
+  the viewer remembers eight at most. The helper opens no session and no window. All that the viewer chooses is which cards the packet
+  names, never where it goes. Nothing new listens. (used between three Debian computers: in the same network, and from another one through a
+  helper that was the router, with its password and later with one click, each time in 6 seconds; also with a helper of an older version,
+  with one that did not wake, and with one that had two ports open. The test played the network card, because the cards of QEMU do not wake
+  a computer. No real card, no phone; on Windows and macOS it is a type check or less)
 - The viewer takes an IPv4 or IPv6 address or a host name, each with or without a port. A name with addresses of both
   families is tried in turns, ten of them at most, so a network without IPv6 costs a quarter of a second. Looking up a
   name counts against the 18 seconds of a connection and ends with the session. A saved computer is found again however its
@@ -206,10 +213,10 @@ directions.
   Linux a program of the desktop's user can end that process as often as it likes, and so guess from the same computer much
   faster than the limit allows. The service has to keep the counts, for example in memory that it shares with each process.
 - The system's resolver may use UDP to look up a host name.
+- Nobody can tell whether a computer has heard the packet that wakes it, and the settings of its BIOS cannot be read. A viewer
+  finds a woken computer only at its saved address or name.
 - An open session finds its host again by the address that it was opened with. If the port has changed and somebody has logged in
   on the new one, a session of the old address does not come back after its next outage.
-- Until somebody has logged in on the new port, the former one is closed for a moment when the service starts again. systemd
-  keeps only the chosen one open meanwhile, so another program could take the former one.
 - On Linux, a window that was open during an update cannot change the port any more and does not name it. It says so.
 - On macOS only `sudo rustdesk --port` changes the port, and it cannot say whether the port is open. On Android the port is fixed.
 - If the system has no IPv6 yet when the port is opened, the port serves IPv4 only, and is opened again for both within a
@@ -273,6 +280,13 @@ control only. (tested on Linux; read elsewhere)
 - When the main monitor is unplugged or switched off, the next session begins with the one that is left. With a host up to `hardened.6`,
   which goes on naming the former one, the viewer asks for the first. (tested on Linux with displays that do not exist; not with real
   monitors)
+- While nobody is connected, the server process waits for events and does not look for them: a session, a new password or another port
+  counts at once, and it looks once a minute all the same, also while no password is set. With a password but without an open port it goes on
+  looking. On Windows and macOS it still looks once a second: the service of Windows counts that as a sign of life, and macOS does not tell of
+  every change. The Linux service looks at the desktop twice a second. It starts one process each time while the desktop is on the screen, and
+  some more without one or with xrdp. With Debian 12 and Xfce all processes together wake up ten times a second instead of 340. (used there:
+  after 25 minutes of rest, a restart of logind, another address, a clock that jumped by days, and sleep, the next session began within 0.7
+  seconds; elsewhere tested or compiled)
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
 - The window that shows the incoming sessions opens in the taskbar. It covers nothing and does not take the keyboard; a message
@@ -657,6 +671,9 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - If another program had the port before, the service keeps trying, and the main window says so.
 - The service puts the protection of its folder in `ProgramData` right at each start and does not trust a password file that
   another account could have put there. Its pipes are below a prefix that only administrators can create.
+- `hardened.1` also put the password into the settings of the user who had set it, where each of his programs can read it. As soon as the
+  service has the password, the programs of RustDesk that this user runs remove it there, and from what is left of damaged settings. For
+  another account that happens at its next logon. (tested) Whoever has read it before still knows it; only a new password helps against that.
 - Whether a local program is ours is decided by the names that the kernel gives, without opening its file.
 - An update that the owner starts in the RustDesk terminal goes on when the terminal ends with the service. (used) This needs a
   version that already has it, so it works from the second update on.
@@ -815,7 +832,7 @@ app over a dangerous button, and twenty crashes of the entry in a row.
 - When the screen got dim and bright again twice within five minutes, Android itself keeps it on for up to ten minutes, also
   after the session. (seen on 14, and read)
 - Not tried yet: a consent that is used only hours later, and crashes on another version than Android 14.
-- The service holds the processor awake all the time, also without a connection.
+- The service holds the processor awake all the time, also without a connection, although it has nothing to do then.
 - An app with hostile controls can hold the main thread for about 12 seconds for one key on Android 11 and 12.
 - The app counts a touch that another program makes, such as Android's service for remote control, as two fingers
   (`AccessibilityListener` in `flutter/lib/common.dart`). Whoever controls a phone and uses RustDesk on it to control a third
@@ -940,7 +957,6 @@ if it does not make the program much larger or easier to attack.
 | --- | --- |
 | A Windows computer without a monitor shows nothing | Back: ship the signed driver and use it only when there is no display. |
 | Video coding by the graphics hardware | Back: encoding first, decoding with the system's own decoders later. AV1 stays out. |
-| Wake on LAN | Back: the host tells its hardware address inside of the encrypted session. |
 | Using it on Windows without installation | Back as a portable viewer. |
 | A terminal with administrator rights on Windows | Back, with the user's own elevated token. |
 | Sending a stored system password by a click | Later. Only by a click, never by itself. |

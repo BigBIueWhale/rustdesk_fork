@@ -53,6 +53,8 @@ struct Session {
     pictures: i64,
     /// Of any pixel of the last picture.
     largest_error: u8,
+    is_key: bool,
+    size: usize,
 }
 
 impl Session {
@@ -61,7 +63,7 @@ impl Session {
         let encoder = VpxEncoder::new(EncoderCfg::VPX(config), false).unwrap();
         let format = encoder.yuvfmt();
         let data = vec![128u8; format.v + format.stride[2] * format.h / 2];
-        Self { encoder, decoder: VpxDecoder::new(VpxDecoderConfig { codec }).unwrap(), data, pictures: 0, largest_error: 0 }
+        Self { encoder, decoder: VpxDecoder::new(VpxDecoderConfig { codec }).unwrap(), data, pictures: 0, largest_error: 0, is_key: false, size: 0 }
     }
 
     /// The size of the frame and how much its picture is like the page from this line of pixels on, in dB. None: left out.
@@ -69,16 +71,22 @@ impl Session {
         self.send(page, from, None)
     }
 
-    /// The same page once more, when it rests.
+    /// The same page once more, after nothing has changed for a while.
     fn rest(&mut self, page: &Page, from: usize, bytes: usize) -> Option<(usize, f64)> {
-        self.send(page, from, Some(Part { quality: BR_BALANCED, bytes }))
+        self.pictures += 10;
+        self.send(page, from, Some(Part { quality: BR_BALANCED, bytes, is_still: true }))
+    }
+
+    fn is_unfinished(&self, quality: f32) -> bool {
+        self.encoder.is_unfinished(&Part { quality, bytes: 0, is_still: true }, (self.pictures + 10) * 33)
     }
 
     /// Until nothing is left to do. Returns how much the last picture is like the page.
     fn rest_long(&mut self, page: &Page, from: usize, quality: f32) -> Option<f64> {
         let mut likeness = None;
-        while self.encoder.is_unfinished(quality) {
-            likeness = Some(self.send(page, from, Some(Part { quality, bytes: 50_000 })).unwrap().1);
+        while self.is_unfinished(quality) {
+            self.pictures += 10;
+            likeness = Some(self.send(page, from, Some(Part { quality, bytes: 50_000, is_still: true })).unwrap().1);
         }
         likeness
     }
@@ -95,11 +103,12 @@ impl Session {
             Some(part) => EncodeInput::Resting(&self.data, part),
             None => EncodeInput::YUV(&self.data),
         };
+        self.is_key = false;
         let message = self.encoder.encode_to_message(input, self.pictures * 33).unwrap()?;
-        let frame = match message.union.unwrap() {
-            Union::Vp8s(frames) | Union::Vp9s(frames) => frames.frames[0].data.to_vec(),
-            _ => unreachable!(),
-        };
+        let (Union::Vp8s(frames) | Union::Vp9s(frames)) = message.union.unwrap() else { unreachable!() };
+        let frame = frames.frames[0].data.to_vec();
+        self.is_key = frames.frames[0].key;
+        self.size = frame.len();
         let shown = self.decoder.decode(&frame).unwrap().unwrap();
         let mut errors = 0u64;
         self.largest_error = 0;
@@ -136,7 +145,7 @@ fn a_picture_that_rests_becomes_sharp_in_parts_and_letters_follow_at_once() {
             }
             let from = 59 * 3 * LINE;
             let mut parts = Vec::new();
-            while session.encoder.is_unfinished(BR_BALANCED) {
+            while session.is_unfinished(BR_BALANCED) {
                 parts.push(session.rest(&page, from, bytes).unwrap());
             }
             let case = format!("{:?}, {} bytes: {:?}", codec, bytes, parts);
@@ -152,11 +161,11 @@ fn a_picture_that_rests_becomes_sharp_in_parts_and_letters_follow_at_once() {
                 }
                 let (size, _) = session.show(&page, from).unwrap_or_else(|| panic!("letter {} was left out, {}", letter, case));
                 assert!(size < 8_000, "{} bytes for letter {}, {}", size, letter, case);
-                if session.encoder.is_unfinished(BR_BALANCED) {
+                if session.is_unfinished(BR_BALANCED) {
                     let (size, _) = session.rest(&page, from, bytes).unwrap();
                     assert!(size < 2_000, "{} bytes again after letter {}, {}", size, letter, case);
                 }
-                assert!(!session.encoder.is_unfinished(BR_BALANCED), "after letter {}, {}", letter, case);
+                assert!(!session.is_unfinished(BR_BALANCED), "after letter {}, {}", letter, case);
             }
         }
     }
@@ -265,7 +274,7 @@ fn no_picture_is_larger_than_a_viewer_takes() {
         let picture = noise(format.v + format.stride[2] * rows, 1, 7);
         let (mut time, mut sent, mut largest) = (0, 0, 0);
         let mut send = |encoder: &mut VpxEncoder, input| {
-            time += 33;
+            time += 330;
             if let Some(message) = encoder.encode_to_message(input, time).unwrap() {
                 let (Union::Vp8s(frames) | Union::Vp9s(frames)) = message.union.unwrap() else { unreachable!() };
                 largest = largest.max(frames.frames.iter().map(|frame| frame.data.len()).sum::<usize>());
@@ -274,13 +283,184 @@ fn no_picture_is_larger_than_a_viewer_takes() {
         };
         send(&mut encoder, EncodeInput::YUV(&picture));
         // A line without any limit, and the best quality that somebody can choose.
+        let part = || Part { quality: 40.0, bytes: usize::MAX, is_still: true };
         for _ in 0..40 {
-            if encoder.is_unfinished(40.0) {
-                send(&mut encoder, EncodeInput::Resting(&picture, Part { quality: 40.0, bytes: usize::MAX }));
+            if encoder.is_unfinished(&part(), i64::MAX / 2) {
+                send(&mut encoder, EncodeInput::Resting(&picture, part()));
             }
         }
-        assert!(!encoder.is_unfinished(40.0));
+        assert!(!encoder.is_unfinished(&part(), i64::MAX / 2));
         assert!(sent >= 2 && largest <= MAX_NATIVE_VIDEO_BATCH_BYTES, "{:?}: {} pictures, the largest has {} bytes", codec, sent, largest);
         println!("{:?}: {} pictures, the largest has {} bytes", codec, sent, largest);
+    }
+}
+
+/// Every pixel of a picture with these colours, or those next to it in the file, compared with what the viewer has.
+struct Colours {
+    encoder: VpxEncoder,
+    decoder: VpxDecoder,
+    size: (usize, usize),
+    i444: bool,
+    time: i64,
+}
+
+impl Colours {
+    fn new(codec: VpxVideoCodecId, size: (usize, usize), i444: bool) -> Self {
+        let config = VpxEncoderConfig { width: size.0 as _, height: size.1 as _, quality: BR_BALANCED, codec, keyframe_interval: None };
+        let encoder = VpxEncoder::new(EncoderCfg::VPX(config), i444).unwrap();
+        Self { encoder, decoder: VpxDecoder::new(VpxDecoderConfig { codec }).unwrap(), size, i444, time: 0 }
+    }
+
+    /// The start of each plane, its stride, width and height.
+    fn planes(&self) -> [(usize, usize, usize, usize); 3] {
+        let (format, (w, h)) = (self.encoder.yuvfmt(), self.size);
+        let (cw, ch) = if self.i444 { (w, h) } else { ((w + 1) / 2, (h + 1) / 2) };
+        [(0, format.stride[0], w, h), (format.u, format.stride[1], cw, ch), (format.v, format.stride[2], cw, ch)]
+    }
+
+    /// Without an edge, so that a coarse quantizer leaves only small errors. The next `seed` is as different as it can be.
+    fn picture(&self, seed: usize) -> Vec<u8> {
+        let mut picture = vec![128; self.planes().iter().map(|(start, stride, _, rows)| start + stride * rows).max().unwrap()];
+        for (plane, (start, stride, width, height)) in self.planes().iter().enumerate() {
+            for y in 0..*height {
+                for x in 0..*width {
+                    let phase = ((x + 2 * y) / 3 + 130 * seed + 20 * plane) % 260;
+                    picture[start + y * stride + x] = (60 + phase.min(260 - phase)) as u8;
+                }
+            }
+        }
+        picture
+    }
+
+    /// The mean and the largest error of all planes, if there was something to send.
+    fn send(&mut self, picture: &[u8], part: Option<Part>) -> Option<(f64, u8)> {
+        self.time += if part.is_some() { 330 } else { 33 };
+        let input = part.map_or(EncodeInput::YUV(picture), |part| EncodeInput::Resting(picture, part));
+        let (Union::Vp8s(frames) | Union::Vp9s(frames)) = self.encoder.encode_to_message(input, self.time).unwrap()?.union.unwrap() else {
+            unreachable!()
+        };
+        let planes = self.planes();
+        let shown = self.decoder.decode(&frames.frames[0].data).unwrap().unwrap();
+        assert_eq!((shown.width(), shown.height()), self.size);
+        let (mut sum, mut count, mut largest) = (0u64, 0, 0);
+        for (plane, (start, stride, width, height)) in planes.iter().enumerate() {
+            for y in 0..*height {
+                let line = unsafe { std::slice::from_raw_parts(shown.planes()[plane].add(y * shown.stride()[plane] as usize), *width) };
+                for (a, b) in line.iter().zip(&picture[start + y * stride..]) {
+                    sum += u64::from(a.abs_diff(*b));
+                    largest = a.abs_diff(*b).max(largest);
+                }
+                count += width;
+            }
+        }
+        Some((sum as f64 / count as f64, largest))
+    }
+
+    fn rest(&mut self, picture: &[u8]) {
+        let part = Part { quality: BR_BALANCED, bytes: 12_500, is_still: true };
+        while self.encoder.is_unfinished(&part, self.time + 330) {
+            self.send(picture, Some(part)).unwrap();
+        }
+    }
+}
+
+const COLOURS: [(VpxVideoCodecId, bool); 3] = [(VP8, false), (VP9, false), (VP9, true)];
+
+/// After the last part of a page the rate control changes the quality, and then something moves. Everything of it has to arrive, and not
+/// only what lies in that part.
+#[test]
+fn after_a_part_the_whole_picture_moves_again() {
+    for (codec, i444) in COLOURS {
+        for size in [(1280, 800), (641, 479), (33, 47)] {
+            for with_quality in [false, true] {
+                let mut session = Colours::new(codec, size, i444);
+                let case = format!("{:?} i444={} {:?} quality={}", codec, i444, size, with_quality);
+                let first = session.picture(0);
+                session.encoder.set_quality(0.1).unwrap();
+                session.send(&first, None).unwrap();
+                assert!(session.encoder.is_unfinished(&Part { quality: BR_BALANCED, bytes: 0, is_still: true }, 1_000), "{}", case);
+                session.rest(&first);
+                if with_quality {
+                    session.encoder.set_quality(BR_BALANCED).unwrap();
+                }
+                let second = session.picture(1);
+                let (mean, largest) = (0..40).find_map(|_| session.send(&second, None)).expect(&case);
+                assert!(mean < 4.0 && largest < 24, "{}: {} mean, {} largest", case, mean, largest);
+                session.rest(&second);
+                // Nothing has to be sent again, so this shows what the viewer has.
+                let (mean, largest) = (0..40).find_map(|_| session.send(&second, None)).expect(&case);
+                assert!(mean < 2.0 && largest < 12, "{}: {} mean, {} largest at rest", case, mean, largest);
+            }
+        }
+    }
+}
+
+/// Each viewer that joins, and each connection that begins anew, asks for a key frame. It has the whole page anew, and coarse.
+#[test]
+fn after_a_key_frame_a_page_that_rests_becomes_sharp_again() {
+    let page = Page::new(400);
+    for codec in [VP8, VP9] {
+        let mut session = Session::new(codec);
+        session.show(&page, 0);
+        let sharp = session.rest_long(&page, 0, BR_BALANCED).unwrap_or(99.0);
+        session.encoder.set_quality(0.1).unwrap();
+        assert!(session.encoder.force_key_frame());
+        let coarse = session.show(&page, 0).unwrap().1;
+        assert!(coarse < 36.0 && session.is_unfinished(BR_BALANCED), "{:?}: {} dB", codec, coarse);
+        let again = session.rest_long(&page, 0, BR_BALANCED).unwrap();
+        assert!(again > 38.0, "{:?}: {} dB, {} before", codec, again, sharp);
+    }
+}
+
+/// A recording wants a key frame now and then. If a part became that, the whole page would go at once and as fine as the part.
+#[test]
+fn a_part_is_no_key_frame() {
+    let page = Page::new(400);
+    for codec in [VP8, VP9] {
+        let mut session = Session::new(codec);
+        let config = VpxEncoderConfig { width: W as _, height: H as _, quality: BR_BALANCED, codec, keyframe_interval: Some(40) };
+        session.encoder = VpxEncoder::new(EncoderCfg::VPX(config), false).unwrap();
+        let mut keys = 0;
+        for picture in 0..200 {
+            // Each fifth step the page is another one, and rests in between.
+            let part = Part { quality: BR_BALANCED, bytes: 5_000, is_still: picture % 20 != 0 };
+            let from = picture / 20 * 100;
+            session.pictures += 10;
+            let is_part = session.is_unfinished(BR_BALANCED) && picture % 20 != 0;
+            let input_part = if is_part { Some(part) } else { None };
+            session.send(&page, from, input_part);
+            keys += usize::from(session.is_key);
+            assert!(!(is_part && session.is_key && session.size > 60_000), "{:?}: {} bytes", codec, session.size);
+        }
+        assert!((4..=7).contains(&keys), "{:?}: {} key frames", codec, keys);
+    }
+}
+
+/// A spinner beside a text, and a small film. The text becomes sharp, and they go on.
+#[test]
+fn what_moves_all_the_time_does_not_keep_the_text_coarse() {
+    for codec in [VP8, VP9] {
+        for side in [16, 320] {
+            let mut page = Page::new(100);
+            let mut session = Session::new(codec);
+            session.encoder.set_quality(0.1).unwrap();
+            session.show(&page, 0);
+            session.encoder.set_quality(BR_BALANCED).unwrap();
+            let (mut parts, mut behind) = (0, 0);
+            for picture in 1..=240 {
+                for row in 0..side {
+                    page.pixels[(300 + row) * W + 700..][..side].fill((40 + picture * 7 % 160) as u8);
+                }
+                let part = Part { quality: BR_BALANCED, bytes: 25_000, is_still: false };
+                let is_due = picture % 6 == 0 && session.encoder.is_unfinished(&part, (session.pictures + 1) * 33);
+                parts += usize::from(is_due);
+                session.send(&page, 0, if is_due { Some(part) } else { None });
+                // It comes with the next picture then.
+                behind = if session.encoder.is_behind() { behind + 1 } else { 0 };
+                assert!(behind <= 1, "{:?} {}: picture {}", codec, side, picture);
+            }
+            let likeness = (0..40).find_map(|_| session.show(&page, 0)).unwrap().1;
+            assert!(parts >= 3 && likeness > 38.0, "{:?} {}: {} parts, {} dB", codec, side, parts, likeness);
+        }
     }
 }

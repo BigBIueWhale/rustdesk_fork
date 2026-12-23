@@ -6,10 +6,9 @@
 use hbb_common::anyhow::{anyhow, Context};
 use hbb_common::log;
 use hbb_common::message_proto::{Chroma, EncodedVideoFrame, EncodedVideoFrames, VideoFrame};
-use hbb_common::protobuf::Message as _;
 use hbb_common::ResultType;
 
-use crate::codec::{self, base_bitrate, codec_thread_num, EncoderApi};
+use crate::codec::{self, base_bitrate, codec_thread_num, EncoderApi, Part};
 use crate::{EncodeInput, EncodeYuvFormat, GoogleImage, Pixfmt, STRIDE_ALIGN};
 
 use super::blocks::{self, Blocks};
@@ -50,8 +49,12 @@ pub struct VpxEncoder {
     /// The settings for a screen that changes. A picture that rests is encoded with others.
     usual: vpx_codec_enc_cfg_t,
     is_usual: bool,
-    /// Since when the bitrate allows no picture, by their time stamps.
+    /// Since when the viewers have got no picture, by the time stamps, because of the bitrate or the size.
     left_out_since: Option<i64>,
+    was_too_large: bool,
+    is_behind: bool,
+    /// How many pictures the encoder has seen since the last key frame.
+    since_key: usize,
     blocks: Blocks,
 }
 
@@ -92,8 +95,16 @@ impl Effort {
     }
 }
 
+struct Encoded {
+    frame: VideoFrame,
+    is_key: bool,
+    bytes: usize,
+}
+
 /// So long pictures may be left out.
 const LEFT_OUT_MS: i64 = 1_000;
+/// So many pictures before a regular key frame no part begins. The encoders do not count alike.
+const KEY_FRAME_NEAR: usize = 10;
 
 pub struct VpxDecoder {
     ctx: vpx_codec_ctx_t,
@@ -360,6 +371,9 @@ impl EncoderApi for VpxEncoder {
                     usual: c,
                     is_usual: true,
                     left_out_since: None,
+                    was_too_large: false,
+                    is_behind: false,
+                    since_key: 0,
                     blocks: Blocks::new(config.width as _, config.height as _),
                 })
             }
@@ -369,40 +383,24 @@ impl EncoderApi for VpxEncoder {
 
     fn encode_to_message(&mut self, input: EncodeInput, ms: i64) -> ResultType<Option<VideoFrame>> {
         let picture = input.yuv()?;
-        if let EncodeInput::Resting(_, part) = input {
-            return self.finish(picture, ms, part);
+        // After something very large, the encoder would leave out every picture until that is paid for, which can take many seconds.
+        let is_overdue = self.left_out_since.map_or(false, |since| ms >= since + LEFT_OUT_MS);
+        match input {
+            EncodeInput::Resting(_, part) => self.encode_resting(picture, ms, part),
+            _ if is_overdue || self.was_too_large => self.encode_whole(picture, ms),
+            _ => self.encode_usual(picture, ms),
         }
-        // After something very large, it would leave out every picture until that is paid for, which can take many seconds.
-        if self.left_out_since.map_or(false, |since| ms >= since + LEFT_OUT_MS) {
-            return self.encode_whole(picture, ms);
-        }
-        if !self.is_usual {
-            self.set_active(None)?;
-            let usual = self.usual;
-            self.configure(&usual)?;
-            self.is_usual = true;
-        }
-        let begun = Instant::now();
-        let frame = self.encode_frame(picture, ms)?;
-        if self.id == VpxVideoCodecId::VP9 && Effort::USUAL != Effort::LOW {
-            if let Some(speed) = self.effort.after(begun.elapsed()) {
-                log::info!("VP9 encodes with speed {speed} from now on");
-                call_vpx!(vpx_codec_control_(&mut self.ctx, VP8E_SET_CPUUSED as _, speed,));
-            }
-        }
-        if frame.is_none() {
-            self.left_out_since.get_or_insert(ms);
-        } else {
-            self.left_out_since = None;
-            let mut quantizer: c_int = 0;
-            call_vpx!(vpx_codec_control_(&mut self.ctx, VP8E_GET_LAST_QUANTIZER_64 as _, &mut quantizer,));
-            self.blocks.sent(picture, &self.yuvfmt, quantizer as _);
-        }
-        Ok(frame)
     }
 
-    fn is_unfinished(&self, quality: f32) -> bool {
-        self.left_out_since.is_some() || self.blocks.is_coarse(Self::finest(quality))
+    fn is_unfinished(&self, part: &Part, ms: i64) -> bool {
+        match self.left_out_since {
+            Some(_) => part.is_still || self.was_too_large,
+            None => self.blocks.is_coarse(Self::finest(part.quality), ms),
+        }
+    }
+
+    fn is_behind(&self) -> bool {
+        self.is_behind
     }
 
     fn force_key_frame(&mut self) -> bool {
@@ -426,9 +424,11 @@ impl EncoderApi for VpxEncoder {
             #[cfg(target_os = "android")]
             self.android_scale,
         );
-        self.configure(&c)?;
+        // After a part, the next usual picture sets it.
+        if self.is_usual {
+            self.configure(&c)?;
+        }
         self.usual = c;
-        self.is_usual = true;
         Ok(())
     }
 
@@ -442,41 +442,79 @@ impl EncoderApi for VpxEncoder {
 }
 
 impl VpxEncoder {
-    /// The quantizer of a resting picture. Zero would be without any loss, and that can be larger than a viewer takes.
+    /// With the bitrate and the quality of a screen that changes. This is the only place where a part ends.
+    fn encode_usual(&mut self, picture: &[u8], ms: i64) -> ResultType<Option<VideoFrame>> {
+        if !self.is_usual {
+            self.set_active(None)?;
+            let usual = self.usual;
+            self.configure(&usual)?;
+            self.is_usual = true;
+        }
+        let begun = Instant::now();
+        let Some(encoded) = self.encode_frame(picture, ms)? else {
+            self.left_out_since.get_or_insert(ms);
+            return Ok(None);
+        };
+        // One that is left out takes no time.
+        if self.id == VpxVideoCodecId::VP9 && Effort::USUAL != Effort::LOW {
+            if let Some(speed) = self.effort.after(begun.elapsed()) {
+                log::info!("VP9 encodes with speed {speed} from now on");
+                call_vpx!(vpx_codec_control_(&mut self.ctx, VP8E_SET_CPUUSED as _, speed,));
+            }
+        }
+        let mut quantizer: c_int = 0;
+        call_vpx!(vpx_codec_control_(&mut self.ctx, VP8E_GET_LAST_QUANTIZER_64 as _, &mut quantizer,));
+        Ok(Some(self.sent_whole(encoded, picture, quantizer as _, ms)))
+    }
+
+    /// The quantizer of what rests. Zero would be without any loss, and that can be larger than a viewer takes.
     fn finest(quality: f32) -> u8 {
         Self::calc_q_values(quality).0.max(4) as _
     }
 
-    /// Encodes the last picture again: as a whole if it was left out, and otherwise the next part that is coarser than it could be.
-    /// `None` if there is none.
-    fn finish(&mut self, picture: &[u8], ms: i64, part: codec::Part) -> ResultType<Option<VideoFrame>> {
+    fn encode_resting(&mut self, picture: &[u8], ms: i64, part: Part) -> ResultType<Option<VideoFrame>> {
         // A part of a picture that the viewers have not seen would be a mix of two.
-        if self.left_out_since.is_some() || self.needs_keyframe {
+        if self.left_out_since.is_some() {
             return self.encode_whole(picture, ms);
         }
+        let contents = self.blocks.contents(picture, &self.yuvfmt);
+        let changed = self.blocks.changed(&contents);
         let finest = Self::finest(part.quality);
-        let Some(chosen) = self.blocks.next(finest, part.bytes) else {
+        let chosen = self.blocks.part(finest, part.bytes, &changed, ms);
+        // A key frame has the whole picture, and it would be as fine as the part.
+        let is_key_near = self.needs_keyframe
+            || self.usual.kf_mode != vpx_kf_mode::VPX_KF_DISABLED && self.since_key + KEY_FRAME_NEAR >= self.usual.kf_max_dist as usize;
+        let chosen = match chosen {
+            Some(chosen) if !is_key_near => chosen,
+            None if changed.is_empty() && !is_key_near => return Ok(None),
+            _ => return self.encode_usual(picture, ms),
+        };
+        let Some(encoded) = self.encode_at_once(picture, ms, finest.into(), Some(&chosen))? else {
             return Ok(None);
         };
-        self.encode_at_once(picture, ms, finest.into(), Some(&chosen)).map(|frame| {
-            self.blocks.learn(&chosen, frame.as_ref().map_or(0, |frame| frame.compute_size() as usize));
-            frame
-        })
+        self.blocks.sent_part(&chosen, &contents, finest, encoded.bytes, ms);
+        self.is_behind = chosen.is_behind;
+        Ok(Some(encoded.frame))
     }
 
     /// As coarse as it can be, but now.
     fn encode_whole(&mut self, picture: &[u8], ms: i64) -> ResultType<Option<VideoFrame>> {
-        let coarsest = self.usual.rc_max_quantizer;
-        let frame = self.encode_at_once(picture, ms, coarsest, None)?;
-        if frame.is_some() {
-            self.left_out_since = None;
-            self.blocks.sent(picture, &self.yuvfmt, coarsest as _);
-        }
-        Ok(frame)
+        let coarsest = if self.was_too_large { 63 } else { self.usual.rc_max_quantizer };
+        let encoded = self.encode_at_once(picture, ms, coarsest, None)?;
+        Ok(encoded.map(|encoded| self.sent_whole(encoded, picture, coarsest as _, ms)))
+    }
+
+    fn sent_whole(&mut self, encoded: Encoded, picture: &[u8], quantizer: u8, ms: i64) -> VideoFrame {
+        self.left_out_since = None;
+        self.was_too_large = false;
+        self.is_behind = false;
+        let contents = self.blocks.contents(picture, &self.yuvfmt);
+        self.blocks.sent(contents, quantizer, encoded.is_key, ms);
+        encoded.frame
     }
 
     /// The bitrate has no say in this.
-    fn encode_at_once(&mut self, picture: &[u8], ms: i64, quantizer: c_uint, part: Option<&blocks::Part>) -> ResultType<Option<VideoFrame>> {
+    fn encode_at_once(&mut self, picture: &[u8], ms: i64, quantizer: c_uint, part: Option<&blocks::Part>) -> ResultType<Option<Encoded>> {
         let mut c = self.usual;
         c.rc_min_quantizer = quantizer;
         c.rc_max_quantizer = quantizer;
@@ -490,25 +528,33 @@ impl VpxEncoder {
         self.encode_frame(picture, ms)
     }
 
-    fn encode_frame(&mut self, picture: &[u8], ms: i64) -> ResultType<Option<VideoFrame>> {
-        let encoded = self
+    fn encode_frame(&mut self, picture: &[u8], ms: i64) -> ResultType<Option<Encoded>> {
+        self.since_key += 1;
+        let frames = self
             .encode(ms, picture, STRIDE_ALIGN)
-            .with_context(|| "Failed to encode")?;
-        let frames = match Self::collect_frames(encoded) {
+            .with_context(|| "Failed to encode")
+            .and_then(Self::collect_frames);
+        let frames = match frames {
             Ok(frames) => frames,
             Err(error) => {
-                // Native references advanced without delivering their packet.
+                // Native references advanced without delivering their packet. No part goes before the key frame.
                 self.needs_keyframe = true;
                 return Err(error);
             }
         };
-        if frames.iter().map(|frame| frame.data.len()).sum::<usize>() > codec::MAX_NATIVE_VIDEO_BATCH_BYTES {
-            log::warn!("A picture is too large for the viewers, and the next one replaces it");
+        let bytes = frames.iter().map(|frame| frame.data.len()).sum();
+        if bytes > codec::MAX_NATIVE_VIDEO_BATCH_BYTES {
+            log::warn!("A picture is too large for the viewers, and a coarser one replaces it");
             self.needs_keyframe = true;
+            self.was_too_large = true;
             self.left_out_since.get_or_insert(ms);
             return Ok(None);
         }
-        Ok((!frames.is_empty()).then(|| VpxEncoder::create_video_frame(self.id, frames)))
+        let is_key = frames.iter().any(|frame| frame.key);
+        if is_key {
+            self.since_key = 0;
+        }
+        Ok((!frames.is_empty()).then(|| Encoded { frame: VpxEncoder::create_video_frame(self.id, frames), is_key, bytes }))
     }
 
     /// Only this part is encoded, and the rest of the picture stays as it is.

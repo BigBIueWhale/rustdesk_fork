@@ -792,7 +792,7 @@ fn share_a_line(mbits: f64, round_trip_ms: f64, content: Content, is_upload: boo
     let mut line_back_is_free = 0.0f64;
     // What arrives at the viewer when.
     let mut at_the_viewer: VecDeque<(f64, Arrives)> = VecDeque::new();
-    let (mut generation, mut arrived, mut unconfirmed, mut has_moved) = (0, 0, 0, false);
+    let (mut generation, mut last_part, mut arrived, mut unconfirmed, mut has_moved) = (0, 0, 0, 0, false);
     let mut confirmations: VecDeque<(f64, usize)> = VecDeque::new();
     let mut receipts: VecDeque<(f64, Arrives)> = VecDeque::new();
     let (mut ages, mut letters, mut pasted, mut rates) = (Vec::new(), Vec::new(), 0, Vec::new());
@@ -897,8 +897,8 @@ fn share_a_line(mbits: f64, round_trip_ms: f64, content: Content, is_upload: boo
         }
         let change = content.change(captured, now);
         let part = matches!(content, Content::Pages { becomes_sharp: true, .. })
-            .then(|| qos.part().bytes.max(1_000).min(coarse))
-            .filter(|bytes| *bytes > 0 && change.is_none() && now >= next_part.max(changed + 0.3) && (arrived == generation || now >= captured + 1.0));
+            .then(|| qos.part(true).bytes.max(1_000).min(coarse))
+            .filter(|bytes| *bytes > 0 && change.is_none() && now >= next_part.max(changed + 0.3) && (arrived >= last_part || now >= next_part + 0.8));
         if let Some(bytes) = change.or(part).filter(|_| is_due) {
             // When what it shows has happened.
             let every = content.a_letter_every();
@@ -908,7 +908,7 @@ fn share_a_line(mbits: f64, round_trip_ms: f64, content: Content, is_upload: boo
             let varies = 60 + generation as usize * 37 % 80;
             let bytes = match part {
                 Some(bytes) => {
-                    next_part = now + 0.2;
+                    (next_part, last_part) = (now + 0.2, generation);
                     coarse -= bytes;
                     if coarse == 0 && now >= COUNTS_FROM {
                         sharp_after = sharp_after.max(now - coarse_since);
@@ -1099,13 +1099,17 @@ fn the_time_for_so_many_bytes_is_known_on_a_line_that_is_not_full() {
     assert!((650_000.0..840_000.0).contains(&alone), "20 KB in 24 ms: {alone}");
     exchange.pacer.sends_other_data(65_536, exchange.now);
     assert_eq!(exchange.pacer.time_for(20_000, exchange.now), None, "a paste takes a part of it");
-    // A paste has filled the line for a while.
+    assert_eq!(exchange.pacer.bytes_per_second(exchange.now), None, "a short clip says nothing");
+    // It has filled the line for a while.
     for _ in 0..30 {
         exchange.now += ms(100);
         exchange.pacer.sends_other_data(65_536, exchange.now);
     }
     let beside = exchange.pacer.bytes_per_second(exchange.now).unwrap();
     assert!((600_000.0..700_000.0).contains(&beside), "65 KB in 100 ms: {beside}");
+    // It is over, and the pictures alone have not shown yet how fast the line is.
+    assert_eq!(exchange.pacer.bytes_per_second(exchange.now + ms(600)), None);
+    assert_eq!(exchange.pacer.bytes_per_second(exchange.now + ms(5_000)), None);
 }
 
 /// A letter of 3 KB is through a line of 1 Mbit/s in 24 ms, and an ordinary delay is as long. So it says nothing about a line that has

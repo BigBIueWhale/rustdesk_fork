@@ -95,6 +95,8 @@ pub struct Part {
     pub quality: f32,
     /// About so many.
     pub bytes: usize,
+    /// Nothing at all has changed on the screen for a moment.
+    pub is_still: bool,
 }
 
 pub trait EncoderApi {
@@ -110,8 +112,14 @@ pub trait EncoderApi {
         false
     }
 
-    /// Whether the last picture was left out, or a part of what the viewers see is coarser than this quality allows.
-    fn is_unfinished(&self, _quality: f32) -> bool {
+    /// Whether `EncodeInput::Resting` has something to do at this time: something that rests is coarser than this quality allows, or
+    /// the last picture was left out.
+    fn is_unfinished(&self, _part: &Part, _ms: i64) -> bool {
+        false
+    }
+
+    /// Whether the viewers do not have all that has changed, because there was no room for it beside a part.
+    fn is_behind(&self) -> bool {
         false
     }
 

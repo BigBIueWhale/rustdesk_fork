@@ -13,7 +13,9 @@ ports=$(cd "$(dirname "${BASH_SOURCE[0]}")/../res/vcpkg" && pwd)
 output=$3/installed/$triplet
 mkdir -p "$3/installed"
 mkdir "$output" "$output/lib" "$output/include"
-work=$(mktemp -d "$3/work.XXXXXXXXXX")
+# Always the same name, because opus has the names of its files in the program. A random one made each Windows build different.
+work=$3/work
+mkdir "$work"
 trap 'rm -rf "$work"' EXIT
 
 sodium=() vpx_tools=() opus=()

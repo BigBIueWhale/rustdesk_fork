@@ -459,10 +459,10 @@ impl VideoQoS {
 
     /// How much of a resting picture may go now, so that a letter that is typed next does not wait longer than `PART_TAKES` for it on
     /// the slowest line. It becomes as sharp as the viewers have chosen, also if the line is too slow for a moving picture like that.
-    pub(super) fn part(&self) -> Part {
+    pub(super) fn part(&self, is_still: bool) -> Part {
         let slowest = self.pacing_users().map(|user| user.line_speed.unwrap_or(UNKNOWN_LINE)).fold(f32::MAX, f32::min);
         let bytes = slowest * PART_TAKES.as_secs_f32() / self.displays.len().max(1) as f32;
-        Part { quality: self.latest_quality().ratio(), bytes: bytes as usize }
+        Part { quality: self.latest_quality().ratio(), bytes: bytes as usize, is_still }
     }
 
     pub fn user_line_load(&mut self, id: i32, load: f32) {
@@ -2347,26 +2347,26 @@ mod tests {
     fn a_part_of_a_resting_picture_suits_the_slowest_line() {
         let mut qos = VideoQoS::default().with_a_display();
         qos.on_connection_open(1);
-        assert_eq!(qos.part().bytes, 12_500, "a tenth of a second at 1 Mbit/s, as long as nobody knows the line");
+        assert_eq!(qos.part(true).bytes, 12_500, "a tenth of a second at 1 Mbit/s, as long as nobody knows the line");
         qos.user_line_speed(1, 1_000_000.0);
-        assert_eq!(qos.part().bytes, 100_000);
+        assert_eq!(qos.part(true).bytes, 100_000);
         // From the network at home to that of a phone.
         qos.user_moved(1);
-        assert_eq!(qos.part().bytes, 12_500);
+        assert_eq!(qos.part(true).bytes, 12_500);
         qos.user_line_speed(1, 1_000_000.0);
         qos.on_connection_open(2);
-        assert_eq!(qos.part().bytes, 12_500, "the line of the new viewer");
+        assert_eq!(qos.part(true).bytes, 12_500, "the line of the new viewer");
         qos.user_line_speed(2, 500_000.0);
-        assert_eq!(qos.part().bytes, 50_000);
+        assert_eq!(qos.part(true).bytes, 50_000);
         // Its network is gone, and nobody waits for it.
         qos.user_silent(2, true);
-        assert_eq!(qos.part().bytes, 100_000);
+        assert_eq!(qos.part(true).bytes, 100_000);
         // All displays can rest at the same time.
         qos.new_display("monitor1".to_owned());
-        assert_eq!(qos.part().bytes, 50_000);
+        assert_eq!(qos.part(true).bytes, 50_000);
         // What the user has chosen, and not what a bad network leaves of it.
         qos.user_image_quality(1, ImageQuality::Best.value());
         qos.ratio = BR_MIN;
-        assert_eq!(qos.part().quality, BR_BEST);
+        assert_eq!(qos.part(true).quality, BR_BEST);
     }
 }

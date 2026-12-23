@@ -56,7 +56,7 @@ g_arpsystemcomponent = {
 def _reproducible_epoch():
     # R-B2: wall-clock time must NEVER enter the .msi bytes. Honor SOURCE_DATE_EPOCH (the same epoch the
     # Debian + Android builds pin, exported by build-windows.ps1); fall back to now() only for a
-    # non-reproducible dev build (build-windows.ps1 warns when SDE is unset). Single source of truth for
+    # non-reproducible dev build. Single source of truth for
     # every date the .msi embeds, so no ad-hoc datetime.now() can re-introduce a build-day leak.
     sde = os.environ.get("SOURCE_DATE_EPOCH")
     return int(sde) if sde else int(datetime.datetime.now().timestamp())

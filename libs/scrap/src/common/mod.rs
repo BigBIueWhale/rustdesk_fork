@@ -158,8 +158,8 @@ impl Frame<'_> {
 
 pub enum EncodeInput<'a> {
     YUV(&'a [u8]),
-    /// The last picture once more, because it rests. If it was left out, it goes as a whole, and otherwise the next part that is coarser
-    /// than it could be. There may be none.
+    /// A picture of which something rests. If the last one was left out, it goes as a whole, and otherwise the next part that is coarser
+    /// than it could be, and what has changed. There may be nothing.
     Resting(&'a [u8], codec::Part),
 }
 

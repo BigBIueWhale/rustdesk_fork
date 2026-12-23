@@ -584,3 +584,190 @@ fn the_end_of_the_server_ends_the_listener() {
     assert_eq!(final_resources, baseline,
             "listener retirement retained resources: {baseline:?} -> {final_resources:?}");
 }
+
+/// A program that has the clipboard, and says since when if it knows how. Dropping it ends it.
+struct Owner {
+    connection: Arc<x11rb::rust_connection::RustConnection>,
+    window: u32,
+    thread: Option<JoinHandle<()>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Says {
+    Since,
+    No,
+    Nothing,
+    /// It keeps a clip of ours, with its mark.
+    Kept,
+}
+
+impl Owner {
+    fn copies(says: Says, is_manager: bool) -> Self { Self::marks(says, is_manager, None) }
+
+    /// With what a program of ours has on its window, or in its clip.
+    fn marks(says: Says, is_manager: bool, mark: Option<Vec<u8>>) -> Self {
+        use x11rb::{
+            protocol::{xproto::{AtomEnum, EventMask, PropMode, SelectionNotifyEvent, SELECTION_NOTIFY_EVENT}, Event},
+            wrapper::ConnectionExt as _,
+        };
+        let (connection, screen) = x11rb::connect(None).unwrap();
+        let connection = Arc::new(connection);
+        let window = connection.generate_id().unwrap();
+        connection.create_window(x11rb::COPY_DEPTH_FROM_PARENT, window, connection.setup().roots[screen].root, 0, 0, 1, 1,
+            0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE))
+            .unwrap().check().unwrap();
+        let atom = |name: &str| connection.intern_atom(false, name.as_bytes()).unwrap().reply().unwrap().atom;
+        let (clipboard, manager) = (atom("CLIPBOARD"), atom("CLIPBOARD_MANAGER"));
+        let (targets, timestamp) = (atom("TARGETS"), atom("TIMESTAMP"));
+        let name = atom(crate::clipboard::COPIED_FORMAT);
+        let mark = mark.unwrap_or_default();
+        if !mark.is_empty() && says != Says::Kept {
+            connection.change_property8(PropMode::REPLACE, window, name, AtomEnum::STRING, &mark).unwrap().check().unwrap();
+        }
+        // Like every program with manners, it takes the clipboard at the time of an event.
+        connection.change_property8(PropMode::REPLACE, window, AtomEnum::WM_NAME, AtomEnum::STRING, b"owner").unwrap();
+        connection.flush().unwrap();
+        let now = loop {
+            if let Event::PropertyNotify(event) = connection.wait_for_event().unwrap() { break event.time; }
+        };
+        if is_manager { connection.set_selection_owner(window, manager, now).unwrap().check().unwrap(); }
+        connection.set_selection_owner(window, clipboard, now).unwrap().check().unwrap();
+        assert_eq!(connection.get_selection_owner(clipboard).unwrap().reply().unwrap().owner, window);
+        let served = Arc::clone(&connection);
+        let thread = std::thread::spawn(move || {
+            while let Ok(event) = served.wait_for_event() {
+                let request = match event {
+                    Event::SelectionRequest(request) if says != Says::Nothing => request,
+                    Event::ClientMessage(_) => return,
+                    _ => continue,
+                };
+                let formats = match says {
+                    Says::Since => vec![targets, timestamp],
+                    Says::Kept => vec![targets, timestamp, name],
+                    Says::No | Says::Nothing => vec![targets],
+                };
+                let is_known = formats.contains(&request.target);
+                if is_known && request.target == name {
+                    served.change_property8(PropMode::REPLACE, request.requestor, request.property, name, &mark).unwrap();
+                } else if is_known {
+                    let (kind, value) = if request.target == targets { (AtomEnum::ATOM, formats) } else { (AtomEnum::INTEGER, vec![now]) };
+                    served.change_property32(PropMode::REPLACE, request.requestor, request.property, kind, &value).unwrap();
+                } else {
+                    // xclip would wait for ever if it was asked for what it does not offer.
+                    assert_ne!(request.target, timestamp, "asked for what is not offered");
+                }
+                let answer = SelectionNotifyEvent {
+                    response_type: SELECTION_NOTIFY_EVENT, sequence: 0, time: request.time, requestor: request.requestor,
+                    selection: request.selection, target: request.target, property: if is_known { request.property } else { 0 },
+                };
+                served.send_event(false, request.requestor, EventMask::NO_EVENT, answer).unwrap();
+                served.flush().unwrap();
+            }
+        });
+        Self { connection, window, thread: Some(thread) }
+    }
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        use x11rb::protocol::xproto::{ClientMessageEvent, ConnectionExt, EventMask};
+        let end = ClientMessageEvent::new(32, self.window, 1u32, [0u32; 5]);
+        self.connection.send_event(false, self.window, EventMask::NO_EVENT, end).unwrap();
+        self.connection.flush().unwrap();
+        self.thread.take().unwrap().join().unwrap();
+    }
+}
+
+/// Waits until the age of the clip is as expected.
+fn age_becomes(what: &str, is_expected: impl Fn(Option<hbb_common::message_proto::ClipAge>) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !is_expected(age::of_clip()) {
+        assert!(Instant::now() < deadline, "{what}: {:?}", age::of_clip());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+#[ignore = "needs an X server: runs in the VM with --native-tests x11"]
+fn the_age_of_a_clip_is_known_whoever_has_it() {
+    let pause = |millis| std::thread::sleep(Duration::from_millis(millis));
+    // Copied before this program has begun, by a program that says when.
+    let first = Owner::copies(Says::Since, false);
+    pause(1500);
+    let (owner, receiver) = subscribe("ages".to_owned()).unwrap();
+    age_becomes("before the start", |age| age.map_or(false, |age| {
+        (1400..4500).contains(&age.at_least) && age.at_most.map_or(false, |most| most >= age.at_least)
+    }));
+    // Somebody copies something.
+    let second = Owner::copies(Says::No, false);
+    age_becomes("a new copy", |age| age.map_or(false, |age| age.at_most.map_or(false, |most| most < 1000)));
+    drop(first);
+    pause(1000);
+    // Its program ends, and something puts the clip back.
+    drop(second);
+    age_becomes("nothing", |age| age.is_none());
+    assert_eq!(age::of_own_clip().at_least, u64::MAX);
+    let keeper = Owner::copies(Says::Since, false);
+    age_becomes("put back", |age| age.map_or(false, |age| age.at_most.map_or(false, |most| most >= 1000) && age.at_least < 1000));
+    drop(keeper);
+    pause(2200);
+    let third = Owner::copies(Says::Since, false);
+    age_becomes("much later", |age| age.map_or(false, |age| age.at_most.map_or(false, |most| most < 1000)));
+    pause(1000);
+    // A clipboard manager takes it while its program still runs.
+    let manager = Owner::copies(Says::Since, true);
+    age_becomes("taken over", |age| age.map_or(false, |age| age.at_most.map_or(false, |most| most >= 1000) && age.at_least < 1000));
+    drop((owner, receiver));
+    age_becomes("nobody listens", |age| age.is_none());
+    // This program begins again. When the manager has taken it says nothing about the copy.
+    pause(500);
+    let again = subscribe("ages".to_owned()).unwrap();
+    age_becomes("from a manager", |age| age.map_or(false, |age| age.at_least >= 500 && age.at_most.is_none()));
+    drop((again, manager, third));
+
+    // Programs that do not know when, or do not answer at all, cost nothing but the knowledge.
+    for says in [Says::No, Says::Nothing] {
+        let silent = Owner::copies(says, false);
+        let started = Instant::now();
+        let listener = subscribe("ages".to_owned()).unwrap();
+        assert!(started.elapsed() < Duration::from_millis(400));
+        age_becomes("unknown", |age| age.map_or(false, |age| age.at_most.is_none()));
+        let newer = Owner::copies(Says::Since, false);
+        assert!(matches!(listener.1.recv_timeout(Duration::from_secs(2)), Some(CallbackResult::Next)));
+        age_becomes("a copy after that", |age| age.map_or(false, |age| age.at_most.map_or(false, |most| most < 2500)));
+        drop((listener, newer, silent));
+    }
+
+    // Another program of ours has brought what was copied elsewhere an hour ago. It says that with its clip.
+    const HOUR: u64 = 3_600_000;
+    let hour_ago = hbb_common::message_proto::ClipAge { at_least: HOUR, at_most: Some(HOUR), ..Default::default() };
+    let is_marked = |age: Option<hbb_common::message_proto::ClipAge>| age.map_or(false, |age| {
+        (HOUR..HOUR + 5_000).contains(&age.at_least) && age.at_most == Some(age.at_least)
+    });
+    age::brings(age::announced(Some(&hour_ago)));
+    let listener = subscribe("ages".to_owned()).unwrap();
+    let other = Owner::marks(Says::Nothing, false, Some(age::mark()));
+    age_becomes("marked while we listen", is_marked);
+    drop(listener);
+    let listener = subscribe("ages".to_owned()).unwrap();
+    age_becomes("marked before we listen, by a program that hangs", is_marked);
+    drop((listener, other));
+    age::brings(age::announced(Some(&hour_ago)));
+    let keeper = Owner::marks(Says::Kept, true, Some(age::mark()));
+    let listener = subscribe("ages".to_owned()).unwrap();
+    age_becomes("kept after its program has ended", is_marked);
+    drop((listener, keeper));
+    age::brings(age::announced(Some(&hour_ago)));
+    let clip = vec![arboard::ClipboardData::Text("office".to_owned())];
+    crate::clipboard::set_native_clipboard_data(clip, crate::clipboard::ClipboardSide::Client).unwrap();
+    let listener = subscribe("ages".to_owned()).unwrap();
+    age_becomes("marked", is_marked);
+    drop(listener);
+    // A password that is copied here after that is new, also for another program of ours.
+    age::brings(age::announced(Some(&hour_ago)));
+    crate::clipboard::copy_secret("a password".to_owned()).unwrap();
+    assert!(age::of_clip().unwrap().at_most.unwrap() < 5_000, "before the listener has seen it");
+    let listener = subscribe("ages".to_owned()).unwrap();
+    age_becomes("a secret of ours", |age| age.map_or(false, |age| age.at_most.map_or(false, |most| most < 5_000)));
+    drop(listener);
+}

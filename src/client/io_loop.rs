@@ -5690,7 +5690,7 @@ impl<T: InvokeUiSession> Remote<T> {
         }).collect();
         let window = &self.handler.ui_handler;
         for (display, reason) in &missing {
-            let missing = self.missing_pictures.entry(*display).or_insert(MissingPicture { asks: now + SOON, pause: FIRST_PAUSE, is_late: false });
+            let missing = self.missing_pictures.entry(*display).or_insert(MissingPicture { asks: now + SOON, pause: FIRST_PAUSE, is_late: false, asked: 0 });
             missing.is_late |= now >= missing.asks;
             // Until the first one the window waits for it with a dialog.
             if reason.is_some() || missing.is_late && self.has_shown_pictures {
@@ -5703,7 +5703,13 @@ impl<T: InvokeUiSession> Remote<T> {
             if now >= missing.asks && self.has_shown_pictures && !is_ours {
                 missing.asks = now + missing.pause;
                 missing.pause = (missing.pause * 2).min(LONGEST_PAUSE);
-                if let Err(err) = self.handler.request_key_frame(*display) {
+                missing.asked += 1;
+                // Two questions have brought none, so something is wrong with the capture that the host has not noticed.
+                let result = match missing.asked {
+                    3 => self.handler.refresh_video(*display as _),
+                    _ => self.handler.request_key_frame(*display),
+                };
+                if let Err(err) = result {
                     log::error!("failed to ask for a new picture of display {display}: {err}");
                 }
             }
@@ -6991,6 +6997,8 @@ struct MissingPicture {
     /// When to ask the host for one, and how long to wait after that.
     asks: std::time::Instant,
     pause: Duration,
+    /// How often that was.
+    asked: usize,
     /// It has been missing for some seconds.
     is_late: bool,
 }

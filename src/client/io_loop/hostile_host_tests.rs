@@ -729,11 +729,13 @@ async fn a_display_without_a_new_picture_says_so_until_it_has_one() {
     for second in 11..200 {
         remote.tell_missing_pictures(after(second));
         while let Some(request) = requested.try_recv() {
-            assert_eq!(request, ViewerVideoRefreshRequest::KeyFrame(1));
-            asked.push(second);
+            asked.push((second, request));
         }
     }
-    assert_eq!(asked, [11, 16, 26, 46, 86, 146]);
+    // Two questions without an answer: once the host has to begin its capture anew, whatever it thinks of it.
+    use ViewerVideoRefreshRequest::{Display, KeyFrame};
+    let expected = [(11, KeyFrame(1)), (16, KeyFrame(1)), (26, Display(1)), (46, KeyFrame(1)), (86, KeyFrame(1)), (146, KeyFrame(1))];
+    assert_eq!(asked, expected);
 
     // The host says why, also for a display whose last picture was fine. That is a line on it and no dialog.
     let says = |display: u32, text: &str| {

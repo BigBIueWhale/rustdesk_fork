@@ -7076,14 +7076,9 @@ impl Connection {
                 // worth nothing later was dropped, so the pictures begin again.
                 _ = async { signals.moved().await } => {
                     last_recv_time = Instant::now();
-                    pictures.begin_anew();
-                    rx_video.forget();
                     conn.latency_probe.begin_anew(Instant::now());
-                    if let Some(video) = conn.video_peer() {
-                        video.update_qos(|qos, id| qos.user_moved(id));
-                    }
                     conn.release_input().await;
-                    if !conn.give_key_frames() {
+                    if !conn.begin_pictures_anew(&mut pictures, &mut rx_video) {
                         conn.on_close("video service retired before refresh", false).await;
                         break;
                     }
@@ -7200,7 +7195,7 @@ impl Connection {
                         }
                         VideoEgressItem::RefreshRequired { display } => {
                             conn.picture_was_overtaken = true;
-                            if !conn.ask_for_key_frame(display) {
+                            if !conn.go_on_with_a_key_frame(display) {
                                 conn.on_close("video service retired before refresh", false).await;
                                 break;
                             }
@@ -11267,16 +11262,34 @@ impl Connection {
         works.into_iter().all(|display| self.ask_for_key_frame(display))
     }
 
-    /// The viewer cannot go on without a key frame of each display that it watches.
-    fn give_key_frames(&mut self) -> bool {
+    /// The session goes on with another connection, and whatever was on the way to the viewer is lost.
+    fn begin_pictures_anew(&mut self, pictures: &mut VideoDelivery, mailbox: &mut VideoEgressReceiver) -> bool {
+        pictures.begin_anew();
+        mailbox.forget();
+        if let Some(video) = self.video_peer() {
+            video.update_qos(|qos, id| qos.user_moved(id));
+        }
         if self.video_peer().is_none() {
             return true;
         }
         let Some(server) = self.video_server() else {
             return false;
         };
-        let watched = video_service::watched_displays(&server.read().unwrap(), self.video_source(), self.inner.id());
-        watched.into_keys().all(|display| self.give_key_frame(display))
+        let (source, id) = (self.video_source(), self.inner.id());
+        let watched = video_service::watched_displays(&server.read().unwrap(), source, id);
+        watched.into_keys().all(|display| {
+            // First the wish, or the capture could go on without it.
+            let goes_on = self.give_key_frame(display);
+            video_service::go_on_without_the_last_frame(source, display, id);
+            goes_on
+        })
+    }
+
+    /// The viewer has lost a frame of `display` that the next ones depend on, and can take one again.
+    fn go_on_with_a_key_frame(&self, display: usize) -> bool {
+        let goes_on = self.ask_for_key_frame(display);
+        video_service::go_on_without_the_last_frame(self.video_source(), display, self.inner.id());
+        goes_on
     }
 
     /// The viewer cannot go on without a key frame of `display`.

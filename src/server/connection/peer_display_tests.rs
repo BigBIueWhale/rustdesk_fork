@@ -39,7 +39,7 @@ async fn stays_after(conn: &mut Connection, request: Misc) -> bool {
 }
 
 /// A server with services for a display and the next one. Nothing captures.
-fn server(display: i32) -> (ServerPtr, GenericService, GenericService) {
+pub(super) fn server(display: i32) -> (ServerPtr, GenericService, GenericService) {
     let service = |display: i32| {
         let name = video_service::get_service_name(VideoSource::Monitor, display as usize);
         GenericService::new(name, true)
@@ -103,7 +103,7 @@ async fn a_request_for_a_vanished_display_takes_effect_and_an_unknown_one_ends_t
 }
 
 /// A capture of `name` that works or fails, as `fails` says, until this is dropped.
-struct Capture {
+pub(super) struct Capture {
     fails: Arc<AtomicBool>,
     ends: Arc<AtomicBool>,
     name: String,
@@ -111,7 +111,7 @@ struct Capture {
 }
 
 impl Capture {
-    fn new(name: String) -> Self {
+    pub(super) fn new(name: String) -> Self {
         let (fails, ends) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let thread = std::thread::spawn({
             let (fails, ends, name) = (fails.clone(), ends.clone(), name.clone());
@@ -132,7 +132,7 @@ impl Capture {
         Self { fails, ends, name, thread: Some(thread) }
     }
 
-    fn fails(&self, fails: bool) {
+    pub(super) fn fails(&self, fails: bool) {
         self.fails.store(fails, Ordering::SeqCst);
         while capture_health::missing(&self.name).is_some() != fails {
             std::thread::sleep(std::time::Duration::from_millis(5));

@@ -123,6 +123,13 @@ pub fn get_next_job_id() -> ResultType<i32> {
         .map_err(|_| anyhow!("file-transfer job ID space is exhausted"))
 }
 
+/// A job from an earlier start of the program goes on under its old number. New ones get later numbers.
+pub fn keep_job_id(id: i32) {
+    NEXT_JOB_ID.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
+        (next > 0 && id >= next).then(|| id.checked_add(1).unwrap_or(0))
+    }).ok();
+}
+
 /// The content of a directory for people. What cannot be examined is listed, too.
 pub fn read_dir(path: &Path, include_hidden: bool) -> ResultType<FileDirectory> {
     let directory_path = path
@@ -8281,6 +8288,15 @@ mod tests {
         assert!(!ending.is_finished());
         end.send(()).unwrap();
         ending.await.unwrap();
+    }
+
+    #[test]
+    fn a_new_job_does_not_get_the_number_of_a_restored_one() {
+        let first = get_next_job_id().unwrap();
+        for restored in [first + 1000, first] {
+            keep_job_id(restored);
+            assert!(get_next_job_id().unwrap() > first + 1000);
+        }
     }
 
     /// The user has decided to keep his file. A hostile host sends its own nevertheless.

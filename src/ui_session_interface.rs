@@ -2029,6 +2029,14 @@ impl<T: InvokeUiSession> Session<T> {
         }
         let reconnect_count_thr = if cfg!(feature = "flutter") { 0 } else { 1 };
         let is_reconnected = self.reconnect_count.load(Ordering::SeqCst) > reconnect_count_thr;
+        if is_reconnected {
+            // They go on under the numbers that they have.
+            for job in pc.transfer.read_jobs.iter().chain(&pc.transfer.write_jobs) {
+                if let Ok(job) = serde_json::from_str::<hbb_common::fs::TransferJobMeta>(job) {
+                    hbb_common::fs::keep_job_id(job.id);
+                }
+            }
+        }
         // TODO: can add a confirm dialog
         let mut cnt = 1;
         for job_str in pc.transfer.read_jobs.iter() {

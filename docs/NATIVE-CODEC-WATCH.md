@@ -24,7 +24,8 @@ For all of them also NVD, OSV and the security trackers of Debian and Ubuntu.
   minute. `build-windows.ps1` does the same on Windows.
 - The build fails if the finished program does not contain the message of our frame limit, because then it does not contain our libvpx.
 - Builds with the feature `linux-pkg-config`, such as the tests of `scripts/fast`, use the libraries of Debian instead. They say nothing about
-  ours. `scripts/build deb` runs `frame_size_limit.rs`, `size_change.rs` and `picture_memory.rs` with our libvpx before it makes the package.
+  ours. `scripts/build deb` runs `frame_size_limit.rs`, `size_change.rs`, `picture_memory.rs`, `encoder_memory.rs` and `encoder_round_trip.rs`
+  with our libvpx before it makes the package.
 
 ## libsodium
 
@@ -114,6 +115,11 @@ for 40 damaged ones of VP8 they differ, as SSE and C do for 23.
 
 *The encoder of 1.17.0* makes other bytes than 1.15: after a change of the scene it raises the quantizer only halfway if its buffer allows it.
 Such pictures look better and are larger. Whether that costs time has not been measured.
+
+*A fault of older encoders.* libvpx 1.12.0, which Debian 12 has, writes outside of its memory when it packs a VP9 picture with all colours (4:4:4)
+in two threads: found with noise in 641x479. Since 1.14.1 the memory for the second tile follows the colour format, and each write is checked. We
+have 1.17.0. The 126 settings of `encoder_round_trip.rs` run there without a finding of AddressSanitizer, with the assembler code, which it does
+not check, and with plain C. So a build with Debian's library must not be given to anybody.
 
 ## libyuv
 

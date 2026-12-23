@@ -1,7 +1,8 @@
 //! What a host encodes is what a viewer shows: whole pictures, compared with their source, through our own encoder and decoder.
 //! libvpx has a patch of ours at the place where it packs a picture (res/vcpkg/libvpx/0013-small-tokens.patch). A mistake there
 //! would give pictures that can be decoded and show something else.
-#![cfg(target_os = "linux")]
+//! Debian's libvpx damages its heap in one of these settings (docs/NATIVE-CODEC-WATCH.md), so this runs in `scripts/build` only.
+#![cfg(all(target_os = "linux", not(feature = "linux-pkg-config")))]
 
 use scrap::codec::{EncoderApi, EncoderCfg};
 use scrap::vpxcodec::{VpxDecoder, VpxDecoderConfig, VpxEncoder, VpxEncoderConfig, VpxVideoCodecId};

@@ -316,7 +316,7 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
 - A viewer whose decoder or window is slower than the line gets no queue: it tells the host which pictures its decoder has taken, and
   the host lets no more wait there than it takes in a round trip. The decoder waits until the window has taken the last picture, so a
   slow computer decodes nothing that nobody would see. A hidden window is not waited for. (simulated, tested and used: with 15 % of
-  a processor core 4 to 7 pictures a second, 0.3 to 0.5 s old) A viewer up to
+  a processor core 4 to 7 pictures a second, 0.3 to 0.5 s old, and with a whole one 30) A viewer up to
   hardened.6 does not tell this. It asks for fewer pictures when its decoder falls behind, and until then up to eight can wait there,
   as between two old programs.
 - A second viewer that becomes slow no longer restarts the video of the others. The host sees how fast its decoder is and limits the
@@ -332,12 +332,13 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
 - The pictures of all sessions and windows together take at most two fifths of the memory of the computer, and no more than is
   free; swap and a page file count. A 4K display needs up to 190 MiB, and 350 where Dart draws it. A display that finds no
   room, or whose resolution is too high, says so instead of its picture, and the others go on. It appears by itself when so much is
-  free as it needs, whoever gives it back, or when its resolution changes. (tested with the real decoders; used with four 4K displays
-  and 2 GB)
+  free as it needs, whoever gives it back, or when its resolution changes. (tested with the real decoders; used with four 4K displays:
+  a computer with 1 GB shows one of them, and the way back to one display works each time)
 - One click on "all displays" no longer ends the server of a small host, and with it all sessions. A capture begins only if there is
   memory for it, also for a picture that is nothing but noise. If not, the display goes without 4:4:4, then with VP8 instead of VP9,
   and only then its viewers read that there is not enough memory. It is tried again every five seconds. A 4K display takes 160 to
-  220 MiB with VP8, which hosts up to 4 GB use, and 280 to 350 with VP9. (measured with the encoders, tested)
+  220 MiB with VP8, which hosts up to 4 GB use, and 280 to 360 with VP9. (measured with the encoders, tested, and used: a host with
+  3 GB shows four 4K displays, also full of tiny moving letters, and 300 MB stay free. In hardened.5 the system ended its server.)
 - How many processor cores the video uses depends on the size of the picture and the computer. Being busy at the moment of
   connecting no longer slows down the whole session. (measured on a PC)
 - The picture goes on when the remote screen gets another resolution or a phone is turned. (tested with the real encoder and

@@ -63,12 +63,15 @@ you connect to.
 
 ```sh
 dpkg-deb -x rustdesk-1.4.7-hardened.7.deb viewer
+export XAUTHORITY=${XAUTHORITY:-$HOME/.Xauthority}
+export HOME=$PWD/viewer/home XDG_CONFIG_HOME=$PWD/viewer/home XDG_CACHE_HOME=$PWD/viewer/home
 mkdir viewer/home
-XAUTHORITY=${XAUTHORITY:-$HOME/.Xauthority} HOME=$PWD/viewer/home XDG_CONFIG_HOME= viewer/usr/share/rustdesk/rustdesk
+viewer/usr/share/rustdesk/rustdesk
 rm -r viewer
 ```
 
-All that it keeps lies in `viewer/home` until the last line. It needs the libraries of an ordinary desktop.
+All that it keeps lies in `viewer/home` until the last line. Close the terminal afterwards, because it has the empty home folder too. The program needs
+the libraries of an ordinary desktop.
 
 ## Make it reachable
 

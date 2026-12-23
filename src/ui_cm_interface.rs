@@ -2154,7 +2154,18 @@ pub async fn start_ipc<T: InvokeUiCM>(cm: ConnectionManager<T>) {
     };
     match listener {
         Ok(mut incoming) => {
-            while let Some(result) = incoming.next().await {
+            // With administrator rights, this process has one session. Without one it does not stay.
+            #[cfg(target_os = "windows")]
+            let ends_alone = crate::common::is_administrator_files();
+            #[cfg(not(target_os = "windows"))]
+            let ends_alone = false;
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                let next = async {
+                    if !ends_alone { return incoming.next().await; }
+                    tokio::time::timeout_at(deadline, incoming.next()).await.ok().flatten()
+                };
+                let Some(result) = next.await else { break };
                 match result {
                     Ok(stream) => {
                         log::debug!("Got new connection");
@@ -2164,7 +2175,13 @@ pub async fn start_ipc<T: InvokeUiCM>(cm: ConnectionManager<T>) {
                             log::warn!("Rejected unauthorized _cm IPC peer");
                             continue;
                         }
-                        tokio::spawn(ipc_task(stream, cm.clone()));
+                        let session = ipc_task(stream, cm.clone());
+                        if ends_alone {
+                            // Its files are saved then, and it does not matter whether it has ever logged in.
+                            session.await;
+                            break;
+                        }
+                        tokio::spawn(session);
                     }
                     Err(err) => {
                         log::error!("Couldn't get cm client: {:?}", err);

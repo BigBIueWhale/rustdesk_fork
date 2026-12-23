@@ -575,8 +575,13 @@ async fn valid_resume_offsets_reach_the_wire_and_exact_file_tail() {
                     _ => panic!("unexpected message during live resume: {message:?}"),
                 }
             }
-            // The ordered reply follows downloaded data/Done through the real viewer.
+            // The ordered reply follows downloaded data/Done through the real viewer. The drive works beside that.
             live_keepalive(&mut peer, 99999).await;
+            if !upload {
+                time::timeout(Duration::from_secs(30), async {
+                    while live.0.ui_handler.file_completion_count() == 0 { time::sleep(Duration::from_millis(5)).await; }
+                }).await.expect("the download is not reported as finished");
+            }
             assert!(live.0.ui_handler.take_errors().is_empty());
             let session = live.0.clone();
             assert!(tokio::task::spawn_blocking(move || session.close_and_join()).await.unwrap());

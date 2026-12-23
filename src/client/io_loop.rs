@@ -3701,6 +3701,23 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
+    /// The host has compared a file that this viewer wants to continue.
+    async fn begin_file_at(&mut self, start: FileTransferStart, peer: &mut Stream) -> bool {
+        if let Some(job) = fs::get_job(start.id, &mut self.read_jobs) {
+            if let Err(error) = job.begins_at(&start).await {
+                fs::remove_job(start.id, &mut self.read_jobs);
+                let context = ViewerFileWriteContext::control(Some(start.id), start.file_num, "begin a file again");
+                return self.record_file_flow_failure(context, fs::explain(&error, fs::Task::Read));
+            }
+            self.timer = crate::rustdesk_interval(time::interval(crate::common::FILE_CLOCK));
+        } else if let Some(job) = fs::get_job(start.id, &mut self.write_jobs) {
+            if let Err(error) = job.begins_at(&start).await {
+                return self.fail_download(start.id, start.file_num, fs::explain(&error, fs::Task::Write), peer).await;
+            }
+        }
+        true
+    }
+
     async fn complete_file_confirmation(
         &mut self,
         completion: fs::FileConfirmationCompletion,
@@ -4280,6 +4297,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 return false;
                             }
                         }
+                        let waits_for_logon = crate::ui_session_interface::waits_for_logon(&pi);
                         self.handler.handle_peer_info(pi);
                         if shows_nothing {
                             log::info!("The host begins with display {named_display}, which is gone");
@@ -4332,7 +4350,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             crate::flutter::update_file_clipboard_required();
                         }
 
-                        if self.handler.is_file_transfer() {
+                        if self.handler.is_file_transfer() && !waits_for_logon {
                             let session = self.handler.lc.read().unwrap().session_id;
                             self.transfer_list = TransferList::claim(self.handler.get_id(), session);
                             if self.transfer_list.is_some() {
@@ -4589,6 +4607,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                         Some(file_response::Union::Bundle(bundle)) => {
                             return self.take_bundle(bundle, peer).await;
+                        }
+                        Some(file_response::Union::Start(start)) => {
+                            return self.begin_file_at(start, peer).await;
                         }
                         Some(file_response::Union::Block(block)) => {
                             if self.write_confirmations.contains(block.id) {

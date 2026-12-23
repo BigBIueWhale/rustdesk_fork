@@ -2333,6 +2333,13 @@ impl<T: InvokeUiSession> DerefMut for Session<T> {
 
 impl<T: InvokeUiSession> FileManager for Session<T> {}
 
+/// Before somebody has logged on, a Windows computer has no user whose files these could be: its login screen belongs to the
+/// system. Everywhere else, files are served without that. A peer that lies about its system keeps only itself waiting.
+pub(crate) fn waits_for_logon(pi: &PeerInfo) -> bool {
+    pi.platform == hbb_common::whoami::Platform::Windows.to_string()
+        && pi.username.is_empty() && pi.windows_sessions.sessions.is_empty()
+}
+
 #[async_trait]
 impl<T: InvokeUiSession> Interface for Session<T> {
     fn get_lch(&self) -> Arc<RwLock<LoginConfigHandler>> {
@@ -2409,15 +2416,9 @@ impl<T: InvokeUiSession> Interface for Session<T> {
             self.set_permission("restart", false);
         }
         if self.is_file_transfer() {
-            // A "no console user logged on" state only blocks file transfer on a Windows peer, where
-            // the pre-logon screen is the SYSTEM session with no interactive user or reachable profile.
-            // A unix peer serves file transfer at the CM service privilege regardless of any console
-            // session, so an empty username must not block it. Post-auth UX only (CPace gated the
-            // connection); a peer lying about its platform merely re-blocks itself.
-            let peer_is_windows = pi.platform == hbb_common::whoami::Platform::Windows.to_string();
-            if peer_is_windows && pi.username.is_empty() && pi.windows_sessions.sessions.is_empty()
-            {
-                self.on_error("No active console user logged on, please connect and logon first.");
+            if waits_for_logon(&pi) {
+                // After a restart, somebody is logged on soon. The transfers go on then, and nothing asks for a click.
+                self.connection_error("No active console user logged on, please connect and logon first.", true);
                 return;
             }
         } else if !self.is_port_forward() && !self.is_terminal() {

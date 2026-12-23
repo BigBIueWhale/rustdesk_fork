@@ -465,7 +465,11 @@ async fn valid_resume_offsets_reach_the_wire_and_exact_file_tail() {
     // The test UI observes completion for this exact smoke job.
     const ID: i32 = 18001;
     for offset in [2, u64::from(u32::MAX)] {
-        for upload in [true, false] {
+        for (upload, again) in [(true, false), (true, true), (false, false), (false, true)] {
+            // The host finds that the part is something else, and the whole file is sent.
+            if again && offset > 2 { continue; }
+            let whole = b"\0\0tail".as_ref();
+            let expected = if again { whole } else { b"tail" };
             let fixture = Fixture::new();
             let size = offset + 4;
             let mut source = fixture.sparse("source", size);
@@ -521,10 +525,16 @@ async fn valid_resume_offsets_reach_the_wire_and_exact_file_tail() {
                         assert!(confirmation_elapsed.is_none(), "duplicate confirmation");
                         assert_resume_confirmation(&confirm, ID, offset);
                         confirmation_elapsed = Some(started.elapsed());
+                        if upload || again {
+                            let start = if again { 0 } else { offset as u32 };
+                            let start = FileTransferStart { id: ID, file_num: 0, offset: start, ..Default::default() };
+                            peer.send(&fs::new_start(start)).await.unwrap();
+                            peer.flush_writer().await.unwrap();
+                        }
                         if !upload {
                             let mut response = FileResponse::new();
                             response.set_block(FileTransferBlock { id: ID, file_num: 0,
-                                data: b"tail".to_vec().into(), ..Default::default() });
+                                data: expected.to_vec().into(), ..Default::default() });
                             let mut message = Message::new();
                             message.set_file_response(response);
                             peer.send(&message).await.unwrap();
@@ -545,12 +555,12 @@ async fn valid_resume_offsets_reach_the_wire_and_exact_file_tail() {
                             assert!(confirmation_elapsed.is_some(), "data preceded confirmation");
                             assert_eq!((block.id, block.file_num, block.compressed), (ID, 0, false));
                             tail.extend_from_slice(&block.data);
-                            assert!(tail.len() <= 4, "resumed transfer sent prefix bytes");
+                            assert!(tail.len() <= expected.len(), "resumed transfer sent prefix bytes");
                         }
                         Some(file_response::Union::Done(done)) => {
                             assert!(confirmation_elapsed.is_some());
                             assert_eq!((done.id, done.file_num), (ID, 1));
-                            assert_eq!(tail, b"tail");
+                            assert_eq!(tail, expected);
                             // The host has saved it. Until it says so, the viewer keeps the upload in its list.
                             let mut response = FileResponse::new();
                             response.set_done(FileTransferDone { id: ID, file_num: 1, ..Default::default() });

@@ -203,7 +203,10 @@ fn stalled_receive_retirement_keeps_control_and_exact_cleanup_ownership() {
                 let completed = completion.take().unwrap();
                 assert!(completed.confirmation.is_none());
                 if phase == "mismatch" {
-                    assert!(completed.job.err().unwrap().to_string().contains("resume prefix differs"));
+                    // The part is something else. The file begins again with an empty one, which goes with its job.
+                    let mut job = completed.job.unwrap().unwrap();
+                    assert_eq!(job.take_untold_start().unwrap().offset, 0);
+                    drop(job);
                     assert!(completed.cancelled_log.is_none());
                 } else {
                     assert!(completed.job.unwrap().is_none());

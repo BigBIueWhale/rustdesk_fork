@@ -1840,6 +1840,14 @@ pub enum CmFileResponseKind {
         file_num: i32,
         error: String,
     },
+    /// The same as `FileTransferStart`, for a read job or a write job.
+    Start {
+        id: i32,
+        generation: u64,
+        file_num: i32,
+        offset: u32,
+        is_read: bool,
+    },
     /// This file could not be saved, and the job goes on.
     WriteSkipped {
         id: i32,

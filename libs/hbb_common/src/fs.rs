@@ -555,6 +555,12 @@ pub struct TransferJob {
     receive_file_offset: u64,
     #[serde(skip_serializing)]
     resume_preparing: bool,
+    /// This side has asked to go on with this file at this place. The other one may still say that it has to begin again.
+    #[serde(skip_serializing)]
+    asked_to_continue: Option<(i32, u32)>,
+    /// Where a file begins that the other side has asked to continue.
+    #[serde(skip_serializing)]
+    untold_start: Option<FileTransferStart>,
     #[serde(skip_serializing)]
     resume_cancelled: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     #[serde(skip)]
@@ -2526,6 +2532,18 @@ impl SendResumeContent {
     }
 }
 
+/// What has arrived of a file is not its beginning. After a power failure, a part can have its size without its content.
+#[derive(Debug)]
+struct PartDiffers;
+
+impl std::fmt::Display for PartDiffers {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("resume prefix differs from the current source")
+    }
+}
+
+impl std::error::Error for PartDiffers {}
+
 async fn prepare_resume_content(
     file: &mut File,
     size: u64,
@@ -2568,7 +2586,7 @@ async fn prepare_resume_content(
         if is_prefix {
             let proof: [u8; 32] = hash.clone().finalize().into();
             if expected_prefix.is_some_and(|expected| expected != proof) {
-                bail!("resume prefix differs from the current source");
+                return Err(PartDiffers.into());
             }
             prefix = Some(proof);
             if role == TransferRole::Send { sent_hash = Some(hash.clone()); }
@@ -4229,6 +4247,7 @@ impl TransferJob {
     pub fn is_read_step_ready(&self) -> bool {
         !self.is_last_job
             && !self.awaits_answer
+            && self.asked_to_continue.map_or(true, |(file_num, _)| file_num != self.file_num)
             && !(self.r#type == JobType::Generic
                 && self.enable_overwrite_detection
                 && self.file_is_waiting
@@ -4396,6 +4415,7 @@ impl TransferJob {
             )
         })?;
         self.validate_confirmation_target(self.id, file_num)?;
+        self.asked_to_continue = None;
         let mut prepared = if offset > 0 {
             self.set_stream_offset(file_num as usize, offset as u64, None).await.map(Some)
         } else {
@@ -4408,11 +4428,14 @@ impl TransferJob {
             prepared = self.confirm_fresh_receive().await.map(|()| None);
         }
         let action = match prepared {
-            Ok(Some(prefix)) => file_transfer_send_confirm_request::Union::Resume(FileTransferResume {
-                offset,
-                prefix_sha256: prefix.to_vec().into(),
-                ..Default::default()
-            }),
+            Ok(Some(prefix)) => {
+                self.asked_to_continue = Some((file_num, offset));
+                file_transfer_send_confirm_request::Union::Resume(FileTransferResume {
+                    offset,
+                    prefix_sha256: prefix.to_vec().into(),
+                    ..Default::default()
+                })
+            }
             Ok(None) => file_transfer_send_confirm_request::Union::OffsetBlk(0),
             Err(error) if self.role == TransferRole::Receive => {
                 self.give_up_received_file(error)?;
@@ -4472,7 +4495,24 @@ impl TransferJob {
         let is_unproven = self.role == TransferRole::Send && !self.in_pieces
             && matches!(r.union, Some(file_transfer_send_confirm_request::Union::OffsetBlk(_)));
         let prefix = if is_unproven { None } else { receive_confirmation_prefix(r)? };
-        match self.apply_confirmation(r, prefix).await {
+        let mut applied = self.apply_confirmation(r, prefix).await;
+        let asked = match &r.union {
+            Some(file_transfer_send_confirm_request::Union::Resume(resume)) if !self.is_cancelled() => Some(resume.offset),
+            _ => None,
+        };
+        if let Some(asked) = asked {
+            let is_receiver = self.role == TransferRole::Receive;
+            let mut offset = asked;
+            // If the sender cannot read its file, it cannot begin again either.
+            if applied.as_ref().err().map_or(false, |error| is_receiver || error.is::<PartDiffers>()) {
+                applied = self.begin_again().await;
+                if applied.is_ok() { offset = 0; }
+            }
+            if is_receiver || offset == 0 {
+                self.untold_start = Some(FileTransferStart { id: self.id, file_num: r.file_num, offset, ..Default::default() });
+            }
+        }
+        match applied {
             // The sender knows only that this file was confirmed, and sends it.
             Err(error) if self.role == TransferRole::Receive => {
                 self.give_up_received_file(error)?;
@@ -4480,6 +4520,48 @@ impl TransferJob {
                 Ok(())
             }
             applied => applied,
+        }
+    }
+
+    /// Begins with the current file at its first byte, because it could not be continued.
+    async fn begin_again(&mut self) -> ResultType<()> {
+        drop(self.data_stream.take());
+        // A slow drive can need long to remove a large part.
+        if let Some(incoming) = self.incoming.take() { tokio::task::spawn_blocking(move || incoming.discard()).await??; }
+        self.retire_current_file_state()?;
+        self.resume_preparing = false;
+        if self.role == TransferRole::Receive {
+            self.confirm_fresh_receive().await?;
+        } else {
+            let path = self.file(self.file_num).map(|file| self.path_here(self.file_num, &file.name))
+                .ok_or_else(|| anyhow!("file {} is not in the list", self.file_num))?;
+            self.data_stream = Some(Self::open_send_file(path).await?);
+        }
+        self.set_file_confirmed(true);
+        Ok(())
+    }
+
+    /// What the viewer has to hear before the next block.
+    pub fn take_untold_start(&mut self) -> Option<FileTransferStart> { self.untold_start.take() }
+
+    /// The host has compared what has arrived of the current file with its own.
+    pub async fn begins_at(&mut self, start: &FileTransferStart) -> ResultType<()> {
+        let asked = self.asked_to_continue.take().filter(|(file_num, _)| {
+            (start.id, start.file_num) == (self.id, self.file_num) && *file_num == start.file_num
+        });
+        let Some((_, offset)) = asked else { bail!("the other computer begins a file that nobody has continued") };
+        if start.offset == offset { return Ok(()); }
+        if start.offset != 0 { bail!("the other computer begins a file in its middle"); }
+        // They were counted when this side asked.
+        self.transferred = self.transferred.saturating_sub(offset.into());
+        self.finished_size = self.finished_size.saturating_sub(offset.into());
+        match self.begin_again().await {
+            Err(error) if self.role == TransferRole::Receive => {
+                self.give_up_received_file(error)?;
+                self.set_file_confirmed(true);
+                Ok(())
+            }
+            begun => begun,
         }
     }
 
@@ -4675,6 +4757,14 @@ pub fn new_done(id: i32, file_num: i32) -> Message {
         file_num,
         ..Default::default()
     });
+    let mut msg_out = Message::new();
+    msg_out.set_file_response(resp);
+    msg_out
+}
+
+pub fn new_start(start: FileTransferStart) -> Message {
+    let mut resp = FileResponse::new();
+    resp.set_start(start);
     let mut msg_out = Message::new();
     msg_out.set_file_response(resp);
     msg_out
@@ -7961,6 +8051,7 @@ mod tests {
                                     else { (&mut self.receiver, &mut self.sender) };
                                 let answer = first.confirm_with_offset(digest.file_num, offset).await.unwrap();
                                 second.confirm(&answer).await.unwrap();
+                                if let Some(start) = second.take_untold_start() { first.begins_at(&start).await.unwrap(); }
                                 None
                             }
                         }
@@ -8299,6 +8390,65 @@ mod tests {
         }
     }
 
+    /// After a power failure, a part can have its size without its content. The user does not have to do anything about it.
+    #[tokio::test]
+    async fn a_part_with_other_content_begins_again() {
+        for (is_upload, part) in [(true, b"abc"), (true, b"\0\0\0"), (false, b"abc"), (false, b"\0\0\0")] {
+            let tmp = TestTempDir::new("rustdesk_begins_again");
+            for folder in ["from", "to"] { std::fs::create_dir_all(tmp.join(folder)).unwrap(); }
+            for name in ["file", "other"] { std::fs::write(tmp.join("from").join(name), b"abcdef").unwrap(); }
+            let modified = seconds_since_epoch(&std::fs::metadata(tmp.join("from/file")).unwrap());
+            let digest = || FileTransferDigest { last_modified: modified, ..receive_digest(0, 6) };
+            {
+                let mut before = receive_job(&tmp.join("to"), &[("file", 6), ("other", 6)]);
+                before.inspect_receive_digest(&digest(), true).await.unwrap();
+                before.confirm_with_offset(0, 0).await.unwrap();
+                before.write(receive_block(0, part)).await.unwrap();
+            }
+            let mut receiver = receive_job(&tmp.join("to"), &[("file", 6), ("other", 6)]);
+            let mut sender = TransferJob::new_read(9, JobType::Generic, String::new(), tmp.join("from"), 0, true, false, true).unwrap();
+            assert_eq!(sender.init_data_stream_for_cm().await.unwrap(), Some((modified, 6)));
+            let found = receiver.inspect_receive_digest(&digest(), true).await.unwrap().0;
+            assert!(matches!(found, DigestCheckResult::NeedConfirm(found) if found.transferred_size == 3));
+            // The viewer asks, and the host compares.
+            let (viewer, host) = if is_upload { (&mut sender, &mut receiver) } else { (&mut receiver, &mut sender) };
+            let middle = FileTransferStart { id: 9, offset: 2, ..Default::default() };
+            assert!(viewer.begins_at(&middle).await.is_err(), "nobody has asked");
+            let asked = viewer.confirm_with_offset(0, 3).await.unwrap();
+            assert_eq!(viewer.is_read_step_ready(), false);
+            host.confirm(&asked).await.unwrap();
+            let start = host.take_untold_start();
+            let is_same = part == b"abc";
+            assert_eq!(start.as_ref().map(|start| start.offset), if !is_same { Some(0) } else { is_upload.then(|| 3) });
+            if let Some(start) = start { viewer.begins_at(&start).await.unwrap(); }
+            assert!(viewer.begins_at(&middle).await.is_err(), "only once");
+            assert!(sender.is_read_step_ready());
+            let expected = if is_same { (3, 6) } else { (0, 6) };
+            assert_eq!((sender.finished_size(), receiver.finished_size()), (expected.0, expected.0));
+            let mut sent = Vec::new();
+            while sender.file_num() == 0 {
+                let Some(block) = sender.read().await.unwrap() else { break };
+                sent.extend_from_slice(&block.data);
+                receiver.write(block).await.unwrap();
+            }
+            assert_eq!(sent, b"abcdef"[expected.0 as usize..].to_vec());
+            receiver.finish_current_write_file().await.unwrap();
+            receiver.begin_saving().await.unwrap();
+            receiver.saved().await.unwrap();
+            let names: Vec<_> = std::fs::read_dir(tmp.join("to")).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+            assert_eq!(names, ["file"], "{} {:?} {:?}", is_upload, part, receiver.not_transferred.message());
+            assert_eq!(std::fs::read(tmp.join("to/file")).unwrap(), b"abcdef");
+        }
+        // The host cannot let a viewer begin in the middle.
+        let tmp = TestTempDir::new("rustdesk_begins_in_the_middle");
+        std::fs::create_dir_all(&tmp.path).unwrap();
+        std::fs::write(tmp.join("file"), b"abcdef").unwrap();
+        let mut sender = TransferJob::new_read(9, JobType::Generic, String::new(), tmp.join("file"), 0, true, false, true).unwrap();
+        sender.init_data_stream_for_cm().await.unwrap();
+        sender.confirm_with_offset(0, 3).await.unwrap();
+        assert!(sender.begins_at(&FileTransferStart { id: 9, offset: 2, ..Default::default() }).await.is_err());
+    }
+
     /// The user has decided to keep his file. A hostile host sends its own nevertheless.
     #[cfg(unix)]
     #[tokio::test]
@@ -8634,8 +8784,8 @@ mod tests {
             };
             for mut job in dead { job.drive_ends(&mut unheard).await; }
             let told = end.unwrap_or_default();
-            // Nobody else has touched the parts.
-            assert!(!told.contains("arrived earlier is gone"), "round {round}, {attempts} attempts, upload {upload}: {told}");
+            // Nobody else has touched the parts, and one that does not fit begins again.
+            assert!(!told.contains("arrived earlier is gone") && !told.contains("prefix differs"), "round {round}, {attempts} attempts, upload {upload}: {told}");
             let mut arrived: HashMap<Vec<u8>, usize> = HashMap::new();
             let mut parts = Vec::new();
             for entry in get_recursive_files(&get_string(&to), true).unwrap() {

@@ -513,6 +513,8 @@ fn controlled_file_response_context(message: &Message) -> Option<ControlledFileW
             let first = value.files.first().map_or(-1, |file| file.file_num);
             ControlledFileWriteContext::response(Some(value.id), first, "file announcement")
         }
+        Some(file_response::Union::Start(value)) =>
+            ControlledFileWriteContext::response(Some(value.id), value.file_num, "file start response"),
         Some(file_response::Union::Bundle(value)) => {
             let first = value.files.first().copied().unwrap_or(-1);
             ControlledFileWriteContext::response(Some(value.id), first, "file bundle response")
@@ -6860,7 +6862,8 @@ impl Connection {
                 }
                 completion = conn.file_confirmations.next() => {
                     match completion.job {
-                        Ok(Some(job)) => {
+                        Ok(Some(mut job)) => {
+                            if let Some(start) = job.take_untold_start() { conn.send(fs::new_start(start)).await; }
                             conn.read_jobs.push(job);
                             conn.file_timer = crate::rustdesk_interval(time::interval(crate::common::FILE_CLOCK));
                         }
@@ -13030,6 +13033,13 @@ impl Connection {
                     let mut message = Message::new();
                     message.set_file_action(action);
                     self.send(message).await;
+                }
+            }
+            ipc::CmFileResponseKind::Start { id, generation, file_num, offset, is_read } => {
+                let known = if is_read { self.cm_read_jobs.get(&id).map(|job| job.generation) }
+                    else { self.cm_write_jobs.get(&id).map(|job| job.generation) };
+                if known == Some(generation) {
+                    self.send(fs::new_start(FileTransferStart { id, file_num, offset, ..Default::default() })).await;
                 }
             }
             ipc::CmFileResponseKind::WriteSkipped { id, generation, file_num, reason } => {

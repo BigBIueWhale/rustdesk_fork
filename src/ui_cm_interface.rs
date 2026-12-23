@@ -3226,6 +3226,14 @@ async fn handle_fs(
             read_all_files(path, include_hidden, piece, id, request_id, responder).await?;
         }
     }
+    for (jobs, is_read) in [(&mut *read_jobs, true), (&mut *write_jobs, false)] {
+        for transfer in jobs.iter_mut() {
+            if let Some(start) = transfer.job.take_untold_start() {
+                responder.send(ipc::CmFileResponseKind::Start {
+                    id: start.id, generation: transfer.generation, file_num: start.file_num, offset: start.offset, is_read })?;
+            }
+        }
+    }
     for transfer in write_jobs.iter_mut() {
         for (file_num, reason) in transfer.job.take_untold_failures() {
             responder.send(ipc::CmFileResponseKind::WriteSkipped {
@@ -7305,7 +7313,7 @@ mod tests {
 
     #[cfg(not(target_os = "ios"))]
     #[tokio::test(flavor = "current_thread")]
-    async fn r_s11c_4d_cm_resume_confirmation_fails_before_peer_progress() {
+    async fn r_s11c_4d_a_file_that_cannot_be_continued_begins_again() {
         let temp = CmFileTestDir::new("resume_failure");
         let (tx, mut rx) = cm_egress_channel();
         let responder = CmFileResponder {
@@ -7358,20 +7366,35 @@ mod tests {
         .await
         .expect("resume refusal must be published");
 
-        match next_cm_file_test_response(&mut rx).await {
-            ipc::CmFileResponseKind::WriteFailed {
-                id,
-                generation,
-                file_num,
-                error,
-            } => {
-                assert_eq!((id, generation, file_num), (75, 14, 0));
-                assert!(!error.is_empty());
+        // Nothing of what the viewer has asked for is taken for the beginning of the file.
+        assert!(matches!(next_cm_file_test_response(&mut rx).await, ipc::CmFileResponseKind::Start {
+            id: 75, generation: 14, file_num: 0, offset: 0, is_read: false }));
+        assert_eq!(write_jobs.len(), 1);
+        handle_fs(ipc::FS::WriteBlock { id: 75, file_num: 0, data: b"content".to_vec().into(), compressed: false, conn_id: 54,
+            generation: 14 }, &mut write_jobs, &mut read_jobs, responder, false).await.unwrap();
+        handle_fs(ipc::FS::WriteDone { id: 75, file_num: 1, conn_id: 54, generation: 14 }, &mut write_jobs, &mut read_jobs,
+            responder, false).await.unwrap();
+        assert_eq!(fs::read(temp.path.join("resume.bin")).unwrap(), b"content");
+
+        // The same for a file that the manager reads.
+        handle_fs(ipc::FS::ReadFile { path: temp.path.join("resume.bin").to_string_lossy().into_owned(), id: 76, file_num: 0,
+            include_hidden: true, conn_id: 54, overwrite_detection: true, pieces: None, generation: 15 },
+            &mut write_jobs, &mut read_jobs, responder, false).await.unwrap();
+        while read_jobs[0].job.is_read_step_ready() { handle_read_jobs_tick(&mut read_jobs, responder).await.unwrap(); }
+        handle_fs(ipc::FS::SendConfirmForRead { id: 76, file_num: 0, confirmation: Some(ipc::CmFileConfirmation::Resume {
+            offset: 1, prefix_sha256: vec![0; 32].into() }), conn_id: 54, generation: 15 },
+            &mut write_jobs, &mut read_jobs, responder, false).await.unwrap();
+        handle_read_jobs_tick(&mut read_jobs, responder).await.unwrap();
+        loop {
+            match next_cm_file_test_response(&mut rx).await {
+                ipc::CmFileResponseKind::Start { id: 76, generation: 15, file_num: 0, offset: 0, is_read: true } => break,
+                ipc::CmFileResponseKind::ReadError { error, .. } => panic!("{error}"),
+                ipc::CmFileResponseKind::ReadBlock { .. } => panic!("a block before the start"),
+                _ => {}
             }
-            response => panic!("unexpected resume-refusal response: {response:?}"),
         }
-        assert!(write_jobs.is_empty());
-        assert_eq!(fs::read_dir(&temp.path).unwrap().count(), 0);
+        assert!(matches!(next_cm_file_test_response(&mut rx).await, ipc::CmFileResponseKind::ReadBlock { id: 76, data, .. }
+            if data.as_ref() == b"content"));
     }
 
     #[tokio::test(flavor = "current_thread")]

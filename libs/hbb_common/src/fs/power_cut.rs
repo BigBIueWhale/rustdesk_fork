@@ -141,10 +141,11 @@ pub(super) fn cut(root: &Path, last: u64) {
                 !is_this
             });
             if !lost { continue; }
-            // Some of it is there, and the time is what it was.
+            // Some of it is there, and the time is what it was. The size can already be right, and the rest is empty then.
             let time = filetime::FileTime::from_last_modification_time(&found);
             let file = std::fs::OpenOptions::new().write(true).open(entry.path()).unwrap();
             file.set_len(found.len() / 2).unwrap();
+            if found.ino() % 2 == 0 { file.set_len(found.len()).unwrap(); }
             filetime::set_file_handle_times(&file, None, Some(time)).unwrap();
         }
     }

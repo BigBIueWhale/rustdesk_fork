@@ -383,6 +383,40 @@ async fn a_folder_is_sent_without_waiting_for_a_clock() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// After a power failure at the viewer, its part can have the right size and another content.
+#[tokio::test]
+async fn a_viewer_whose_part_is_something_else_gets_the_whole_file() {
+    let _turn = CREDENTIAL_TEST.lock().unwrap();
+    let file = std::env::temp_dir().join(format!("rustdesk-part-differs-{}", uuid::Uuid::new_v4()));
+    std::fs::write(&file, b"content").unwrap();
+    let (conn, mailboxes, mut peer) = file_session(5_000_065).await;
+    let session = serve_files(conn, mailboxes);
+    peer.send(&fs::new_send(17, JobType::Generic, file.to_string_lossy().into_owned(), 0, true, String::new())).await.unwrap();
+    let mut begins_at = None;
+    loop {
+        match next_file_response(&mut peer).await.expect("the host stands still") {
+            file_response::Union::Digest(digest) => {
+                let mut action = FileAction::new();
+                action.set_send_confirm(FileTransferSendConfirmRequest { id: 17, file_num: digest.file_num,
+                    union: Some(file_transfer_send_confirm_request::Union::Resume(FileTransferResume { offset: 3,
+                        prefix_sha256: vec![0; 32].into(), ..Default::default() })), ..Default::default() });
+                let mut answer = Message::new();
+                answer.set_file_action(action);
+                peer.send(&answer).await.unwrap();
+            }
+            file_response::Union::Start(start) => begins_at = Some((start.id, start.file_num, start.offset)),
+            file_response::Union::Block(block) => {
+                assert_eq!((begins_at, block.data.as_ref()), (Some((17, 0, 0)), b"content".as_ref()));
+                break;
+            }
+            file_response::Union::Error(error) => panic!("{}", error.error),
+            _ => {}
+        }
+    }
+    session.abort();
+    std::fs::remove_file(&file).unwrap();
+}
+
 /// Whether the connection manager hears soon that the line has taken a message of job 17.
 async fn is_reported(commands: &mut mpsc::Receiver<ipc::Data>, patience: Duration) -> bool {
     loop {

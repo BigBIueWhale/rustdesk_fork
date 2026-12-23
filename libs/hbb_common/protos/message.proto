@@ -537,7 +537,17 @@ message FileResponse {
     ReadEmptyDirsResponse empty_dirs = 6;
     FileTransferAhead ahead = 7;
     FileTransferBundle bundle = 8;
+    FileTransferStart start = 9;
   }
+}
+
+// From the host, after a `FileTransferResume` for a file. A part can have its size without its content, for example after a
+// power failure. The side that is asked compares it, and if it is not the beginning of this file, both begin at 0. A viewer
+// that sends the file waits for this. One that receives it hears it only if the file begins again.
+message FileTransferStart {
+  int32 id = 1;
+  sint32 file_num = 2;
+  uint32 offset = 3;
 }
 
 // The sender of the files asks for some of them before their turn. The receiver looks and answers for all of them with one

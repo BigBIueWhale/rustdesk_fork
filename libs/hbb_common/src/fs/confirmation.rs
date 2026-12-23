@@ -446,9 +446,16 @@ mod tests {
                 assert!(job.file_confirmed());
                 assert_eq!((job.finished_size(), job.transferred()), (3, 3));
                 assert_eq!(job.read().await.unwrap().unwrap().data.as_ref(), b"def");
+                assert!(job.take_untold_start().is_none());
                 job.retire_current_file_state().unwrap();
             } else {
-                assert!(result.job.err().unwrap().to_string().contains("resume prefix differs"));
+                // The part of the receiver is something else, so the file begins again.
+                let mut job = result.job.unwrap().unwrap();
+                assert!(job.file_confirmed());
+                assert_eq!(job.take_untold_start().unwrap().offset, 0);
+                assert_eq!((job.finished_size(), job.transferred()), (0, 0));
+                assert_eq!(job.read().await.unwrap().unwrap().data.as_ref(), b"abcdef");
+                job.retire_current_file_state().unwrap();
             }
             assert_eq!(fixture.source_handles(), 0);
             assert_eq!(std::fs::read(fixture.source()).unwrap(), b"abcdef");

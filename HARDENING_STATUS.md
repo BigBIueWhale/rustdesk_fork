@@ -859,7 +859,9 @@ the account of the login screen, for example `gdm-greeter`, and replaces it when
   takes it before the service starts after boot. It goes when somebody stops the service and when it is removed.
 - If another program had the port before, the service keeps trying, and the main window says so.
 - The service puts the protection of its folder in `ProgramData` right at each start and does not trust a password file that
-  another account could have put there. Its pipes are below a prefix that only administrators can create.
+  another account could have put there. A link or a folder of somebody else at that name is moved aside and not used. (read; tested is only
+  whom it trusts) Its pipes are below a prefix that only administrators can create.
+- A library that lies beside the setup program is not loaded, for example a `msi.dll` in Downloads. (read, also in the finished file)
 - `hardened.1` also put the password into the settings of the user who had set it, where each of his programs can read it. As soon as the
   service has the password, the programs of RustDesk that this user runs remove it there, and from what is left of damaged settings. For
   another account that happens at its next logon. (used after an update from `hardened.1`; another account is only tested) Whoever has read it before still knows it; only a new password helps against that.
@@ -905,9 +907,7 @@ the account of the login screen, for example `gdm-greeter`, and replaces it when
 
 1. Not tried yet: sound to the Windows computer, recording on it, unplugging the last monitor, Windows 10,
    and a real graphics card.
-2. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
-   setup.
-3. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
+2. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
 
 Known limits:
 

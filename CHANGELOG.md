@@ -14,6 +14,8 @@ all sessions of the old one. A damaged settings file does not lose the password.
 **Waking.** "Wake up" in the menu of a saved computer wakes it through its network, also from far away, through another of your computers that is
 awake there. [How](docs/WAKE-ON-LAN.md).
 
+**Through a proxy.** A viewer in a network that only lets a proxy out can use it, with SOCKS5 or HTTP CONNECT.
+
 **When the network goes away.** The window says so within seconds, and nothing that you type meanwhile is carried out later. As soon as the network
 is back, the session goes on where it was: picture, files, terminal, tunnels, a call.
 

@@ -14,7 +14,8 @@ use hbb_common::{
     log,
     moving_session::is_answer,
     rendezvous_proto::ConnType,
-    socket_client::addresses_of,
+    config::is_behind_proxy,
+    socket_client::{addresses_of, connect_as_viewer},
     sodiumoxide::crypto::hash::sha256,
     tcp::{
         moving::{Answer, Kind, SIGN_OF_LIFE},
@@ -337,7 +338,8 @@ where
     let mut others = Vec::new();
     let look_up = |pause| async move {
         sleep(pause).await;
-        addresses_of(target).await
+        // The proxy looks names up itself.
+        if is_behind_proxy() { Ok(Vec::new()) } else { addresses_of(target).await }
     };
     let lookup = look_up(Duration::ZERO);
     tokio::pin!(lookup);
@@ -346,17 +348,22 @@ where
     let has_patient_one = AtomicBool::new(false);
     let mut attempts = FuturesUnordered::new();
     let mut turn = 0;
-    let attempt = |address| {
+    // Without an address, it goes through the proxy.
+    let attempt = |address: Option<SocketAddr>| {
         let key = &key;
         let (connected, has_patient_one) = (&connected, &has_patient_one);
         async move {
             let limit = CONNECT_LIMIT.as_millis() as u64;
-            let stream = FramedStream::new(address, None, limit).await.ok()?;
+            let stream = match address {
+                Some(address) => Stream::Tcp(FramedStream::new(address, None, limit).await.ok()?),
+                // Two more round trips, and the way of the proxy itself.
+                None => connect_as_viewer(target, 2 * limit).await.ok()?,
+            };
             connected.fetch_add(1, Ordering::Relaxed);
             provers.news.notify_waiters();
             let is_patient = !has_patient_one.swap(true, Ordering::Relaxed);
             let limit = if is_patient { PATIENT_KEY_LIMIT } else { KEY_LIMIT };
-            let proved = provers.prove(key(Stream::Tcp(stream)), limit).await;
+            let proved = provers.prove(key(stream), limit).await;
             if is_patient {
                 has_patient_one.store(false, Ordering::Relaxed);
             }
@@ -413,10 +420,15 @@ where
             // One that waits for an answer to the password does not keep others from connecting.
             let connecting = attempts.len().saturating_sub(connected.load(Ordering::Relaxed));
             if connecting < MOST_CONNECTING {
-                // A name can have ten addresses. The computer is most likely where it was.
-                attempts.extend(last.map(&attempt));
-                attempts.extend(others.get(turn % others.len().max(1)).copied().map(&attempt));
-                turn += 1;
+                // The user may choose another one, or none, while the network is away.
+                if is_behind_proxy() {
+                    attempts.push(attempt(None));
+                } else {
+                    // A name can have ten addresses. The computer is most likely where it was.
+                    attempts.extend(last.map(Some).map(&attempt));
+                    attempts.extend(others.get(turn % others.len().max(1)).copied().map(Some).map(&attempt));
+                    turn += 1;
+                }
             }
             next.as_mut().reset(Instant::now() + searching.pause(started));
         }

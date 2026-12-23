@@ -24,7 +24,9 @@ use tokio::sync::watch;
 mod former_passwords;
 mod permanent_password;
 mod last_password;
+mod proxy_settings;
 mod system_password;
+pub use proxy_settings::{chosen_proxy, is_behind_proxy, ProxySettings};
 pub use system_password::check_system_password;
 
 #[cfg(target_os = "linux")]
@@ -6723,6 +6725,8 @@ pub struct LocalConfig {
     /// the file of the computer, where a write could undo the one that saves a new password.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     tickets: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "ProxySettings::is_direct")]
+    proxy: ProxySettings,
 }
 
 impl LocalConfig {

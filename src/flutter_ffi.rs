@@ -1367,6 +1367,24 @@ pub fn main_start_status_sync() {
     start_main_status_sync();
 }
 
+/// The proxy for the connections of the viewer. The password stays here.
+pub struct ProxyChoice {
+    /// `socks5://proxy.example:1080` or `http://proxy.example:3128`, or empty for direct connections.
+    pub address: String,
+    pub user: String,
+    pub has_password: bool,
+}
+
+pub fn main_get_proxy() -> ProxyChoice {
+    let settings = LocalConfig::get_proxy();
+    ProxyChoice { has_password: settings.has_password(), address: settings.address, user: settings.user }
+}
+
+/// Without a password, the saved one stays if the proxy and the user do.
+pub fn main_set_proxy(address: String, user: String, password: Option<String>) -> Result<()> {
+    Ok(LocalConfig::set_proxy(&address, &user, password.as_deref())?)
+}
+
 pub fn main_get_local_option(key: String) -> SyncReturn<String> {
     SyncReturn(get_local_option(key))
 }

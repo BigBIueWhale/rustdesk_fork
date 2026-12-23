@@ -1,0 +1,244 @@
+use super::*;
+use bytes::Bytes;
+use std::{
+    net::{Ipv4Addr, SocketAddr},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+};
+use tokio::{
+    io::duplex,
+    net::{TcpListener, TcpStream},
+};
+
+const SOCKS5: &str = "socks5://proxy.example:1080";
+const HTTP: &str = "http://proxy.example:3128";
+
+/// Runs one question against prepared answers: after each part of what the viewer says, the proxy says the next one.
+/// Returns the result, what the viewer has said, and what it can read afterwards.
+async fn asked(proxy: Proxy, host: &str, answers: Vec<Vec<u8>>) -> (Result<(), Failure>, Vec<u8>, Vec<u8>) {
+    let (mut viewer, mut other) = duplex(1 << 16);
+    let speaker = tokio::spawn(async move {
+        let mut said = Vec::new();
+        for answer in answers {
+            let mut part = vec![0; 1024];
+            let length = other.read(&mut part).await.unwrap_or(0);
+            said.extend(&part[..length]);
+            other.write_all(&answer).await.ok();
+        }
+        said
+    });
+    let result = tokio::time::timeout(Duration::from_secs(5), proxy.ask(&mut viewer, host, 21118))
+        .await
+        .expect("the proxy has ended, and the viewer still waits");
+    viewer.shutdown().await.unwrap();
+    let said = speaker.await.unwrap();
+    let mut rest = Vec::new();
+    viewer.read_to_end(&mut rest).await.unwrap();
+    (result, said, rest)
+}
+
+fn proxy(address: &str) -> Proxy {
+    Proxy::new(address, "", "").unwrap()
+}
+
+const BOUND: [u8; 10] = [5, 0, 0, 1, 10, 0, 0, 1, 0x12, 0x34];
+const HOST_SPEAKS: &[u8] = b"\r\n\r\nthe first bytes of the computer\0\x05\x00";
+
+#[tokio::test]
+async fn socks5_asks_in_the_form_of_the_address_and_takes_nothing_of_the_computer() {
+    let long = "a".repeat(63) + ".example";
+    for (host, address) in [
+        ("192.0.2.7", vec![1, 192, 0, 2, 7]),
+        ("::ffff:192.0.2.7", vec![1, 192, 0, 2, 7]),
+        ("2001:db8::7", [&[4u8, 0x20, 1, 0xd, 0xb8][..], &[0; 11], &[7]].concat()),
+        ("home.example", [&[3u8, 12][..], b"home.example"].concat()),
+        (&long, [&[3u8, long.len() as u8][..], long.as_bytes()].concat()),
+    ] {
+        for bound in [
+            BOUND.to_vec(),
+            [&[5u8, 0, 0, 4][..], &[9; 18]].concat(),
+            [&[5u8, 0, 0, 3, 255][..], &[b'x'; 257]].concat(),
+            [5, 0, 0, 3, 0, 1, 2].to_vec(),
+        ] {
+            let last = [&bound[..], HOST_SPEAKS].concat();
+            let (result, said, rest) = asked(proxy(SOCKS5), host, vec![vec![5, 0], last]).await;
+            assert_eq!(result, Ok(()));
+            assert_eq!(said, [&[5u8, 1, 0, 5, 1, 0][..], &address, &21118u16.to_be_bytes()].concat(), "{host}");
+            assert_eq!(rest, HOST_SPEAKS);
+        }
+    }
+}
+
+#[tokio::test]
+async fn http_asks_in_the_form_of_the_address_and_takes_nothing_of_the_computer() {
+    for (host, target) in [
+        ("192.0.2.7", "192.0.2.7:21118"), ("2001:db8::7", "[2001:db8::7]:21118"), ("home.example", "home.example:21118"),
+    ] {
+        for answer in [
+            "HTTP/1.1 200 Connection established\r\n\r\n", "HTTP/1.0 200\r\n\r\n",
+            // It has no body, whatever this says.
+            "HTTP/1.1 204 X\r\nContent-Length: 9\r\nTransfer-Encoding: chunked\r\n\r\n",
+        ] {
+            let answer = [answer.as_bytes(), HOST_SPEAKS].concat();
+            let (result, said, rest) = asked(proxy(HTTP), host, vec![answer]).await;
+            assert_eq!(result, Ok(()));
+            assert_eq!(String::from_utf8(said).unwrap(), format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n"));
+            assert_eq!(rest, HOST_SPEAKS);
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_login_goes_to_a_proxy_that_wants_it() {
+    let login = |address| Proxy::new(address, "mé", "p:w").unwrap();
+    let (result, said, _) = asked(login(SOCKS5), "192.0.2.7", vec![vec![5, 2], vec![1, 0], BOUND.to_vec()]).await;
+    assert_eq!(result, Ok(()));
+    assert!(said.starts_with(&[&[5u8, 2, 0, 2, 1, 3][..], "mé".as_bytes(), &[3], b"p:w", &[5, 1, 0]].concat()));
+    // One that wants none does not get it.
+    let (result, said, _) = asked(login(SOCKS5), "192.0.2.7", vec![vec![5, 0], BOUND.to_vec()]).await;
+    assert_eq!(result, Ok(()));
+    assert!(!said.windows(3).any(|part| part == b"p:w"));
+
+    let (result, said, _) = asked(login(HTTP), "192.0.2.7", vec![b"HTTP/1.1 200 OK\r\n\r\n".to_vec()]).await;
+    assert_eq!(result, Ok(()));
+    let said = String::from_utf8(said).unwrap();
+    assert!(said.contains("\r\nProxy-Authorization: Basic bcOpOnA6dw==\r\n"), "{said}");
+
+    for (proxy, answers) in [
+        (login(SOCKS5), vec![vec![5, 2], vec![1, 1]]),
+        (login(SOCKS5), vec![vec![5, 0xff]]),
+        (proxy(SOCKS5), vec![vec![5, 0xff]]),
+        (login(HTTP), vec![b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n".to_vec()]),
+    ] {
+        assert_eq!(asked(proxy, "192.0.2.7", answers).await.0, Err(Failure::LoginNeeded));
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_says_whose_fault_it_is() {
+    for (reply, failure) in [(1, Failure::ComputerNotReached), (2, Failure::Refused), (5, Failure::ComputerNotReached), (9, Failure::Nonsense)] {
+        let answers = vec![vec![5, 0], vec![5, reply, 0, 1, 0, 0, 0, 0, 0, 0]];
+        assert_eq!(asked(proxy(SOCKS5), "192.0.2.7", answers).await.0, Err(failure), "{reply}");
+    }
+    for (status, failure) in [
+        ("403 Forbidden", Failure::Refused), ("405 x", Failure::Refused), ("302 Found", Failure::Refused),
+        ("502 Bad Gateway", Failure::ComputerNotReached), ("504 x", Failure::ComputerNotReached), ("100 Continue", Failure::Nonsense),
+    ] {
+        let answers = vec![format!("HTTP/1.1 {status}\r\nX: y\r\n\r\n").into_bytes()];
+        assert_eq!(asked(proxy(HTTP), "192.0.2.7", answers).await.0, Err(failure), "{status}");
+    }
+    // The zone means a network of this computer, and such a name nothing at all.
+    for host in ["fe80::1%eth0", "a b", "a\r\nX: y", "ä.example"] {
+        for kind in [SOCKS5, HTTP] {
+            let (result, said, _) = asked(proxy(kind), host, vec![]).await;
+            assert_eq!((result, said.len()), (Err(Failure::ComputerNotReached), 0));
+        }
+    }
+}
+
+/// Cut off anywhere, changed anywhere, or without an end: it returns, and never says that all is well without reason.
+#[tokio::test]
+async fn a_hostile_proxy_gets_an_error_and_no_memory() {
+    let socks = [&[5u8, 0][..], &BOUND].concat();
+    for length in 0..socks.len() {
+        // It hangs up behind the last byte.
+        let (first, second) = socks[..length].split_at(length.min(2));
+        let answers = if length < 2 { vec![first.to_vec()] } else { vec![first.to_vec(), second.to_vec()] };
+        assert!(asked(proxy(SOCKS5), "192.0.2.7", answers).await.0.is_err(), "{length}");
+    }
+    for at in [0, 1, 2, 3, 5] {
+        for value in 0..=255u8 {
+            let mut changed = socks.clone();
+            changed[at] = value;
+            let is_same_meaning = changed[..4] == socks[..4] && matches!((changed[5], at), (_, 5) if value == 1);
+            let answers = vec![changed[..2].to_vec(), changed[2..].to_vec()];
+            let result = asked(proxy(SOCKS5), "192.0.2.7", answers).await.0;
+            assert!(result.is_err() || changed == socks || is_same_meaning || at == 5 && matches!(value, 1 | 3), "{at} {value}");
+        }
+    }
+    let http = b"HTTP/1.1 200 OK\r\nA: b\r\n\r\n";
+    for length in 0..http.len() {
+        assert!(asked(proxy(HTTP), "192.0.2.7", vec![http[..length].to_vec()]).await.0.is_err(), "{length}");
+    }
+    for nonsense in [
+        &b"HTTP/2 200\r\n\r\n"[..], b"SSH-2.0-OpenSSH_9\r\n\r\n", b"\r\n\r\n", b"HTTP/1.1  200\r\n\r\n", b"HTTP/1.1 2000 OK\r\n\r\n",
+        b"HTTP/1.1 +20 OK\r\n\r\n", b"HTTP/1.1\r\n\r\n", b"HTTP/1.1 20 OK\r\n\r\n", b"HTTP/1.1 200OK\r\n\r\n",
+    ] {
+        assert!(asked(proxy(HTTP), "192.0.2.7", vec![nonsense.to_vec()]).await.0.is_err(), "{nonsense:?}");
+    }
+    // An endless header ends at a fixed length, and what comes after it was not read.
+    let endless = [&b"HTTP/1.1 200 OK\r\n"[..], &[b'x'; 3 * LONGEST_ANSWER]].concat();
+    let length = endless.len();
+    let (result, _, rest) = asked(proxy(HTTP), "192.0.2.7", vec![endless]).await;
+    assert_eq!((result, length - rest.len()), (Err(Failure::Nonsense), LONGEST_ANSWER));
+}
+
+/// A proxy on this computer that speaks SOCKS5 and connects to `host`, whatever it is asked for.
+async fn socks5_to(host: SocketAddr) -> (SocketAddr, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let (address, used) = (listener.local_addr().unwrap(), Arc::new(AtomicUsize::new(0)));
+    let count = used.clone();
+    tokio::spawn(async move {
+        while let Ok((mut viewer, _)) = listener.accept().await {
+            count.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let _: [u8; 3] = read(&mut viewer).await?;
+                viewer.write_all(&[5, 0]).await?;
+                let mut question = [0; 512];
+                viewer.read(&mut question).await?;
+                let mut host = TcpStream::connect(host).await?;
+                viewer.write_all(&BOUND).await?;
+                tokio::io::copy_bidirectional(&mut viewer, &mut host).await
+            });
+        }
+    });
+    (address, used)
+}
+
+#[tokio::test]
+async fn a_message_right_behind_the_answer_arrives_and_no_address_of_the_computer_is_named() {
+    let host = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let (address, used) = socks5_to(host.local_addr().unwrap()).await;
+    let connect = async {
+        let proxy = Proxy::new(&format!("socks5://{address}"), "", "").unwrap();
+        let mut stream = proxy.connect("home.example", 5000).await.unwrap();
+        // Nobody may look for the computer where the proxy is.
+        assert_eq!(stream.remote_addr(), None);
+        stream.next_timeout(5000).await.unwrap().unwrap()
+    };
+    let speak = async {
+        let (socket, address) = host.accept().await.unwrap();
+        let mut stream = FramedStream::from(socket, address);
+        stream.send_bytes(Bytes::from_static(b"hello")).await.unwrap();
+        stream
+    };
+    let (received, _stream) = tokio::join!(connect, speak);
+    assert_eq!(&received[..], b"hello");
+    assert_eq!(used.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_proxy_that_does_not_help_is_named_and_nothing_goes_around_it() {
+    // The computer itself could be reached.
+    let host = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let target = host.local_addr().unwrap().to_string();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let gone = listener.local_addr().unwrap();
+    drop(listener);
+    // It accepts, and never says a word.
+    let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    for (scheme, address, text) in [
+        ("socks5", gone, "cannot be reached"), ("http", gone, "cannot be reached"),
+        ("socks5", silent.local_addr().unwrap(), "does not answer."), ("http", silent.local_addr().unwrap(), "does not answer."),
+    ] {
+        let started = Instant::now();
+        let proxy = Proxy::new(&format!("{scheme}://{address}"), "", "").unwrap();
+        let err = proxy.connect(&target, 700).await.err().unwrap();
+        assert!(err.is::<ProxyError>());
+        assert_eq!(err.to_string(), format!("The proxy {{{address}}} {text}{}", if text.ends_with('.') { "" } else { "." }));
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+    assert!(tokio::time::timeout(Duration::from_millis(100), host.accept()).await.is_err());
+}

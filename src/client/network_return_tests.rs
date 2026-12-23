@@ -14,7 +14,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use hbb_common::{
-    config::Config,
+    config::{Config, LocalConfig},
     message_proto::*,
     protobuf::Message as _,
     sodiumoxide::base64,
@@ -246,6 +246,10 @@ impl Viewer {
         login.password_prs = password().into_bytes();
         Self(Arc::new(RwLock::new(login)))
     }
+
+    fn address(&self) -> SocketAddr {
+        self.0.read().unwrap().id.parse().unwrap()
+    }
 }
 
 #[async_trait]
@@ -457,10 +461,73 @@ fn after_an_outage_the_picture_and_the_keys_are_fresh_within_the_limit() {
 /// A program sends numbers through a tunnel and gets them back, while the network goes away twice.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tunnel_delivers_every_byte_over_two_outages() {
-    use hbb_common::tokio_util::{codec::{BytesCodec, Framed}, sync::CancellationToken};
     Config::set_permanent_password_prs_for_runtime(&password()).unwrap();
     let begun = Instant::now();
     let scene = Scene::new(moving_kind::TUNNEL, Duration::from_millis(10), begun).await;
+    send_through_a_tunnel(scene, begun).await;
+}
+
+/// The same through a proxy. Nobody reaches the address of the computer without it.
+#[test]
+fn a_tunnel_through_a_proxy_delivers_every_byte_over_two_outages() {
+    const NAME: &str = "client::network_return::tests::a_tunnel_through_a_proxy_delivers_every_byte_over_two_outages";
+    const ROOT: &str = "RUSTDESK_PROXY_TEST_ROOT";
+    if std::env::var_os(ROOT).is_none() {
+        // The choice of a proxy counts for the whole process.
+        let root = std::env::temp_dir().join(format!("proxy-{}", hbb_common::uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([NAME, "--exact", "--color", "never", "--test-threads=1", "--nocapture"])
+            .env(ROOT, &root)
+            .env("XDG_CONFIG_HOME", &root)
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "no test has the name {NAME}");
+        return;
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        Config::set_permanent_password_prs_for_runtime(&password()).unwrap();
+        let begun = Instant::now();
+        let mut scene = Scene::new(moving_kind::TUNNEL, Duration::from_millis(10), begun).await;
+        let computer: SocketAddr = "192.0.2.7:21118".parse().unwrap();
+        let used = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        LocalConfig::set_proxy(&format!("socks5://{}", listener.local_addr().unwrap()), "", None).unwrap();
+        scene.tasks.push(tokio::spawn(socks5(listener, scene.viewer.address(), computer, used.clone())));
+        scene.viewer = Viewer::of(computer);
+        send_through_a_tunnel(scene, begun).await;
+        // The first one, and at least one after each outage.
+        assert!(used.load(Ordering::Relaxed) >= 3);
+    });
+}
+
+/// Connects everybody who asks for `computer` with `address`.
+async fn socks5(listener: TcpListener, address: SocketAddr, computer: SocketAddr, used: Arc<AtomicUsize>) {
+    let SocketAddr::V4(computer) = computer else { panic!("not in this test") };
+    let expected = [&[5, 1, 0, 1][..], &computer.ip().octets(), &computer.port().to_be_bytes()].concat();
+    loop {
+        let (mut viewer, _) = listener.accept().await.unwrap();
+        let (expected, used) = (expected.clone(), used.clone());
+        tokio::spawn(async move {
+            let mut greeting = [0; 3];
+            viewer.read_exact(&mut greeting).await?;
+            viewer.write_all(&[5, 0]).await?;
+            let mut question = [0; 10];
+            viewer.read_exact(&mut question).await?;
+            assert_eq!(question[..], expected);
+            let mut network = TcpStream::connect(address).await?;
+            viewer.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+            used.fetch_add(1, Ordering::Relaxed);
+            tokio::io::copy_bidirectional(&mut viewer, &mut network).await
+        });
+    }
+}
+
+async fn send_through_a_tunnel(scene: Scene, begun: Instant) {
+    use hbb_common::tokio_util::{codec::{BytesCodec, Framed}, sync::CancellationToken};
     let stream = scene.log_in(None).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (program, near) =

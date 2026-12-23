@@ -57,10 +57,11 @@ use hbb_common::{
     get_version_number, log,
     message_proto::{option_message::BoolOption, *},
     protobuf::{EnumOrUnknown, Message as _, MessageField},
+    proxy::ProxyError,
     rand,
     rendezvous_proto::*,
     sha2::{Digest, Sha256},
-    socket_client::connect_tcp_local,
+    socket_client::connect_as_viewer,
     timeout,
     tokio::{
         sync::mpsc::{unbounded_channel, UnboundedReceiver},
@@ -238,6 +239,11 @@ impl std::fmt::Display for Unreachable {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("Failed to connect")
     }
+}
+
+/// A proxy says itself what is wrong, and the advice for a direct connection would be misleading.
+fn why_unreachable(error: hbb_common::anyhow::Error) -> hbb_common::anyhow::Error {
+    if error.is::<ProxyError>() { error } else { error.context(Unreachable) }
 }
 
 fn classify_connection_error(error: &hbb_common::anyhow::Error) -> ConnectionErrorPresentation {
@@ -557,7 +563,7 @@ impl Client {
         let keyed = match again {
             Some(last) => network_return::find(peer, prs, last, key).await,
             None => {
-                let connect = || async { connect_tcp_local(peer, None, CONNECT_TIMEOUT).await.context(Unreachable) };
+                let connect = || async { connect_as_viewer(peer, CONNECT_TIMEOUT).await.map_err(why_unreachable) };
                 if is_proved {
                     provers.connect(connect, key).await?
                 } else {

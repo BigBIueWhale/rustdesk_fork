@@ -20,7 +20,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf, ReadHalf, WriteHalf},
-    net::{lookup_host, TcpListener, TcpSocket, ToSocketAddrs},
+    net::{lookup_host, TcpListener, TcpSocket, TcpStream, ToSocketAddrs},
     sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore, TryAcquireError},
     task::JoinHandle,
 };
@@ -623,6 +623,19 @@ fn set_exclusive_addr_use(socket: &TcpSocket) -> io::Result<()> {
     Ok(())
 }
 
+/// Connects one socket, without a frame yet.
+pub(crate) async fn connect_socket(
+    remote_addr: SocketAddr,
+    local_addr: Option<SocketAddr>,
+    ms_timeout: u64,
+) -> ResultType<TcpStream> {
+    let any = || crate::config::Config::get_any_listen_addr(remote_addr.is_ipv4());
+    let socket = new_socket(local_addr.unwrap_or_else(any), true)?;
+    let stream = super::timeout(ms_timeout, socket.connect(remote_addr)).await??;
+    stream.set_nodelay(true)?;
+    Ok(stream)
+}
+
 impl FramedStream {
     /// Connect one concrete socket address; name resolution belongs to the connector.
     pub async fn new(
@@ -630,20 +643,15 @@ impl FramedStream {
         local_addr: Option<SocketAddr>,
         ms_timeout: u64,
     ) -> ResultType<Self> {
-        let local = local_addr.unwrap_or_else(|| {
-            crate::config::Config::get_any_listen_addr(remote_addr.is_ipv4())
-        });
-        let socket = new_socket(local, true)?;
-        let stream = super::timeout(ms_timeout, socket.connect(remote_addr)).await??;
-        stream.set_nodelay(true)?;
-        let addr = stream.local_addr()?;
-        let reset = Reset::of(&stream);
-        let mut stream = Self::from_parts(
-            Framed::new(DynTcpStream(Box::new(stream)), SecretboxCodec::new()),
-            addr,
-        );
+        let socket = connect_socket(remote_addr, local_addr, ms_timeout).await?;
+        Self::connected(socket, remote_addr)
+    }
+
+    /// A connection straight to the other computer.
+    pub(crate) fn connected(socket: TcpStream, remote_addr: SocketAddr) -> ResultType<Self> {
+        let local = socket.local_addr()?;
+        let mut stream = Self::from(socket, local);
         stream.remote_addr = Some(remote_addr);
-        stream.reset = reset;
         Ok(stream)
     }
 

@@ -30,11 +30,13 @@ extern "C"
     extern void cliprdr_paste_ends(UINT32 connID);
     /* `name` ends with a zero or after `units`. */
     extern void cliprdr_file_is_missing(UINT32 connID, const WCHAR *name, UINT32 units, int why);
-    /* A request for content names a file only by its place in the list that the other computer was asked for last. `offer` is the
-     * offer on our clipboard to which that list belongs. */
-    extern void cliprdr_list_is_asked(UINT32 connID, UINT32 offer);
-    extern int cliprdr_list_is_in_force(UINT32 connID, UINT32 offer);
-    extern void cliprdr_list_is_gone(UINT32 connID, UINT32 offer);
+    /* A request for content names a file only by its place in the list that the other computer was asked for last. Each question
+     * has another number. */
+    extern void cliprdr_list_is_asked(UINT32 connID, UINT32 list);
+    extern int cliprdr_list_is_in_force(UINT32 connID, UINT32 list);
+    extern void cliprdr_list_is_gone(UINT32 connID, UINT32 list);
+    /* False: the other computer has held the shell for too long with answers that hardly bring anything. */
+    extern int cliprdr_piece_came_in_time(UINT32 connID, UINT32 size, unsigned long long millis);
     /* Gets `length` bytes of a file from `offset` on, or fewer at its end. False: there was no fitting answer. */
     typedef int (*pcReadPiece)(void *paste, unsigned long long offset, UINT32 length, void *room, UINT32 *taken);
     /* Fills `room` with as many pieces as it needs, none longer than what a peer serves (pasted_range.rs). */

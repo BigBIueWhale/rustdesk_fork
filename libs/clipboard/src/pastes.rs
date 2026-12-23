@@ -3,7 +3,7 @@
 //! once, before he deletes what he has copied, and of the others when the paste has ended. The C code calls most of this.
 
 use crate::LeftOut;
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{collections::BTreeMap, sync::Mutex, time::Duration};
 
 const CONNECTION_ENDED: &str = "The connection ended before all copied files were pasted. What had not arrived by then is missing.";
 
@@ -15,6 +15,14 @@ fn reason(why: i32) -> &'static str {
         2 => "it became shorter while it was copied",
         _ => "the other computer no longer offers it",
     }
+}
+
+/// How long the other computer may hold the shell in all, beyond what its answers bring, until it asks for a list again.
+const HELD_AT_MOST: Duration = Duration::from_secs(600);
+
+/// How long an answer has held the shell, without what the slowest line needs for it.
+fn held(size: u32, time: Duration) -> Duration {
+    time.saturating_sub(Duration::from_secs(2) + Duration::from_millis(u64::from(size) * 1000 / 4096))
 }
 
 /// All pastes of one connection. They can overlap, because the window of the shell stays usable.
@@ -29,15 +37,20 @@ struct Paste {
 #[derive(Default)]
 struct Pastes {
     pastes: BTreeMap<i32, Paste>,
-    /// A request for content names a file only by its place in the list that this connection was asked for last. This is the
-    /// offer on our clipboard to which that list belongs.
-    lists: BTreeMap<i32, u32>,
+    /// A request for content names a file only by its place in the list that this connection was asked for last: the number of
+    /// that question, and how long the answers since then have held the shell.
+    lists: BTreeMap<i32, (u32, Duration)>,
 }
 
 impl Pastes {
     const fn new() -> Self { Self { pastes: BTreeMap::new(), lists: BTreeMap::new() } }
 
-    fn begin(&mut self, conn_id: i32) { self.pastes.entry(conn_id).or_default().running += 1; }
+    /// Of a former paste, the end may never come, if the shell has crashed.
+    fn begin(&mut self, conn_id: i32) {
+        let paste = self.pastes.entry(conn_id).or_default();
+        paste.running += 1;
+        paste.is_first_told = false;
+    }
 
     /// Returns the first one, which is told at once.
     fn add_missing(&mut self, conn_id: i32, name: &str, why: i32) -> Option<LeftOut> {
@@ -54,9 +67,10 @@ impl Pastes {
     /// Returns what was missing besides the first one.
     fn end(&mut self, conn_id: i32) -> Option<LeftOut> {
         let paste = self.pastes.get_mut(&conn_id)?;
+        let others = std::mem::take(&mut paste.others);
         paste.running = paste.running.saturating_sub(1);
-        if paste.running > 0 { return None; }
-        self.pastes.remove(&conn_id).map(|paste| paste.others).filter(|others| !others.is_empty())
+        if paste.running == 0 { self.pastes.remove(&conn_id); }
+        Some(others).filter(|others| !others.is_empty())
     }
 
     /// Returns what the user has to know, because nobody else tells him that the paste is not complete.
@@ -147,19 +161,26 @@ pub(crate) unsafe extern "C" fn cliprdr_file_is_missing(conn_id: u32, name: *con
 }
 
 #[no_mangle]
-pub(crate) extern "C" fn cliprdr_list_is_asked(conn_id: u32, offer: u32) {
-    PASTES.lock().unwrap().lists.insert(conn_id as i32, offer);
+pub(crate) extern "C" fn cliprdr_list_is_asked(conn_id: u32, list: u32) {
+    PASTES.lock().unwrap().lists.insert(conn_id as i32, (list, Duration::ZERO));
 }
 
 #[no_mangle]
-pub(crate) extern "C" fn cliprdr_list_is_in_force(conn_id: u32, offer: u32) -> i32 {
-    (PASTES.lock().unwrap().lists.get(&(conn_id as i32)) == Some(&offer)).into()
+pub(crate) extern "C" fn cliprdr_list_is_in_force(conn_id: u32, list: u32) -> i32 {
+    PASTES.lock().unwrap().lists.get(&(conn_id as i32)).map_or(false, |(asked, _)| *asked == list).into()
 }
 
 #[no_mangle]
-pub(crate) extern "C" fn cliprdr_list_is_gone(conn_id: u32, offer: u32) {
-    let lists = &mut PASTES.lock().unwrap().lists;
-    if lists.get(&(conn_id as i32)) == Some(&offer) { lists.remove(&(conn_id as i32)); }
+pub(crate) extern "C" fn cliprdr_list_is_gone(conn_id: u32, list: u32) {
+    PASTES.lock().unwrap().lists.retain(|of, (asked, _)| *of != conn_id as i32 || *asked != list);
+}
+
+#[no_mangle]
+pub(crate) extern "C" fn cliprdr_piece_came_in_time(conn_id: u32, size: u32, millis: u64) -> i32 {
+    let mut pastes = PASTES.lock().unwrap();
+    let Some((_, total)) = pastes.lists.get_mut(&(conn_id as i32)) else { return 0 };
+    *total += held(size, Duration::from_millis(millis));
+    (*total < HELD_AT_MOST).into()
 }
 
 #[cfg(test)]
@@ -189,13 +210,34 @@ mod tests {
     }
 
     #[test]
-    fn two_pastes_of_one_connection_end_together() {
+    fn a_paste_whose_end_never_comes_does_not_silence_the_next_one() {
         let mut pastes = Pastes::new();
         pastes.begin(1);
-        pastes.begin(1);
         assert!(pastes.add_missing(1, "a", 0).is_some() && pastes.add_missing(1, "b", 0).is_none());
-        assert!(pastes.end(1).is_none());
-        assert!(text(pastes.end(1)).contains("b (the other"));
+        // The Explorer has crashed, and somebody pastes once more.
+        pastes.begin(1);
+        assert!(text(pastes.add_missing(1, "c", 0)).contains("c (the other"));
+        assert!(pastes.add_missing(1, "d", 0).is_none());
+        assert!(text(pastes.end(1)).starts_with("2 of the copied files and folders cannot be pasted: b (the other"));
+        pastes.begin(1);
+        assert!(pastes.add_missing(1, "e", 0).is_some() && pastes.end(1).is_none());
+    }
+
+    #[test]
+    fn a_computer_cannot_hold_the_shell_with_small_answers() {
+        let (conn_id, other) = (-7_101i32 as u32, 7_102);
+        cliprdr_list_is_asked(conn_id, 1);
+        cliprdr_list_is_asked(other, 2);
+        // Many small files over a satellite, and large pieces over the slowest line.
+        for _ in 0..100_000 { assert_eq!(cliprdr_piece_came_in_time(conn_id, 10, 1_900), 1); }
+        for _ in 0..1_000 { assert_eq!(cliprdr_piece_came_in_time(conn_id, 1 << 20, 256_000), 1); }
+        // Each first piece takes some minutes.
+        assert_eq!([(); 3].map(|_| cliprdr_piece_came_in_time(conn_id, 10, 299_000)), [1, 1, 0]);
+        assert_eq!(cliprdr_piece_came_in_time(other, 10, 299_000), 1, "another computer");
+        cliprdr_list_is_asked(conn_id, 3);
+        assert_eq!(cliprdr_piece_came_in_time(conn_id, 10, 299_000), 1);
+        for conn_id in [conn_id, other] { connection_ends(conn_id as i32); }
+        assert_eq!(cliprdr_piece_came_in_time(conn_id, 10, 1), 0, "the connection has ended");
     }
 
     #[test]
@@ -216,7 +258,7 @@ mod tests {
 
     #[test]
     fn a_place_counts_only_in_the_list_that_was_asked_for_last() {
-        let in_force = |conn_id: i32, offer| cliprdr_list_is_in_force(conn_id as u32, offer) != 0;
+        let in_force = |conn_id: i32, list| cliprdr_list_is_in_force(conn_id as u32, list) != 0;
         let (conn_id, other) = (-7_001, 7_002);
         assert!(!in_force(conn_id, 1));
         cliprdr_list_is_asked(conn_id as u32, 1);

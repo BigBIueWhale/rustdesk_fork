@@ -660,5 +660,15 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Lines: {}", ""),
         ("The other computer asked for administrator rights. Only it can end this session.", ""),
         ("The other computer has no screen, so there is no picture. Files and the terminal work. A monitor or a dummy plug at its graphics card gives it a screen.", ""),
+        ("Type system password", ""),
+        ("Password of the remote system", ""),
+        ("It is typed where the cursor is on the remote computer. Click into the field for the password there first, and press Enter yourself.", ""),
+        ("Save it, and type it with one click from now on", ""),
+        ("It lies encrypted on this computer, but every program that runs under your account here can read it.", ""),
+        ("One is saved for this computer.", ""),
+        ("the saved password cannot be read on this computer", ""),
+        ("this cannot be typed as a password", ""),
+        ("there is no connection at the moment", ""),
+        ("Type it", ""),
     ].iter().cloned().collect();
 }

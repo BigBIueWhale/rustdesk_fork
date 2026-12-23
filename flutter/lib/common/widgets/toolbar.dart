@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
+import 'package:flutter_hbb/common/widgets/system_password_dialog.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'package:flutter_hbb/models/model.dart';
@@ -114,6 +115,20 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
             bind.sessionInputString(
                 sessionId: sessionId, value: data.text ?? "");
           }
+        }));
+  }
+  if (isDefaultConn && pi.platform != kPeerPlatformAndroid && canType()) {
+    v.add(TTextMenu(
+        child: Text(translate('Type system password')),
+        trailingIcon: IconButton(
+            tooltip: translate('Password of the remote system'),
+            icon: const Icon(Icons.edit, size: 18),
+            onPressed: () {
+              if (isMobile && Navigator.canPop(context)) Navigator.pop(context);
+              if (canType()) showSystemPasswordDialog(sessionId, ffi.dialogManager);
+            }),
+        onPressed: () {
+          if (canType()) typeSystemPassword(sessionId, ffi.dialogManager);
         }));
   }
   // reset canvas

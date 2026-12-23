@@ -1066,11 +1066,21 @@ impl<T: InvokeUiSession> Session<T> {
         }
     }
 
-    pub fn input_os_password(&self, pass: String, activate: bool) {
-        self.send(Data::InputOsPassword {
-            password: pass,
-            activate,
-        });
+    pub fn click_for_picture(&self) {
+        self.send(Data::WakingClick);
+    }
+
+    /// Types it where the cursor is on the other computer, like any other text (R-S18). There is no Enter: if the cursor
+    /// is not in the field for a password, but in a chat, it would be sent off.
+    pub fn type_system_password(&self, password: &str) -> ResultType<()> {
+        if !self.is_default() || self.lc.read().unwrap().view_only.v || !*self.server_keyboard_enabled.read().unwrap() {
+            bail!("this window cannot type on the remote computer");
+        }
+        if self.sender.read().unwrap().is_none() {
+            bail!("there is no connection at the moment");
+        }
+        self.input_string(password);
+        Ok(())
     }
 
     // R-B6: the Sciter `inline` chatbox (crate::ui::inline) is deleted with `mod ui`; the only
@@ -2416,8 +2426,6 @@ impl<T: InvokeUiSession> Interface for Session<T> {
             // Without a display the login has already ended.
             let Some(current) = pi.displays.get(pi.current_display as usize) else { return };
             self.try_change_init_resolution(pi.current_display);
-            // R-S18: auto-typing a STORED os-password on connect is removed (the persisted
-            // os-password option is deleted). The manual input_os_password path is unaffected.
             self.set_display(
                 current.x,
                 current.y,

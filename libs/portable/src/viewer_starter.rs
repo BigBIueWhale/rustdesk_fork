@@ -43,12 +43,68 @@ fn run() -> Result<i32, String> {
     protection::search_system32_only()?;
     protection::refuse_dll_redirection()?;
     let files = viewer_package::read(PACKAGE)?;
+    end_after_the_program();
     own_folder::remove_abandoned();
     let mut folder = own_folder::OwnFolder::create()?;
     for file in files {
         folder.add(file.path, &file.content()?)?;
     }
-    folder.run(viewer_package::PROGRAM, std::env::args_os().skip(1)).map_err(|err| explain(&err))
+    // The program can keep its settings beside this file, if the user wants that (src/viewer_file.rs).
+    if let Ok(file) = std::env::current_exe() {
+        std::env::set_var("RUSTDESK_VIEWER_FILE", file);
+    }
+    let result = folder.run(viewer_package::PROGRAM, std::env::args_os().skip(1)).map_err(|err| explain(&err));
+    empty_clipboard();
+    result
+}
+
+/// If the user logs off or Windows shuts down, the program ends first, and there is time to remove its folder. If the
+/// program crashes, Windows makes no report of it, which could contain what was on the screen of the other computer. The
+/// program inherits that.
+#[cfg(windows)]
+fn end_after_the_program() {
+    use windows::Win32::System::{
+        Diagnostics::Debug::{SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX},
+        Threading::{SetProcessShutdownParameters, SHUTDOWN_NORETRY},
+    };
+
+    /// Other programs have 0x280, and the higher number goes first.
+    const LATER: u32 = 0x180;
+    unsafe {
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+        SetProcessShutdownParameters(LATER, SHUTDOWN_NORETRY).ok();
+    }
+}
+
+/// Removes what has come from the other computer. What the user has copied here stays.
+#[cfg(windows)]
+fn empty_clipboard() {
+    use windows::{
+        core::w,
+        Win32::System::DataExchange::{
+            CloseClipboard, EmptyClipboard, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
+        },
+    };
+
+    // VIEWER_FILE_MARK in src/clipboard.rs
+    let mark = unsafe { RegisterClipboardFormatW(w!("RustDesk Viewer")) };
+    // Another program may have it open for a moment.
+    for _ in 0..20 {
+        unsafe {
+            if mark == 0 || IsClipboardFormatAvailable(mark).is_err() {
+                return;
+            }
+            if OpenClipboard(None).is_ok() {
+                let is_ours = IsClipboardFormatAvailable(mark).is_ok();
+                if is_ours {
+                    EmptyClipboard().ok();
+                }
+                CloseClipboard().ok();
+                return;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 /// On the computer of a company, rules often allow only programs from certain folders.

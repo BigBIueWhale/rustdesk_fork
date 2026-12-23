@@ -185,6 +185,10 @@ const SENSITIVE_MARK: (&str, &[u8]) = ("org.nspasteboard.ConcealedType", b"1");
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "android")))]
 const SENSITIVE_MARK: (&str, &[u8]) = ("x-kde-passwordManagerHint", b"secret");
 
+/// What the viewer in a single file has put there.
+#[cfg(not(target_os = "android"))]
+const VIEWER_FILE_MARK: &str = "RustDesk Viewer";
+
 /// In the order in which they are read. One read keeps a limited amount, and the picture of a
 /// copied spreadsheet must not take the room of its cells.
 #[cfg(not(target_os = "android"))]
@@ -821,13 +825,18 @@ fn set_native_clipboard_data_(
 pub(crate) fn native_clipboard_data_from_multi_clipboards(
     multi_clipboards: Vec<Clipboard>,
 ) -> Vec<ClipboardData> {
-    let sensitive = multi_clipboards.iter().any(|clipboard| clipboard.sensitive);
+    let keeps_nothing = hbb_common::config::keeps_nothing();
+    let sensitive = keeps_nothing || multi_clipboards.iter().any(|clipboard| clipboard.sensitive);
     let mut data = proto::from_multi_clipboards(multi_clipboards);
     if cfg!(any(target_os = "windows", target_os = "macos")) {
         add_pixels_of_png(&mut data);
     }
     if sensitive && !data.is_empty() {
         mark_as_sensitive(&mut data);
+    }
+    if keeps_nothing && !data.is_empty() {
+        // By this, the starter knows at the end what it has to remove (libs/portable/src/viewer_starter.rs).
+        data.push(ClipboardData::Special((VIEWER_FILE_MARK.to_owned(), vec![1])));
     }
     data
 }

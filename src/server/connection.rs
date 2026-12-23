@@ -6734,6 +6734,10 @@ impl Connection {
             let file_goes_on = conn.read_jobs.iter().any(|job| job.is_read_step_ready());
             let restart_due = conn.video_peer().and_then(VideoPeer::restart_due);
             let picture_due = pictures.look(&rx_video, conn.stream.sent_bytes());
+            // It also changes without a receipt: nobody watches a slow display any more, and on the other one nothing moves.
+            if let (Some(rate), Some(video)) = (pictures.new_decoder_rate(), conn.video_peer()) {
+                video.update_qos(|qos, id| qos.user_decoder_rate(id, rate));
+            }
             // Whatever was switched off was handled in an earlier round.
             if let Err(err) = conn.recheck_clips().await {
                 conn.on_close(&err.to_string(), false).await;
@@ -6938,9 +6942,6 @@ impl Connection {
                                     if pictures.receipt(conn.authenticated_video_source(), &receipt) {
                                         #[cfg(windows)]
                                         conn.session_stays.picture_shown(Instant::now());
-                                    }
-                                    if let (Some(rate), Some(video)) = (pictures.new_decoder_rate(), conn.video_peer()) {
-                                        video.update_qos(|qos, id| qos.user_decoder_rate(id, rate));
                                     }
                                     continue;
                                 }

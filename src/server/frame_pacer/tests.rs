@@ -783,6 +783,8 @@ mod two_viewers {
         display: Box<dyn Fn(f64) -> usize>,
         joins: f64,
         leaves: f64,
+        /// From then on it watches a display on which nothing moves.
+        rests: f64,
         pacer: FramePacer,
         slot: Option<Slot>,
         needs_key_frame: bool,
@@ -804,6 +806,7 @@ mod two_viewers {
                 display: Box::new(|_| 0),
                 joins: 0.0,
                 leaves: f64::MAX,
+                rests: f64::MAX,
                 pacer: FramePacer::default(),
                 slot: None,
                 needs_key_frame: true,
@@ -902,7 +905,7 @@ mod two_viewers {
                         key_frame_wanted = false;
                         key_frames.push(now);
                     }
-                    for viewer in viewers.iter_mut().filter(|viewer| viewer.watches(now)) {
+                    for viewer in viewers.iter_mut().filter(|viewer| viewer.watches(now) && now < viewer.rests) {
                         viewer.lets_capture_go_on = false;
                         let overtakes = matches!(viewer.slot, Some(Slot::Frame { .. }));
                         viewer.needs_key_frame = !is_key && (viewer.needs_key_frame || overtakes);
@@ -934,13 +937,11 @@ mod two_viewers {
                 }
                 Event::Receipt { viewer, .. } if !viewers[viewer].watches(now) => {}
                 Event::Receipt { viewer, display, generation, taken } => {
-                    let Viewer { id, pacer, .. } = &mut viewers[viewer];
+                    let Viewer { pacer, .. } = &mut viewers[viewer];
                     if generation != 0 {
                         assert!(pacer.receipt(display, generation, at(now)));
                     }
                     pacer.taken(display, taken, taken == generation, at(now));
-                    let rate = pacer.decoder_rate(at(now)).map_or(u32::MAX, |rate| rate.max(1.0) as u32);
-                    qos.user_decoder_rate(*id, rate);
                 }
                 Event::Answer { viewer, number } => assert!(viewers[viewer].pacer.answer(number, at(now))),
                 Event::Second => {
@@ -959,6 +960,10 @@ mod two_viewers {
                 Event::Look => {}
             }
 
+            for viewer in viewers.iter().filter(|viewer| viewer.watches(now)) {
+                let rate = viewer.pacer.decoder_rate(at(now)).map_or(u32::MAX, |rate| rate.max(1.0) as u32);
+                qos.user_decoder_rate(viewer.id, rate);
+            }
             let interval = Duration::from_secs_f64(1.0 / qos.fps() as f64);
             let mut look: Option<Instant> = None;
             for (index, viewer) in viewers.iter_mut().enumerate().filter(|(_, viewer)| viewer.watches(now)) {
@@ -984,7 +989,7 @@ mod two_viewers {
             }
             // The capture waits for the slower one, but not for long.
             let patience = last_capture + interval.as_secs_f64() * 1.5;
-            let who_goes_on: Vec<_> = viewers.iter().filter(|viewer| viewer.watches(now)).map(|viewer| viewer.lets_capture_go_on).collect();
+            let who_goes_on: Vec<_> = viewers.iter().filter(|viewer| viewer.watches(now) && now < viewer.rests).map(|viewer| viewer.lets_capture_go_on).collect();
             let (some, all) = (who_goes_on.contains(&true), !who_goes_on.contains(&false));
             if waits && some && !all && now < patience {
                 look = Some(look.map_or(at(patience), |look| look.min(at(patience))));
@@ -1048,6 +1053,9 @@ mod two_viewers {
         let mut changes = Viewer::new(2, slow_until(VIDEO_FROM + 5.0));
         changes.display = Box::new(|now| usize::from(now >= VIDEO_FROM + 5.0));
         scenes.push(("another display".into(), changes, VIDEO_FROM + 5.0, 3.0));
+        let mut rests = Viewer::new(2, video(200.0));
+        rests.rests = VIDEO_FROM + 5.0;
+        scenes.push(("another display, on which nothing moves".into(), rests, VIDEO_FROM + 5.0, 4.0));
         let mut leaves = Viewer::new(2, video(100.0));
         leaves.leaves = VIDEO_FROM + 5.0;
         let mut joins = Viewer::new(2, |now| Work { decoding_ms: if now < VIDEO_FROM + 5.1 { 300.0 } else { 10.0 }, drawing_ms: 5.0 });

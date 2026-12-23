@@ -628,7 +628,9 @@ def build_flutter_windows(features):
         system2('cargo build --locked --release --manifest-path libs/privacy_cover/Cargo.toml --target-dir target')
     licences('windows', 'x64-windows-static')
     os.chdir('flutter')
-    system2('flutter build windows --release')
+    # The packages are resolved before, from the archive that the build brings. Without this, Flutter asks the network once
+    # more, and waits for it without end on a computer that has none.
+    system2('flutter build windows --release --no-pub')
     licences('check', flutter_build_dir + 'data/flutter_assets/NOTICES.Z')
     os.chdir('..')
     shutil.copy2('target/release/rustdesk-privacy-cover.exe', flutter_build_dir_2)

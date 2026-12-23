@@ -11,6 +11,8 @@ internal class FieldOnLockScreen {
 
     private data class Field(val app: String?, val id: Int)
 
+    /** The first one can be older than Input Control: Android repeats it then, and nobody knows since when it is there. */
+    private var isFirst = true
     private var field: Field? = null
     private var asksForPassword = false
     private var beganLocked = false
@@ -22,14 +24,20 @@ internal class FieldOnLockScreen {
         field = next
         asksForPassword = isPassword && app == SYSTEM
         if (!goesOn || former != next) {
-            // The first one can be older than Input Control: Android repeats it then, and nobody knows since when it is there.
-            beganLocked = isLocked && former != null
+            beganLocked = isLocked && !isFirst
         }
+        isFirst = false
+    }
+
+    /** What there was on this lock screen is none of the next one. Android can go on offering it until another field begins. */
+    fun unlocked() {
+        asksForPassword = false
+        beganLocked = false
     }
 
     /**
-     * The lock screen itself has a field for a password. Everything else has to be above the lock screen. [answers] can take two
-     * seconds if the app does not, so that is asked only once.
+     * The lock screen itself has a field for a password. Everything else has to be above the lock screen. An app that does not answer
+     * takes two seconds, so nobody asks it a second time.
      */
     fun isInFront(answers: () -> Boolean): Boolean {
         if (!asksForPassword && beganLocked) {

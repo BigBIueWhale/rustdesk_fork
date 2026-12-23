@@ -1164,6 +1164,7 @@ class MainService : Service() {
 
     @Synchronized
     private fun onUnlocked() {
+        InputService.ctx?.unlocked()
         if (captureRequested && mediaProjection == null) {
             askForCapture()
         }

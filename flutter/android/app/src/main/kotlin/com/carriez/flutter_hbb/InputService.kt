@@ -816,6 +816,11 @@ class InputService : AccessibilityService() {
         }
     }
 
+    /** On the main thread. */
+    internal fun unlocked() {
+        fieldOnLockScreen?.unlocked()
+    }
+
     /** On the lock screen, and not behind it. */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private fun isTextFieldInFront(): Boolean {

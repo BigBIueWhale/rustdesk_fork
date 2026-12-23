@@ -43,6 +43,18 @@ private val cases = mapOf<String, () -> Unit>(
         repeat(3) { check(!field.isInFront { asked++; false }) }
         check(asked == 1) { "it could take two seconds for each key" }
     },
+    "a field of the last lock screen is none of the next one" to {
+        val field = known()
+        for (isPassword in listOf(true, false, true)) {
+            field.begins(SYSTEM, isLocked = true, isPassword = isPassword)
+            check(field.isInFront())
+            field.unlocked()
+            check(!field.isInFront()) { "somebody has chosen a PIN instead of his password" }
+            field.begins(SYSTEM, isLocked = true, isPassword = isPassword, goesOn = true)
+            check(field.isInFront() == isPassword) { "the lock screen asks for the password again" }
+            field.unlocked()
+        }
+    },
     "another field of the same window counts for itself" to {
         val field = known()
         field.begins("messages", isLocked = false)

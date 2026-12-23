@@ -13,7 +13,8 @@
 //!
 //! A note beside the program says which version was tried and how that went. The way back leaves it there, and the version
 //! before tells the owner. The new version may store the settings in another form. So a copy of the former ones lies beside
-//! them until nothing leads back any more. The version before puts it in its place when it starts.
+//! them, with the number of the new version in its name. The version before finds it when it is back, and puts it in its
+//! place.
 
 use super::{
     current_service_session_id, get_session_id_of_process, launch_windows_service_server, pending,
@@ -23,7 +24,7 @@ use super::{
 use crate::{
     direct_service::door::{self, Door, ReservedPorts},
     ipc::SensitivePassword,
-    trial::{self, connect_to_itself, prove, ANSWER_LIMIT, FAILED_UPDATE, LIMIT, SETTINGS_WITH_PASSWORD},
+    trial::{self, connect_to_itself, prove, update_task, ANSWER_LIMIT, FAILED_UPDATE, LIMIT, SETTINGS_WITH_PASSWORD},
 };
 use hbb_common::{
     anyhow::anyhow,
@@ -42,8 +43,17 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+use windows::Win32::{
+    Security::{
+        IsValidSecurityDescriptor, DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+        PSECURITY_DESCRIPTOR,
+    },
+    System::{
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+        },
+        Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    },
 };
 use windows_service::{
     service::{ServiceAccess, ServiceExitCode, ServiceState},
@@ -54,8 +64,9 @@ const VERSION: &str = env!("RUSTDESK_FORK_VERSION");
 const PASSED: &str = "passed";
 const PASSWORD_PATIENCE: Duration = Duration::from_secs(30);
 const SETTINGS: [&str; 3] = ["RustDesk.toml", "RustDesk_password.toml", "RustDesk2.toml"];
-const TASK: &str = "RustDeskUpdate";
 const SLOW_DISK: Duration = Duration::from_secs(15 * 60);
+/// For a program that has our files open before the update begins.
+const FILES_PATIENCE: Duration = Duration::from_secs(5 * 60);
 
 /// Returns the exit code for Windows Installer.
 pub(crate) fn run() -> i32 {
@@ -63,14 +74,16 @@ pub(crate) fn run() -> i32 {
         eprintln!("Only Windows Installer tries a version.");
         return 1;
     }
-    let alarm = Alarm::begin(SLOW_DISK, || say_failed("it hangs"));
+    let alarm = Alarm::begin(Duration::from_secs(2 * 60), || say_failed("it hangs"));
     leave_note("");
-    store_everything();
-    alarm.begin_anew(Duration::from_secs(2 * 60));
+    // Nobody can connect meanwhile, so this happens at the same time.
+    let storing = std::thread::spawn(store_everything);
     let result = require_new_files().and_then(|()| prepare()).and_then(|password| {
         alarm.begin_anew(LIMIT + Duration::from_secs(60));
         try_this_version(password)
     });
+    alarm.begin_anew(SLOW_DISK);
+    storing.join().ok();
     match result {
         Ok(()) => {
             log::info!("This version has let its owner in");
@@ -155,8 +168,9 @@ fn state_of_own_trial() -> Option<String> {
     (lines.next()?.trim() == VERSION).then(|| lines.next().unwrap_or_default().trim().to_owned())
 }
 
-/// The version before gets ready for its own return. If that fails, the update goes on.
-pub(crate) fn prepare_update() -> i32 {
+/// The version before gets ready for its own return, while it still runs. `new_product` is what Windows Installer is about to
+/// install. If this fails, the update goes on.
+pub(crate) fn prepare_update(new_product: &str) -> i32 {
     if !super::is_root() {
         eprintln!("Only Windows Installer prepares an update.");
         return 1;
@@ -164,52 +178,64 @@ pub(crate) fn prepare_update() -> i32 {
     let _alarm = Alarm::begin(SLOW_DISK, || Config::report_windows_event("The preparation of an update hangs"));
     crate::common::global_init();
     crate::load_custom_client();
-    if let Err(err) = leave_task() {
+    // Otherwise the new version refuses the update later, when the service has been stopped already.
+    let files = program_folder().map(|folder| pending::wait_until_files_are_free(&folder, FILES_PATIENCE));
+    if let Some(Err(err)) = files {
+        Config::report_windows_event(&format!("The update of RustDesk will not work: {err}"));
+    }
+    if let Err(err) = leave_task(new_product) {
         Config::report_windows_event(&format!("If the power fails during this update, nothing brings {VERSION} back: {err}"));
         return 1;
     }
     0
 }
 
-/// Whatever Windows Installer does, it first undoes an update that was interrupted. So the task repairs this version. If
-/// the update was complete, there is no such product any more, and nothing happens.
-fn leave_task() -> ResultType<()> {
-    let product = super::current_package_registry_value("HardenedProductCode")?;
-    if !product.starts_with('{') || !product.chars().all(|c| c.is_ascii_alphanumeric() || "{-}".contains(c)) {
-        bail!("Windows does not know which product this is");
-    }
+fn leave_task(new_product: &str) -> ResultType<()> {
+    let own_product = super::current_package_registry_value("HardenedProductCode")?;
     let msiexec = super::trusted_system_tool_path("msiexec.exe")?;
-    // The service deletes it. If there is none any more, Windows does.
-    let expires = (chrono::Local::now() + chrono::Duration::days(30)).format("%Y-%m-%dT%H:%M:%S");
-    let task = format!(
-        r#"<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>If the power has failed during an update of RustDesk, this brings back the version before.</Description></RegistrationInfo>
-  <Triggers><BootTrigger><EndBoundary>{expires}</EndBoundary></BootTrigger></Triggers>
-  <Principals><Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
-  <Settings>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <DeleteExpiredTaskAfter>PT0S</DeleteExpiredTaskAfter>
-  </Settings>
-  <Actions Context="Author"><Exec>
-    <Command>{}</Command>
-    <Arguments>/fa {product} /qn REBOOT=ReallySuppress</Arguments>
-  </Exec></Actions>
-</Task>
-"#,
-        msiexec.display()
-    );
-    let file = settings_folder()?.join("task.unfinished");
+    let expires = (chrono::Local::now() + chrono::Duration::days(30)).format("%Y-%m-%dT%H:%M:%S").to_string();
+    let task = update_task::definition(&msiexec.to_string_lossy(), &[&own_product, new_product], &expires)
+        .ok_or_else(|| anyhow!("{own_product} or {new_product} is no code of a product"))?;
+    // It lies where only administrators can write. An existing task would keep its access rights.
+    let file = program_folder().ok_or_else(|| anyhow!("the program has no folder"))?.join("task.unfinished");
     let content: Vec<u8> = std::iter::once(0xFEFF).chain(task.encode_utf16()).flat_map(u16::to_le_bytes).collect();
+    delete_task();
     write_to_disk(&file, &content)?;
-    let created = run_schtasks(&["/create", "/tn", TASK, "/f", "/xml", &file.to_string_lossy()]);
+    let created = run_schtasks(&["/create", "/tn", update_task::NAME, "/xml", &file.to_string_lossy()]);
     fs::remove_file(&file).ok();
     created?;
+    // What it does is done by the system. So nobody else may have made it in between, or be able to change it.
+    let access = access_to_task()?;
+    if !update_task::belongs_to_administrators(&access) {
+        delete_task();
+        bail!("others could change the task: {access}");
+    }
     store_registry();
     store_everything();
     Ok(())
+}
+
+/// By the entry in the registry, which is what counts for Windows.
+fn access_to_task() -> ResultType<String> {
+    let key = format!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\{}", update_task::NAME);
+    let mut descriptor = winreg::RegKey::predef(super::HKEY_LOCAL_MACHINE).open_subkey(key)?.get_raw_value("SD")?.bytes;
+    let descriptor = PSECURITY_DESCRIPTOR(descriptor.as_mut_ptr().cast());
+    if !unsafe { IsValidSecurityDescriptor(descriptor) }.as_bool() {
+        bail!("Windows does not say who can change the task");
+    }
+    super::security_descriptor_text(
+        descriptor,
+        OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+    )
+}
+
+fn delete_task() {
+    let task = super::trusted_system_dir().map(|system| system.join("Tasks").join(update_task::NAME));
+    if task.is_ok_and(|task| task.exists()) {
+        if let Err(err) = run_schtasks(&["/delete", "/tn", update_task::NAME, "/f"]) {
+            log::warn!("The task for an interrupted update stays: {err}");
+        }
+    }
 }
 
 fn run_schtasks(arguments: &[&str]) -> ResultType<()> {
@@ -262,30 +288,41 @@ fn delete_leftovers() {
     }
 }
 
-/// In the service, some time after its start: an update is over then, whichever version has stayed.
+/// Windows Installer has this file while it installs any program. After a power cut, it stays until the next installation.
+fn an_installation_is_open() -> bool {
+    super::trusted_system_dir().is_ok_and(|system| system.with_file_name(r"Installer\inprogressinstallinfo.ipi").exists())
+}
+
+/// In the service: what an update has left, whichever version has stayed.
 pub(super) fn clean_up_later() {
     std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_secs(30));
+        // After a way back, Windows may start again soon.
+        settle_files();
+        for _ in 0..5 * 60 {
+            std::thread::sleep(Duration::from_secs(1));
+            if !an_installation_is_open() {
+                break;
+            }
+        }
         settle_files();
         let has_passed = state_of_own_trial().as_deref() == Some(PASSED);
         if has_passed {
-            // Windows Installer has finished behind the second step.
+            // Windows Installer leaves that to Windows, and after a power cut, no other update would be possible.
             store_registry();
             store_everything();
         }
-        std::thread::sleep(Duration::from_secs(10 * 60));
-        delete_leftovers();
-        let task = super::trusted_system_dir().map(|system| system.join("Tasks").join(TASK));
-        if task.is_ok_and(|task| task.exists()) {
-            if let Err(err) = run_schtasks(&["/delete", "/tn", TASK, "/f"]) {
-                log::warn!("The task for an interrupted update stays: {err}");
+        // The task has to stay until nothing is interrupted any more.
+        loop {
+            std::thread::sleep(Duration::from_secs(10 * 60));
+            if !an_installation_is_open() {
+                break;
             }
         }
-        if has_passed {
-            forget_settings();
-            if let Some(note) = place_of_note() {
-                fs::remove_file(note).ok();
-            }
+        delete_leftovers();
+        delete_task();
+        forget_settings();
+        if let Some(note) = place_of_note().filter(|_| has_passed) {
+            fs::remove_file(note).ok();
         }
     });
 }
@@ -300,10 +337,10 @@ pub(crate) fn watch_service() -> i32 {
     crate::common::global_init();
     crate::load_custom_client();
     settle_files();
-    let Some(problem) = problem_of_service() else {
-        forget_settings();
-        return 0;
-    };
+    // The version before is not registered any more, and this may still be undone.
+    store_registry();
+    store_everything();
+    let Some(problem) = problem_of_service() else { return 0 };
     say_failed(problem);
     1
 }
@@ -320,7 +357,7 @@ fn problem_of_service() -> Option<&'static str> {
     let service = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .and_then(|manager| manager.open_service(crate::get_app_name(), ServiceAccess::QUERY_STATUS))
         .ok()?;
-    let mut watched = None;
+    let mut watched: Option<(u32, Option<WinHandleGuard>)> = None;
     // Those that were started for the same session one after the other.
     let mut session = None;
     let mut servers = Vec::new();
@@ -328,30 +365,48 @@ fn problem_of_service() -> Option<&'static str> {
         std::thread::sleep(PAUSE);
         // What cannot be seen is no fault of this version.
         let Ok(status) = service.query_status() else { continue };
-        let process = status.process_id.filter(|_| status.current_state != ServiceState::Stopped);
-        match process {
-            // Windows Installer has not started it, because the owner has switched it off.
-            None if watched.is_none() && status.exit_code == ServiceExitCode::Win32(NEVER_STARTED) => return None,
-            Some(process) if *watched.get_or_insert(process) == process => {
-                for (server, its_session) in servers_of(process).unwrap_or_default() {
-                    if session != Some(its_session) {
-                        session = Some(its_session);
-                        servers.clear();
-                    }
-                    if !servers.contains(&server) {
-                        servers.push(server);
-                    }
-                }
-                if servers.len() >= TOO_MANY_SERVERS {
-                    return Some("its server ends again and again");
-                }
+        let running = status.process_id.filter(|_| status.current_state != ServiceState::Stopped);
+        if let Some((former, handle)) = watched.as_ref().filter(|(former, _)| running != Some(*former)) {
+            if !handle.as_ref().map_or(true, has_ended_as_asked) {
+                return Some("its service ends by itself");
             }
-            // An administrator has stopped it.
-            None if status.exit_code == ServiceExitCode::Win32(0) => return None,
-            _ => return Some("its service ends by itself"),
+            // An administrator or a program of his has stopped it, and perhaps started it again.
+            log::info!("The service {former} was stopped");
+            watched = None;
+            servers.clear();
+        }
+        let Some(process) = running else {
+            match status.exit_code {
+                // Windows Installer has not started it, because the owner has switched it off.
+                ServiceExitCode::Win32(NEVER_STARTED) => return None,
+                ServiceExitCode::Win32(0) => continue,
+                _ => return Some("its service ends by itself"),
+            }
+        };
+        if watched.is_none() {
+            let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process) };
+            watched = Some((process, handle.ok().and_then(|handle| WinHandleGuard::new(handle).ok())));
+        }
+        for (server, its_session) in servers_of(process).unwrap_or_default() {
+            if session != Some(its_session) {
+                session = Some(its_session);
+                servers.clear();
+            }
+            if !servers.contains(&server) {
+                servers.push(server);
+            }
+        }
+        if servers.len() >= TOO_MANY_SERVERS {
+            return Some("its server ends again and again");
         }
     }
     None
+}
+
+/// The service ends without an error if somebody stops it.
+fn has_ended_as_asked(process: &WinHandleGuard) -> bool {
+    let mut code = 0;
+    unsafe { GetExitCodeProcess(process.get(), &mut code) }.is_ok() && code == 0
 }
 
 /// In the service: when a version crashes in the second step, Windows starts it once more, while Windows Installer is
@@ -400,43 +455,77 @@ fn servers_of(service: u32) -> ResultType<Vec<(u32, u32)>> {
     Ok(found)
 }
 
-fn kept(folder: &Path, name: &str) -> PathBuf {
-    folder.join(format!("{name}.before-update"))
+const KEPT: &str = ".before-";
+
+/// The copies of this file that were made before an update, and to which version that was.
+fn copies_of(folder: &Path, name: &str) -> Vec<(PathBuf, String)> {
+    let begin = format!("{name}{KEPT}");
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    let copies = entries.filter_map(|entry| {
+        let version = entry.file_name().to_str()?.strip_prefix(&begin)?.to_owned();
+        Some((entry.path(), version))
+    });
+    copies.collect()
 }
 
 /// Without a copy, the version before finds the settings as the new one has left them.
 fn keep_settings(folder: &Path) {
     for name in SETTINGS {
+        // They belong to an update that is over.
+        drop_copies(folder, name);
         let keep = || {
             let unfinished = folder.join(format!("{name}.unfinished"));
             let content = match fs::read(folder.join(name)) {
-                Err(err) if err.kind() == io::ErrorKind::NotFound => return fs::remove_file(kept(folder, name)),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
                 content => content?,
             };
             write_to_disk(&unfinished, &content)?;
-            fs::rename(&unfinished, kept(folder, name))
+            fs::rename(&unfinished, folder.join(format!("{name}{KEPT}{VERSION}")))
         };
-        match keep() {
-            Err(err) if err.kind() != io::ErrorKind::NotFound => {
-                Config::report_windows_event(&format!("There is no copy of {name} for the way back: {err}"));
-            }
-            _ => {}
+        if let Err(err) = keep() {
+            Config::report_windows_event(&format!("There is no copy of {name} for the way back: {err}"));
         }
     }
 }
 
-/// At the start of the service, before it reads them. Each copy is used once: what is changed later stays.
+/// At the start of the service, before it reads them. A copy from before the update to another version means that this one is
+/// back. Each copy is used at once or never: what is changed later stays.
 pub(super) fn put_settings_back(folder: &Path) {
-    if trial::failed_update().is_none() {
-        return;
-    }
+    let mut failed_version = None;
     for name in SETTINGS {
-        match fs::rename(kept(folder, name), folder.join(name)) {
-            Err(err) if err.kind() != io::ErrorKind::NotFound => {
-                Config::report_windows_event(&format!("The former {name} cannot be put back: {err}"));
+        for (copy, version) in copies_of(folder, name) {
+            if version == VERSION {
+                continue;
             }
-            _ => {}
+            put_back(&copy, &folder.join(name));
+            failed_version = Some(version);
         }
+    }
+    // After a power cut, Windows Installer may have deleted the note.
+    if let Some(version) = failed_version.filter(|_| trial::failed_update().is_none()) {
+        write_note(&version, "failed: it was interrupted");
+    }
+}
+
+fn put_back(copy: &Path, file: &Path) {
+    let mut result = fs::rename(copy, file);
+    for _ in 0..20 {
+        if result.is_ok() {
+            return;
+        }
+        // Another program may have it open for a moment.
+        std::thread::sleep(Duration::from_millis(500));
+        result = fs::rename(copy, file);
+    }
+    if let Err(err) = result {
+        fs::remove_file(copy).ok();
+        Config::report_windows_event(&format!("The former {} cannot be put back: {err}", file.display()));
+    }
+}
+
+fn drop_copies(folder: &Path, name: &str) {
+    for (copy, _) in copies_of(folder, name) {
+        fs::remove_file(copy).ok();
     }
 }
 
@@ -447,7 +536,7 @@ fn settings_folder() -> ResultType<PathBuf> {
 fn forget_settings() {
     let Ok(folder) = settings_folder() else { return };
     for name in SETTINGS {
-        fs::remove_file(kept(&folder, name)).ok();
+        drop_copies(&folder, name);
     }
 }
 
@@ -498,7 +587,10 @@ fn place_of_note() -> Option<PathBuf> {
 /// It is on the disk when this returns. Other versions only take notice of the first line (`trial::failed_update`), and setup
 /// may show the second one.
 fn leave_note(state: &str) {
-    let version = version_on_trial();
+    write_note(&version_on_trial(), state);
+}
+
+fn write_note(version: &str, state: &str) {
     let note = format!("{version}\n{}\n", state.replace(['\r', '\n'], " "));
     let written = place_of_note()
         .ok_or(io::ErrorKind::NotFound.into())

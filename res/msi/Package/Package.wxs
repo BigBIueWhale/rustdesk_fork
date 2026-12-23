@@ -47,7 +47,7 @@
 
 		</InstallExecuteSequence>
 
-		<CustomAction Id="Safeguard" Directory="App.InstallFolder" ExeCommand="&quot;[App.InstallFolder]$(var.Product).exe&quot; --trial prepare" Execute="deferred" Impersonate="no" Return="ignore" />
+		<CustomAction Id="Safeguard" Directory="App.InstallFolder" ExeCommand="&quot;[App.InstallFolder]$(var.Product).exe&quot; --trial prepare [ProductCode]" Execute="deferred" Impersonate="no" Return="ignore" />
 		<CustomAction Id="Trial" FileRef="App.exe" ExeCommand="--trial" Execute="deferred" Impersonate="no" Return="check" />
 		<CustomAction Id="Watch" FileRef="App.exe" ExeCommand="--trial service" Execute="deferred" Impersonate="no" Return="check" />
 		<UI>

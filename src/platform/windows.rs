@@ -98,7 +98,7 @@ use windows::{
                 SE_KERNEL_OBJECT,
             },
             GetTokenInformation as WinGetTokenInformation, IsWellKnownSid, TokenUser,
-            WinLocalSystemSid, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+            WinLocalSystemSid, DACL_SECURITY_INFORMATION, OBJECT_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
             SECURITY_ATTRIBUTES, TOKEN_QUERY as WIN_TOKEN_QUERY, TOKEN_USER,
         },
         Storage::FileSystem::{
@@ -800,12 +800,19 @@ impl Drop for WindowsSensitiveLocalString {
 fn windows_sensitive_security_descriptor_sddl(
     descriptor: PSECURITY_DESCRIPTOR,
 ) -> ResultType<String> {
+    security_descriptor_text(descriptor, DACL_SECURITY_INFORMATION)
+}
+
+fn security_descriptor_text(
+    descriptor: PSECURITY_DESCRIPTOR,
+    parts: OBJECT_SECURITY_INFORMATION,
+) -> ResultType<String> {
     let mut sddl = PWSTR::null();
     unsafe {
         ConvertSecurityDescriptorToStringSecurityDescriptorW(
             descriptor,
             SECURITY_DESCRIPTOR_REVISION,
-            DACL_SECURITY_INFORMATION,
+            parts,
             &mut sddl,
             None,
         )

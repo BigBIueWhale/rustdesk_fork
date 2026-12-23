@@ -4,6 +4,9 @@
 //! `platform::linux::trial` and `platform::windows::trial` know how the server process gets the connection, and what
 //! follows.
 
+#[cfg(any(windows, test))]
+pub(crate) mod update_task;
+
 use crate::ipc::SensitivePassword;
 use hbb_common::{anyhow::anyhow, bail, cpace, log, tcp::FramedStream, timeout, tokio, ResultType};
 use std::{

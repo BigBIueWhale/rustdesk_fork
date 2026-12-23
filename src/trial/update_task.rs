@@ -1,0 +1,104 @@
+//! The task that lets Windows Installer undo an update that a power cut has interrupted. See `platform::windows::trial`.
+
+pub(crate) const NAME: &str = "RustDeskUpdate";
+/// The system and the administrators may do everything, and nobody else anything.
+const ACCESS: &str = "O:SYG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)";
+
+/// Whatever Windows Installer does, it first undoes an update that was interrupted. So the task asks it to look after each
+/// of the two `products`, of which Windows knows one at least. `/fp` only brings back files that are missing, and there are
+/// none then, so it needs no package.
+///
+/// `expires` is for a task that nobody has deleted.
+pub(crate) fn definition(msiexec: &str, products: &[&str], expires: &str) -> Option<String> {
+    let is_code = |product: &&str| {
+        let inner = product.strip_prefix('{').and_then(|product| product.strip_suffix('}'));
+        inner.is_some_and(|inner| inner.len() == 36 && inner.chars().all(|c| c.is_ascii_hexdigit() || c == '-'))
+    };
+    if products.is_empty() || !products.iter().all(is_code) {
+        return None;
+    }
+    let steps = products.iter().map(|product| {
+        format!("<Exec><Command>{msiexec}</Command><Arguments>/fp {product} /qn REBOOT=ReallySuppress</Arguments></Exec>")
+    });
+    Some(format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>If the power has failed during an update of RustDesk, this brings back the version before.</Description>
+    <SecurityDescriptor>{ACCESS}</SecurityDescriptor>
+  </RegistrationInfo>
+  <Triggers><BootTrigger><EndBoundary>{expires}</EndBoundary></BootTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <DeleteExpiredTaskAfter>PT0S</DeleteExpiredTaskAfter>
+  </Settings>
+  <Actions Context="Author">{}</Actions>
+</Task>
+"#,
+        steps.collect::<String>()
+    ))
+}
+
+/// Whether nobody else can change what has these access rights, in the text form of Windows. The owner always can.
+pub(crate) fn belongs_to_administrators(sddl: &str) -> bool {
+    const TRUSTED: [&str; 4] = ["SY", "BA", "S-1-5-18", "S-1-5-32-544"];
+    const READING: [&str; 4] = ["FR", "GR", "FRFX", "0x1200a9"];
+    let Some((owner, rest)) = sddl.strip_prefix("O:").and_then(|sddl| sddl.split_once("G:")) else {
+        return false;
+    };
+    let Some((_, entries)) = rest.split_once("D:") else { return false };
+    let entries = entries.split("S:").next().unwrap_or_default();
+    let Some(first) = entries.find('(') else { return false };
+    let is_harmless = |entry: &str| {
+        let fields: Vec<_> = entry.split(';').collect();
+        let [kind, _, rights, _, _, who] = fields[..] else { return false };
+        kind == "D" || kind == "A" && (TRUSTED.contains(&who) || READING.contains(&rights))
+    };
+    TRUSTED.contains(&owner)
+        && entries[first..].split('(').skip(1).all(|entry| entry.strip_suffix(')').is_some_and(is_harmless))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FORMER: &str = "{6706E91E-18E9-5020-BD79-FC75B68D6E40}";
+    const NEW: &str = "{B775B714-2C32-5F9C-8223-E9B0C466EE6D}";
+
+    #[test]
+    fn the_task_asks_for_both_products_and_takes_nothing_else() {
+        let task = definition(r"C:\Windows\System32\msiexec.exe", &[FORMER, NEW], "2027-01-22T12:00:00").unwrap();
+        let (former, new) = (task.find(&format!("/fp {FORMER} ")).unwrap(), task.find(&format!("/fp {NEW} ")).unwrap());
+        assert!(former < new);
+        assert_eq!(task.matches("<Exec>").count(), 2);
+        for wrong in ["", "{}", "{6706E91E-18E9-5020-BD79-FC75B68D6E40} /x", "{6706E91E-18E9-5020-BD79-FC75B68D6E4<}"] {
+            assert!(definition("msiexec.exe", &[FORMER, wrong], "").is_none(), "{wrong}");
+        }
+        assert!(definition("msiexec.exe", &[], "").is_none());
+    }
+
+    #[test]
+    fn only_administrators_can_change_the_task() {
+        assert!(belongs_to_administrators(ACCESS));
+        assert!(belongs_to_administrators("O:BAG:SYD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;;FR;;;S-1-5-21-1-2-3-1001)"));
+        assert!(belongs_to_administrators("O:SYG:SYD:P(A;;FA;;;SY)S:AI(AU;SAFA;FA;;;WD)"));
+        for open in [
+            // The one who has made it before is still the owner, or can still write.
+            "O:S-1-5-21-1-2-3-1001G:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)",
+            "O:SYG:SYD:P(A;;FA;;;SY)(A;;FA;;;S-1-5-21-1-2-3-1001)",
+            "O:SYG:SYD:(A;;0x1301bf;;;AU)",
+            "O:SYG:SYD:(OA;;FA;;;SY)",
+            "O:SYG:SYD:(A;;FA;;;SY",
+            // Without entries, or without a list, everybody may do everything.
+            "O:SYG:SYD:NO_ACCESS_CONTROL",
+            "O:SYG:SY",
+            "D:(A;;FA;;;SY)",
+            "",
+        ] {
+            assert!(!belongs_to_administrators(open), "{open}");
+        }
+    }
+}

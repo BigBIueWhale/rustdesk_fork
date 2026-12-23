@@ -308,16 +308,20 @@ pub fn core_main() -> Option<Vec<String>> {
         std::process::exit(1);
     }
     #[cfg(windows)]
-    if std::env::args_os().skip(1).eq(["--trial"]) {
-        std::process::exit(crate::platform::windows::trial::run());
-    }
-    #[cfg(windows)]
-    if std::env::args_os().skip(1).eq(["--trial", "prepare"]) {
-        std::process::exit(crate::platform::windows::trial::prepare_update());
-    }
-    #[cfg(windows)]
-    if std::env::args_os().skip(1).eq(["--trial", "service"]) {
-        std::process::exit(crate::platform::windows::trial::watch_service());
+    {
+        use crate::platform::windows::trial;
+        let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+        let arguments: Vec<_> = arguments.iter().map(|argument| argument.to_str().unwrap_or_default()).collect();
+        // Windows Installer calls these during an update.
+        let code = match arguments[..] {
+            ["--trial", "prepare", new_product] => Some(trial::prepare_update(new_product)),
+            ["--trial"] => Some(trial::run()),
+            ["--trial", "service"] => Some(trial::watch_service()),
+            _ => None,
+        };
+        if let Some(code) = code {
+            std::process::exit(code);
+        }
     }
     #[cfg(windows)]
     if service_supervisor_role == crate::common::ServiceSupervisorRole::Exact {

@@ -42,6 +42,9 @@
 		</InstallExecuteSequence>
 
 		<CustomAction Id="Trial" FileRef="App.exe" ExeCommand="--trial" Execute="deferred" Impersonate="no" Return="check" />
+		<UI>
+			<ProgressText Action="Trial" Message="!(loc.Trial)" />
+		</UI>
 
 		<!--
 			This package and the original RustDesk own the same folder, service and registry keys, so only one of

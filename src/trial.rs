@@ -18,6 +18,8 @@ pub(crate) const LIMIT: Duration = Duration::from_secs(5 * 60);
 /// long. The computer may be slow.
 const FIRST_PATIENCE: Duration = Duration::from_secs(60);
 pub(crate) const ANSWER_LIMIT: Duration = Duration::from_secs(10);
+/// Beside the program.
+pub(crate) const FAILED_UPDATE: &str = "failed-update";
 
 /// A server process that only the trial can reach.
 pub(crate) trait Child {
@@ -112,6 +114,19 @@ pub(crate) async fn prove(viewer: TcpStream, password: &str) -> ResultType<()> {
     }
 }
 
+/// The version whose update did not serve, if that is why this one runs. On Linux `res/way-back` writes the note, and on
+/// Windows the trial does.
+pub(crate) fn failed_update() -> Option<String> {
+    let program = std::env::current_exe().ok()?;
+    let note = std::fs::read_to_string(program.with_file_name(FAILED_UPDATE)).ok()?;
+    version_of(&note, env!("RUSTDESK_FORK_VERSION"))
+}
+
+fn version_of(note: &str, own: &str) -> Option<String> {
+    let version = note.trim();
+    (!version.is_empty() && version != own).then(|| version.to_owned())
+}
+
 /// Whether these settings hold a password. Not with the code for the settings: that may be what is wrong with this
 /// version.
 pub(crate) fn holds_password(settings: &str) -> bool {
@@ -141,6 +156,13 @@ mod tests {
         let (viewer, visitor) = connect_to_itself().unwrap();
         drop(visitor);
         assert!(prove(viewer, RIGHT).is_err(), "nobody is there");
+    }
+
+    #[test]
+    fn a_version_that_runs_has_not_failed() {
+        assert_eq!(version_of("1.4.7-hardened.8\n", "1.4.7-hardened.7").as_deref(), Some("1.4.7-hardened.8"));
+        assert_eq!(version_of("1.4.7-hardened.8\n", "1.4.7-hardened.8"), None);
+        assert_eq!(version_of("\n", "1.4.7-hardened.7"), None);
     }
 
     #[test]

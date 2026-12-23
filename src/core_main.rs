@@ -483,8 +483,8 @@ pub fn core_main() -> Option<Vec<String>> {
             // build time from the repo-root FORK_VERSION file (build.rs -> RUSTDESK_FORK_VERSION).
             // crate::VERSION (--version, above) stays the upstream base for tooling + wire negotiation.
             println!("{}", env!("RUSTDESK_FORK_VERSION"));
-            #[cfg(target_os = "linux")]
-            if let Some(failed) = crate::platform::linux::failed_update() {
+            #[cfg(any(windows, target_os = "linux"))]
+            if let Some(failed) = crate::trial::failed_update() {
                 println!("The update to {failed} did not work, so the former version is back.");
             }
             return None;

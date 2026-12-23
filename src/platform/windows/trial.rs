@@ -2,7 +2,8 @@
 //!
 //! Windows Installer starts it once during an update, when the files of the new version are in their place and the service
 //! has not started yet (`Trial` in res/msi/Package/Package.wxs). If this fails, Windows Installer puts everything back,
-//! and the version before goes on. Once it has worked, nothing leads back.
+//! and the version before goes on. Once it has worked, nothing leads back. A note beside the program names the version that
+//! was tried. The way back leaves it there, and the version before tells the owner.
 //!
 //! The settings are only read. So whatever a version changes in them at its start is not tried.
 
@@ -13,7 +14,7 @@ use super::{
 use crate::{
     direct_service::door::{self, Door, ReservedPorts},
     ipc::SensitivePassword,
-    trial::{self, connect_to_itself, prove, ANSWER_LIMIT, LIMIT},
+    trial::{self, connect_to_itself, prove, ANSWER_LIMIT, FAILED_UPDATE, LIMIT},
 };
 use hbb_common::{
     anyhow::anyhow,
@@ -35,9 +36,15 @@ pub(crate) fn run() -> i32 {
         std::thread::sleep(LIMIT + Duration::from_secs(60));
         std::process::exit(1);
     });
+    if !super::is_root() {
+        eprintln!("Only Windows Installer tries a version.");
+        return 1;
+    }
+    leave_note();
+    store_everything();
     match prepare().and_then(|()| try_this_version()) {
         Ok(()) => {
-            store_everything();
+            log::info!("This version has let its owner in, so it stays");
             0
         }
         Err(err) => {
@@ -53,9 +60,6 @@ pub(crate) fn run() -> i32 {
 
 /// As the service does it, but without the right to write the settings.
 fn prepare() -> ResultType<()> {
-    if !super::is_root() {
-        bail!("only Windows Installer tries a version");
-    }
     if !super::bootstrap() || !crate::common::global_init() {
         bail!("the program does not start");
     }
@@ -97,6 +101,16 @@ fn try_this_version() -> ResultType<()> {
             Ok(())
         }
         result => result,
+    }
+}
+
+/// Only the version that comes back takes notice of it (`trial::failed_update`).
+fn leave_note() {
+    let version = concat!(env!("RUSTDESK_FORK_VERSION"), "\n");
+    let written = std::env::current_exe()
+        .and_then(|program| fs::write(program.with_file_name(FAILED_UPDATE), version));
+    if let Err(err) = written {
+        Config::report_windows_event(&format!("If this update does not work, nobody will be told: {err}"));
     }
 }
 

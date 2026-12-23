@@ -10,6 +10,8 @@
 					<!-- Somebody may have switched the firewall service off. That must not stop the installation. -->
 					<fire:FirewallException Id="App.Firewall" Name="$(var.Product) Service" Port="21118" Protocol="tcp" Scope="any" IgnoreFailure="yes" />
 				</File>
+				<!-- The trial writes it, see src/platform/windows/trial.rs. -->
+				<RemoveFile Id="App.FailedUpdate" Name="failed-update" On="uninstall" />
 				<ServiceInstall Id="App.Service.Install"
 					Name="$(var.Product)"
 					DisplayName="$(var.Product) Service"

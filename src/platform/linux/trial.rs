@@ -110,13 +110,6 @@ fn call(step: &[&str]) {
     }
 }
 
-/// The version whose update did not serve, if that is why this one runs.
-pub fn failed_update() -> Option<String> {
-    let program = std::env::current_exe().ok()?;
-    let version = std::fs::read_to_string(program.with_file_name("failed-update")).ok()?;
-    Some(version.trim().to_owned()).filter(|version| !version.is_empty())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

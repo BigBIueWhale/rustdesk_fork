@@ -93,11 +93,11 @@ fn run(dlls: system_dlls::Only) -> Result<i32, String> {
     unsafe { WerAddExcludedApplication(name, false) }.ok();
     let result = folder.run(viewer_package::PROGRAM, std::env::args_os().skip(1)).map_err(|err| explain(&err));
     unsafe { WerRemoveExcludedApplication(name, false) }.ok();
-    let had_something = empty_clipboard();
+    let was_just_copied = empty_clipboard();
     // Before the message, for which nobody may be there.
     drop(folder);
-    if had_something && !windows_is_ending() {
-        // He may just have copied it to take it along.
+    if was_just_copied && !windows_is_ending() {
+        // He may have copied it to take it along. What is older was mostly there when he connected, and he does not miss it.
         tell(dlls, "What you copied in the viewer or on the other computer has been removed from the clipboard.", MB_ICONINFORMATION);
     }
     result
@@ -190,18 +190,23 @@ fn end_after_the_program() {
     }
 }
 
-/// Removes what has come from the other computer. What the user has copied here stays. Returns whether there was something.
+/// Removes what has come from the other computer. What the user has copied here stays. Returns whether something is gone that was
+/// copied in the last minute, or nobody knows when.
 #[cfg(windows)]
 fn empty_clipboard() -> bool {
     use windows::{
         core::w,
-        Win32::System::DataExchange::{
-            CloseClipboard, EmptyClipboard, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
+        Win32::System::{
+            DataExchange::{
+                CloseClipboard, EmptyClipboard, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
+            },
+            SystemInformation::GetTickCount64,
         },
     };
 
-    // VIEWER_FILE_MARK in src/clipboard.rs
-    let mark = unsafe { RegisterClipboardFormatW(w!("RustDesk Viewer")) };
+    // viewer_file_mark and COPIED_FORMAT in src/clipboard.rs
+    let (mark, copied) =
+        unsafe { (RegisterClipboardFormatW(w!("RustDesk Viewer")), RegisterClipboardFormatW(w!("dyn.com.rustdesk.copied"))) };
     // Another program may have it open for a moment.
     for _ in 0..20 {
         unsafe {
@@ -209,14 +214,60 @@ fn empty_clipboard() -> bool {
                 return false;
             }
             if OpenClipboard(None).is_ok() {
+                let is_new = was_just_copied(&content_of_open_clipboard(copied), GetTickCount64());
                 let is_removed = IsClipboardFormatAvailable(mark).is_ok() && EmptyClipboard().is_ok();
                 CloseClipboard().ok();
-                return is_removed;
+                return is_removed && is_new;
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     false
+}
+
+/// At most the first bytes, or nothing.
+#[cfg(windows)]
+unsafe fn content_of_open_clipboard(format: u32) -> Vec<u8> {
+    use windows::Win32::{
+        Foundation::HGLOBAL,
+        System::{
+            DataExchange::GetClipboardData,
+            Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+        },
+    };
+
+    let Ok(data) = GetClipboardData(format) else { return Vec::new() };
+    let data = HGLOBAL(data.0);
+    let start = GlobalLock(data).cast::<u8>();
+    if start.is_null() {
+        return Vec::new();
+    }
+    let content = std::slice::from_raw_parts(start, GlobalSize(data).min(64)).to_vec();
+    GlobalUnlock(data).ok();
+    content
+}
+
+/// `mark` begins with the time of the copy, in milliseconds since this computer was started, like `now`.
+#[cfg(windows)]
+fn was_just_copied(mark: &[u8], now: u64) -> bool {
+    let Some(time) = mark.get(..8).and_then(|time| time.try_into().ok()).map(i64::from_le_bytes) else { return true };
+    i64::try_from(now).map_or(true, |now| now.saturating_sub(time) < 60_000)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::was_just_copied;
+
+    #[test]
+    fn only_what_was_just_copied_is_worth_a_note() {
+        let mark = |time: i64| [time.to_le_bytes(), i64::MAX.to_le_bytes()].concat();
+        assert!(was_just_copied(&mark(1_000_000), 1_059_999));
+        assert!(!was_just_copied(&mark(1_000_000), 1_060_000));
+        // It was copied before this computer was started, or its clocks differ by some milliseconds.
+        assert!(!was_just_copied(&mark(-5_000_000), 1_000));
+        assert!(was_just_copied(&mark(1_010), 1_000));
+        assert!(was_just_copied(&[], 1_000_000));
+    }
 }
 
 /// On the computer of a company, rules often allow only programs from certain folders.

@@ -67,7 +67,7 @@ pub const CLIPBOARD_INTERVAL: u64 = 333;
 
 // This format is used to store the flag in the clipboard.
 const RUSTDESK_CLIPBOARD_OWNER_FORMAT: &'static str = "dyn.com.rustdesk.owner";
-/// When it was copied, see `age::mark`.
+/// When it was copied, see `age::mark`. The starter of the viewer in a single file reads it, too.
 #[cfg(not(target_os = "android"))]
 const COPIED_FORMAT: &str = "dyn.com.rustdesk.copied";
 

@@ -65,7 +65,7 @@ To reach your computers from there, nothing has to be installed, and you need no
 
 **On Windows,** open `rustdesk-1.4.7-hardened.7-viewer.exe`, for example from a stick. It can only control others; nobody can reach the computer
 through it. It does not touch a RustDesk that is installed there. When you close it, it has forgotten all addresses, passwords and settings, and removes its
-own files and what you had copied in it or on the other computer. It says so if there was something in the clipboard. What you want to take along, paste
+own files and what you had copied in it or on the other computer. It says so if you copied that in the last minute. What you want to take along, paste
 before.
 
 - *Take your computers along:* "Keep settings beside this file" in the settings puts them into a folder on the stick: addresses, names of computers and of

@@ -31,7 +31,7 @@ pub(crate) fn wait_until_files_are_free(folder: &Path, patience: Duration) -> Re
         if begin.elapsed() > patience {
             return Err(format!("another program uses {}", file.display()));
         }
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_secs(2));
     }
     Ok(())
 }
@@ -53,13 +53,11 @@ fn first_held_file(folder: &Path) -> Option<std::path::PathBuf> {
 #[cfg(windows)]
 pub(crate) fn forget(folder: &Path) -> Result<(), String> {
     let steps = read()?;
-    let (ours, others): (Vec<Step>, Vec<Step>) = steps.into_iter().partition(|step| concerns(step, folder));
-    if ours.is_empty() {
-        return Ok(());
-    }
-    write(&others)?;
     // What should have got the name of one of our files.
-    for file in ours.iter().filter(|step| !step[1].is_empty()).filter_map(|step| inside(&step[0], folder)) {
+    let unused = steps.iter().filter(|step| !step[1].is_empty() && concerns(step, folder)).filter_map(|step| inside(&step[0], folder));
+    let others = |steps: &[Step]| steps.iter().filter(|step| !concerns(step, folder)).cloned().collect();
+    change(read, write, others)?;
+    for file in unused {
         std::fs::remove_file(file).ok();
     }
     Ok(())
@@ -68,9 +66,31 @@ pub(crate) fn forget(folder: &Path) -> Result<(), String> {
 /// After an installation: a new file stays, although the one before it should be deleted.
 #[cfg(windows)]
 pub(crate) fn settle(folder: &Path) -> Result<(), String> {
-    let steps = read()?;
-    let settled = settled(&steps, folder, |file| Path::new(file).exists());
-    if settled.len() < steps.len() { write(&settled) } else { Ok(()) }
+    let mut there = read()?.iter().filter_map(|step| inside(&step[0], folder)).collect::<Vec<_>>();
+    there.retain(|file| Path::new(file).exists());
+    change(read, write, |steps| settled(steps, folder, |file| there.iter().any(|path| path == file)))
+}
+
+/// The plan belongs to all programs, and Windows has no lock for it. What another one adds between the reading and the writing
+/// is lost, and nobody can see that afterwards. So `edit` only sorts what is in the memory, and that moment is short. What
+/// can be seen is another program that writes back an older plan: then ours is changed again, and what it lost is added.
+fn change(
+    mut read: impl FnMut() -> Result<Vec<Step>, String>,
+    mut write: impl FnMut(&[Step]) -> Result<(), String>,
+    edit: impl Fn(&[Step]) -> Vec<Step>,
+) -> Result<(), String> {
+    let mut written = Vec::<Step>::new();
+    for _ in 0..5 {
+        let steps = read()?;
+        let mut wanted = edit(&steps);
+        wanted.extend(written.iter().filter(|step| !steps.contains(step)).cloned());
+        if wanted == steps {
+            return Ok(());
+        }
+        write(&wanted)?;
+        written = wanted;
+    }
+    Err("other programs change the plan of Windows for its next start all the time".to_owned())
 }
 
 /// A file whose new version gets its name only when Windows starts the next time.
@@ -188,5 +208,33 @@ mod tests {
         assert_eq!(waiting_in(&plan, folder).as_deref(), Some(r"C:\Program Files\RustDesk\librustdesk.dll"));
         assert_eq!(waiting_in(&steps(&other), folder), None);
         assert_eq!(plan.iter().filter(|step| concerns(step, folder)).count(), ours.len());
+    }
+
+    #[test]
+    fn the_plans_of_other_programs_stay() {
+        use std::cell::RefCell;
+        let ours = steps(&[(r"C:\Program Files\RustDesk\librustdesk.dll", "")]);
+        let first = steps(&[(r"C:\a.dll", ""), (r"C:\a.tmp", r"C:\a.dll")]);
+        let second = steps(&[(r"C:\b.dll", "")]);
+        let others = |steps: &[Step]| steps.iter().filter(|step| !concerns(step, Path::new(FOLDER))).cloned().collect::<Vec<_>>();
+
+        // Nothing is written if nothing of ours is in it.
+        change(|| Ok(first.clone()), |_| panic!("written"), others).unwrap();
+
+        // Another program has read the plan before, and writes it back with a step of its own, but without `first`.
+        let (plan, writes) = (RefCell::new([&first[..], &ours].concat()), RefCell::new(0));
+        let write = |steps: &[Step]| {
+            *plan.borrow_mut() = steps.to_vec();
+            *writes.borrow_mut() += 1;
+            if *writes.borrow() == 1 {
+                *plan.borrow_mut() = [&ours[..], &second].concat();
+            }
+            Ok(())
+        };
+        change(|| Ok(plan.borrow().clone()), write, others).unwrap();
+        assert_eq!(*plan.borrow(), [&second[..], &first].concat());
+        assert_eq!(*writes.borrow(), 2);
+
+        assert!(change(|| Ok(ours.clone()), |_| Ok(()), others).is_err());
     }
 }

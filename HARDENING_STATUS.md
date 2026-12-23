@@ -568,8 +568,9 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
   read, and another question for the list in the middle of a file changes nothing. (used, from Linux to a viewer on Windows 11)
 - If a file breaks off in the middle, nothing of it stays, and an older one that it was to replace is gone too, as with any copy. If
   nobody has asked for two minutes, the next paste of the same copy brings what is in the copied folders then. If somebody pastes a newer
-  copy while an older paste goes on, the older one ends with a message. After a crash of the Explorer, the list of that copy stays as it is
-  until something else is copied. (read; what the Explorer does with a broken file was seen with a small program)
+  copy while an older paste goes on, the older one ends with a message. Somebody at a controlled Windows computer sees these messages
+  there, and the viewer shows them too. (used) After a crash of the Explorer, the list of that copy stays as it is until something else is
+  copied. (read)
 - Only a viewer on Linux or macOS keeps the list that it got right after the copy. There each file of the mounted folder is a place in that
   list, so another one would change the folder under a program that reads it.
 - When a whole folder is pasted over one with the same name, the Explorer asks only once, for the folder, and then replaces the files in it
@@ -734,9 +735,10 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 **Works on Linux** (used; many parts tested with rendered windows): start page, sessions in tabs and windows, file manager, settings
 with errors that are shown and can be repeated, all languages, right to left as well, large texts.
 
-- On Windows, a session window that is still closing gets an error when it calls the main window after the engine of that one has ended. (read)
-- A link, or another start from the command line while a session is open, is asked about in the main window. That one comes forward for it,
-  without taking the keyboard. (tested; before, it asked while it was hidden)
+- On Windows, a session window that is still closing gets an error when it calls the main window after the engine of that one has ended. (used:
+  36 closed terminals without a crash; before, about every fifth one crashed after its end)
+- A link, or another start from the command line while the program runs, is asked about in the main window, also on Windows. That one comes
+  forward for it, without taking the keyboard. (tested)
 
 **Open.**
 

@@ -148,10 +148,6 @@ class PlatformFFI {
       }
       _ffiBind = RustdeskImpl(dylib);
 
-      if ((isWindows || isMacOS) && isMain) {
-        // Start ipc service for uri links.
-        _ffiBind.mainStartIpcUrlServer();
-      }
       _startListenEvent(_ffiBind); // global event
       try {
         if (isIOS) {

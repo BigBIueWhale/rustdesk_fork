@@ -367,6 +367,17 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   the host's real loop over a delayed connection, not yet used)
 - After an outage the picture is fresh within 2.5 seconds because the session goes on with a new connection. TCP alone would take
   longer to notice that the network is back.
+- If the old connection speaks again after an outage, it first delivers what has waited in it. So the viewer asks something on it and
+  goes on looking for a new one until the answer comes, behind all that. The faster one wins, and until then the window says that the
+  computer does not answer. Files, a terminal and a tunnel stay with the old connection if that speaks first. (tested with real code
+  on both sides and a modelled network, not yet used) A line that falls silent for more than three seconds again and again moves the
+  session each time, for the price of a key frame.
+- Beside a paste the pictures get up to a third of the line. (used: 13 to 15 a second at 4 Mbit/s) The quality falls only if pictures
+  have to wait and use a real part of the line, and then comes back to what it was before the paste. If one of two viewers pastes, the
+  rate for both follows what his line takes. (both simulated, not yet used)
+- Open: on a line of 1 Mbit/s one piece of a paste takes half a second, and a letter that is typed beside it 1 to 2 seconds. If the
+  paste goes from the viewer to the host on 2 Mbit/s or less, the answers behind it look like a bad network, and only some 4 pictures a
+  second come. (the first one used, the second simulated)
 - The viewer decodes only the displays that its windows show.
 - A viewer whose decoder or window is slower than the line gets no queue: it tells the host which pictures its decoder has taken, and
   the host lets no more wait there than it takes in a round trip. The decoder waits until the window has taken the last picture, so a
@@ -591,8 +602,8 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 
 **Works** (tested on Linux; terminal used there):
 
-- A terminal as the user of the desktop, or as root at a login screen without a user, with the `PATH` and the language of the
-  system and all rights of that user. It survives a lost connection and the end of the viewer.
+- A terminal as the user of the desktop, or as the account of the login screen while nobody has logged in, with the `PATH` and the language
+  of the system and all rights of that user. It survives a lost connection and the end of the viewer.
 - Tunnels to any address that the host reaches, encrypted, several mappings per computer. Remote Desktop through a tunnel.
 - A connection that the system cannot hand over, as on Windows when a program resets it early, or without free descriptors, does not end
   the tunnel and its other connections. A tunnel that can accept nothing for good ends after some seconds and says so. (tested on Linux)
@@ -643,7 +654,7 @@ with errors that are shown and can be repeated, all languages, right to left as 
 ## Linux
 
 **Works.** The package installs a service that starts at boot. It runs one server process, as the user of the desktop or as
-root at the login screen, and replaces it when it ends or when the desktop changes. (used with systemd)
+the account of the login screen, for example `gdm-greeter`, and replaces it when it ends or when the desktop changes. (used with systemd)
 
 - Ordinary desktops of Debian and Ubuntu with GDM, LightDM or SDDM and Xorg. A session for which the system names no display is
   found through its X server. (tested; used with LightDM)
@@ -710,7 +721,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   list of system calls, and only while their session is on display. A key brings the desktop back from an empty text console. (used with
   GNOME 48 on Debian 13, and most of it with GNOME 46 and 50 on Ubuntu 24.04 and 26.04, in virtual machines)
 - Wayland: several monitors, turned and scaled ones, one that is plugged in or pulled out during a session, also the last one, changing the
-  resolution, files and folders by copy and paste in both directions. (used in the same way)
+  resolution, files and folders by copy and paste in both directions. (used in the same way, with GNOME 50 at 125, 150 and 200 %)
 - Wayland with Plasma 6: the same, at SDDM's login screen on Wayland and on X11, also when accounts are switched and after a logout or restart
   from Plasma's own menu, with sound, and without a question to anybody at the computer. (used with Kubuntu 26.04, KWin 6.6, in a virtual machine)
 - KWin keeps a changed resolution for good. If the desktop or the computer ends during a session, the monitor gets its own one back at the next login,
@@ -718,7 +729,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   alone. (tested)
 - A viewer on Wayland: typing with an English, a German and a Hebrew layout, AltGr, dead keys, a held key, the shortcuts of the desktop, full
   screen, a turned monitor at 150 %, a call, and text, pictures and folders in both directions. What is typed at the viewer's own lock screen stays
-  there. (used with Plasma 6.6, and with GNOME 50 except for the scaled monitor)
+  there. (used with Plasma 6.6, and with GNOME 50 on two monitors at 100, 125 and 150 %, none of them turned)
 - The relative mouse of a viewer on Wayland: the desktop holds the pointer in place and tells how the mouse moves. Ctrl+Alt frees it, also when
   the host hangs, and it is free when the viewer dies. It works towards Linux computers too, from every viewer. (used with Plasma 6.6, towards
   and from X11, and with GNOME 50 towards X11)
@@ -742,8 +753,9 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   the viewer and the log say which card, driver and format it was.
 - Wayland, not tried yet: Plasma 6.3 of Debian 13, Plasma's own login manager, and other desktops than GNOME and Plasma. Changing the resolution
   is built for these two only.
-- A viewer on Wayland, not tried yet: GNOME 46 since the keyboard works there, several scaled monitors with GNOME, and the relative mouse towards
-  Windows.
+- A viewer on Wayland, not tried yet: GNOME 46 since the keyboard works there, and the relative mouse towards Windows.
+- A viewer on Wayland at 125, 150 or 175 %: "Scale original" shows the picture smaller than it is, at 62, 75 or 87 %. GTK 3 draws for 200 % there,
+  and the desktop shrinks that. "Scale adaptive" and "Scale custom" fill the window.
 - Plasma lets a real computer sleep after 15 minutes without a user, also on mains power, and GNOME does so in some distributions. Nobody can
   connect then. The owner has to switch it off once; the guide says how. (read)
 - "Show my cursor" draws the pointer on a Linux computer without the name beside it, if neither Courier New nor Arial is installed.

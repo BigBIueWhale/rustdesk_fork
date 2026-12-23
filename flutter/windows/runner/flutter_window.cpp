@@ -1,5 +1,6 @@
 #include "flutter_window.h"
 
+#include <desktop_drop/desktop_drop_plugin.h>
 #include <desktop_multi_window/desktop_multi_window_plugin.h>
 #include <file_selector_windows/file_selector_windows.h>
 #include <texture_rgba_renderer/texture_rgba_renderer_plugin_c_api.h>
@@ -86,6 +87,10 @@ bool FlutterWindow::OnCreate() {
     auto *flutter_view_controller =
         reinterpret_cast<flutter::FlutterViewController *>(controller);
     auto *registry = flutter_view_controller->engine();
+    // Each window has its own engine, and a plugin serves only the ones that it is registered with. Without this one, a
+    // drop onto the file window does nothing.
+    DesktopDropPluginRegisterWithRegistrar(
+        registry->GetRegistrarForPlugin("DesktopDropPlugin"));
     FileSelectorWindowsRegisterWithRegistrar(
         registry->GetRegistrarForPlugin("FileSelectorWindows"));
     TextureRgbaRendererPluginCApiRegisterWithRegistrar(

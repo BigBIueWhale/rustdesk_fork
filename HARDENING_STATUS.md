@@ -571,6 +571,10 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 - A secret of a password manager keeps its mark on the other computer. When the manager puts an empty text with the same mark in its
   place, as KeePassXC does, it disappears there as well, as long as the session lasts. (used with KeePassXC on Linux; on Windows with
   the same formats, not with the program)
+- A locked Windows computer lets no program at its clipboard. What a viewer has copied waits there and is put on it when the computer
+  is unlocked, and what was copied there before the lock reaches the viewer then. The same holds while a program keeps the clipboard.
+  Anything newer on either side takes its place. (used from Linux with X11 to Windows 11: text, pictures and files in both directions,
+  locked for up to three minutes; tested on Windows also with a program that holds the clipboard)
 - A program that hangs while it has the clipboard does not hold up the next copy. (used on Linux with X11)
 - Several computers: what was copied on one is there to paste on the next one that the user enters. Files are the exception.
 - A clip can have 256 MiB, on Windows 90 MiB for the list of files, which are about 159,000 files. Large ones travel in parts

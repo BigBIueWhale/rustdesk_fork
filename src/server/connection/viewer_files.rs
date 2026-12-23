@@ -34,9 +34,9 @@ impl ViewerFiles {
         self.list.clone().filter(|_| is_new)
     }
 
-    /// Text or a picture was copied, here or at the viewer.
-    pub(super) fn are_replaced(&mut self) {
-        self.list = None;
+    /// Text or a picture was copied, here or at the viewer. Returns whether the viewer had copied files.
+    pub(super) fn are_replaced(&mut self) -> bool {
+        self.list.take().is_some()
     }
 
     pub(super) fn manager_is_lost(&mut self) {
@@ -84,7 +84,7 @@ mod tests {
     #[test]
     fn files_do_not_replace_what_was_copied_after_them() {
         let later: [fn(&mut ViewerFiles); 4] = [
-            |files| files.are_replaced(),
+            |files| { files.are_replaced(); },
             |files| files.viewer_says(&ClipboardFile::TryEmpty),
             |files| assert!(files.manager_says(&ClipboardFile::TryEmpty).is_none()),
             |files| assert!(files.manager_says(&list(9)).is_none()),

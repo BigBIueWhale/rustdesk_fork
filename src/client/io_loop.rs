@@ -2236,6 +2236,11 @@ impl<T: InvokeUiSession> Remote<T> {
         if self.handler.is_default() && _set_disconnected_ok {
             crate::clipboard::try_empty_clipboard_files(ClipboardSide::Client, self.client_conn_id);
         }
+        // The program may end after the last window. What has arrived is on the drive then.
+        let jobs = std::mem::take(&mut self.write_jobs);
+        if let Err(error) = tokio::task::spawn_blocking(move || jobs.into_iter().for_each(fs::TransferJob::end)).await {
+            log::error!("The files of the downloads are not saved: {error}");
+        }
     }
 
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]

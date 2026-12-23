@@ -33,6 +33,19 @@ fn open_selected<T>(drive: Option<u64>, open: impl FnOnce() -> io::Result<T>, dr
     Ok((selected, found))
 }
 
+/// What it takes until a new name is on the drive.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum NewName {
+    /// Its folder is synchronized.
+    NeedsFolder,
+    /// The file, too. Over SMB, nothing happens for a folder (`cifs_dir_fsync`), and a file reaches the drive of the other
+    /// computer with its name.
+    NeedsFile,
+    /// The file, before the next rename. On FAT, Linux makes a new entry for the name (`vfat_rename`), which has neither size nor
+    /// content until the file is written once more. The entries of several files share a sector.
+    NeedsFileAtOnce,
+}
+
 #[cfg(unix)]
 #[derive(Debug)]
 pub(super) struct Folder {
@@ -249,21 +262,44 @@ impl Folder {
 
     pub(super) fn sync(&self) -> io::Result<()> { super::sync_folder(&self.directory) }
 
-    /// Whether this is FAT. There, a new name has neither size nor content until its file is synchronized once more: Linux
-    /// makes a new entry for it (`vfat_rename`), and writes both when it writes the file.
-    pub(super) fn renames_without_content(&self) -> bool {
+    /// What it takes until a new name is on the drive, apart from `sync`.
+    pub(super) fn new_name(&self) -> NewName {
         #[cfg(all(test, target_os = "linux"))]
-        if super::power_cut::is_fat(&self.directory) { return true; }
+        if super::power_cut::is_fat(&self.directory) { return NewName::NeedsFileAtOnce; }
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
             use std::os::unix::io::AsRawFd;
-            const MSDOS_SUPER_MAGIC: u64 = 0x4d44;
+            const MSDOS_SUPER_MAGIC: u32 = 0x4d44;
+            const CIFS_SUPER_MAGIC: u32 = 0xff53_4d42;
+            const SMB2_SUPER_MAGIC: u32 = 0xfe53_4d42;
             let mut found = std::mem::MaybeUninit::<libc::statfs>::uninit();
-            if unsafe { libc::fstatfs(self.directory.as_raw_fd(), found.as_mut_ptr()) } != 0 { return false; }
-            unsafe { found.assume_init() }.f_type as u64 == MSDOS_SUPER_MAGIC
+            if unsafe { libc::fstatfs(self.directory.as_raw_fd(), found.as_mut_ptr()) } != 0 { return NewName::NeedsFolder; }
+            match unsafe { found.assume_init() }.f_type as u32 {
+                MSDOS_SUPER_MAGIC => NewName::NeedsFileAtOnce,
+                CIFS_SUPER_MAGIC | SMB2_SUPER_MAGIC => NewName::NeedsFile,
+                _ => NewName::NeedsFolder,
+            }
         }
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        false
+        NewName::NeedsFolder
+    }
+
+    /// Synchronizes the names and files that are here already. Linux does it for the whole drive.
+    pub(super) fn sync_drive(&self) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::io::{AsRawFd, FromRawFd};
+            // The directory itself may only be open to look for names.
+            let readable = unsafe {
+                libc::openat(self.directory.as_raw_fd(), b".\0".as_ptr().cast(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC)
+            };
+            if readable < 0 { return Ok(()); }
+            let readable = unsafe { File::from_raw_fd(readable) };
+            if unsafe { libc::syncfs(readable.as_raw_fd()) } != 0 { super::unless_unsupported(Err(io::Error::last_os_error()))?; }
+            #[cfg(test)]
+            super::power_cut::drive_is_synced(&readable);
+        }
+        self.sync()
     }
 
     /// Calls `each` for the names in here until it returns false.
@@ -369,8 +405,13 @@ impl Folder {
     /// NTFS keeps its directories in a journal, and there is no such operation for them.
     pub(super) fn sync(&self) -> io::Result<()> { Ok(()) }
 
-    /// Each file is flushed after its rename anyway.
-    pub(super) fn renames_without_content(&self) -> bool { false }
+    /// What is flushed for a file includes all earlier changes of the drive, because they are in one journal.
+    pub(super) fn sync_drive(&self) -> io::Result<()> {
+        let name = super::receive::random_part_name(OsStr::new(""));
+        let file = self.create_file(&name)?;
+        let synced = super::sync_file(&file);
+        self.remove(&name, &file).and(synced)
+    }
 
     pub(super) fn each_name(&self, each: &mut dyn FnMut(std::ffi::OsString) -> bool) -> io::Result<()> {
         super::nt_nofollow::each_name(&self.directory, each)

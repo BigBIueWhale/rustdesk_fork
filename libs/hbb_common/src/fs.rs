@@ -482,6 +482,9 @@ pub struct TransferJob {
     // What the drive is doing.
     #[serde(skip_serializing)]
     saving: Option<Saving>,
+    // The folders whose earlier files are on the drive, or are when `unsaved` is.
+    #[serde(skip_serializing)]
+    known_folders: std::collections::HashSet<PathBuf>,
     // An announced file whose part another job has, and since when.
     #[serde(skip_serializing)]
     waiting: Option<(std::time::Instant, FileTransferDigest)>,
@@ -2960,15 +2963,16 @@ impl TransferJob {
 
     /// What the receiver does while nothing arrives: the connection may be dead without a notice.
     pub async fn tick(&mut self) -> ResultType<()> {
-        match crate::futures::FutureExt::now_or_never(self.saved()) {
-            Some(saved) => saved?,
-            None => return Ok(()),
-        }
-        if self.incoming.as_ref().map_or(false, Incoming::gives_way) {
+        let saved = crate::futures::FutureExt::now_or_never(self.saved());
+        if let Some(saved) = saved { saved?; }
+        // Another job may wait for the current file. Only a piece of the same file has to be written first.
+        let is_free = self.saving.as_ref().map_or(true, Saving::is_of_files);
+        if is_free && self.incoming.as_ref().map_or(false, Incoming::gives_way) {
             self.data_stream = None;
             self.incoming = None;
             self.give_up_received_file(anyhow!("another transfer of the same file goes on with it"))?;
         }
+        if self.is_busy() { return Ok(()); }
         if self.unsaved.is_due() { self.give_to_drive(); }
         Ok(())
     }
@@ -3070,12 +3074,12 @@ impl TransferJob {
         self.update_file(size, modified)?;
         self.digest = FileDigest { size, modified };
         let waits_since = self.waiting.take().map_or_else(std::time::Instant::now, |(since, _)| since);
-        let may_wait = is_resume && waits_since.elapsed() < receive::PATIENCE;
+        let since = is_resume.then_some(waits_since);
         // To go on with a part takes a proof of its content, which earlier versions do not have.
         let is_resume = is_resume && self.in_pieces;
         let inspected = match self.target() {
             Ok(target) => tokio::task::spawn_blocking(move || {
-                inspect_write_destination(is_resume, may_wait, &target, &request)
+                inspect_write_destination(is_resume, since, &target, &request)
             }).await?.map_err(Into::into),
             Err(error) => Err(error),
         };
@@ -3083,7 +3087,10 @@ impl TransferJob {
         match inspected {
             Ok(inspected) => {
                 // The answer of the user can take a while, and a file that is skipped does not wait for the others.
-                if matches!(inspected, DigestCheckResult::NeedConfirm(_)) { self.begin_saving().await?; }
+                if let DigestCheckResult::NeedConfirm(found) = &inspected {
+                    if found.is_identical { self.note_earlier_file(digest.file_num); }
+                    self.begin_saving().await?;
+                }
                 Ok((inspected, path))
             }
             Err(error) => {
@@ -3326,11 +3333,23 @@ impl TransferJob {
             message.files.push(file_num);
             message.answers.push(answer.into());
             if answer == Answer::AtItsTurn { continue; }
+            if answer == Answer::Skip && resumes { self.note_earlier_file(file_num); }
             self.agreements.insert(file_num, Agreed { digest, is_wanted: answer == Answer::Send, is_new });
         }
         self.pass_left_out();
         message.saved = self.first_unsaved().map_or(self.file_num, |(file_num, _)| file_num);
         Ok(message)
+    }
+
+    /// An earlier attempt has brought this file. It may have ended before the drive had it, and then it would be counted as
+    /// saved here. Linux synchronizes the whole drive at once.
+    fn note_earlier_file(&mut self, file_num: i32) {
+        let Ok(target) = self.target_of(file_num) else { return };
+        let folder = if cfg!(target_os = "linux") { self.path.clone() }
+            else { Self::join(&self.path, &target.name).parent().map(Path::to_owned).unwrap_or_default() };
+        if !self.known_folders.insert(folder) { return; }
+        let name = self.file(file_num).map(|file| file.name.clone()).unwrap_or_default();
+        self.unsaved.add_earlier(file_num, name, target);
     }
 
     /// Files that this side does not want are done with as soon as it is their turn. The sender does not mention them again,
@@ -3548,6 +3567,12 @@ impl TransferJob {
         }
     }
 
+    /// Ends a job whose connection is gone. When this returns, the drive has done everything that it had to do for it, so the
+    /// program can end. It blocks this thread.
+    pub fn end(mut self) {
+        if let Some(saving) = self.saving.take() { saving.join(); }
+    }
+
     pub fn retire_current_file_state(&mut self) -> ResultType<()> {
         // Close the receive handle before unlinking. Unix permits unlinking an open file, but
         // Windows does not generally permit deletion while this job still owns the handle.
@@ -3663,7 +3688,7 @@ impl TransferJob {
             // be new here, but replaces nothing.
             let target = self.target()?;
             let (_, existing) = tokio::task::spawn_blocking(move || {
-                receive::inspect(&target, &FileDigest::default(), false)
+                receive::inspect(&target, &FileDigest::default(), None)
             }).await??;
             if existing.is_some() {
                 bail!("a file with this name is here already, and the other computer sent its own without \
@@ -4470,8 +4495,10 @@ impl TransferJob {
         }
         if self.in_pieces && self.role == TransferRole::Receive {
             // The receiver knows what it has saved. Files that it did not want are not among the recent ones.
-            let current = || self.file(self.file_num).map(|file| (self.file_num, file.name.clone()));
-            if let Some(missing) = self.first_unsaved().or_else(current) { return missing; }
+            // At the end of the list, the last one has to do, because the name of the next one is not known.
+            let named = |file_num: i32| self.file(file_num).map(|file| (file_num, file.name.clone()));
+            let missing = self.first_unsaved().or_else(|| named(self.file_num)).or_else(|| named(self.file_num - 1));
+            if let Some(missing) = missing { return missing; }
         }
         if self.in_pieces || !self.files_admitted {
             return self.recent.first().cloned().unwrap_or_else(|| (self.start_num, self.start_at.clone()));
@@ -4941,7 +4968,7 @@ fn told_apart(name: &str, stored: &str) -> Option<String> {
 /// What the receiver says about a file whose turn has not come, and whether there is no file with its name.
 fn answer_ahead(target: &Target, digest: &FileDigest, overwrite: Option<bool>, resumes: bool) -> (Answer, bool) {
     // A part that another job has is a fault here: at the turn of the file, that job lets go or keeps it.
-    match receive::inspect(target, digest, true) {
+    match receive::inspect(target, digest, Some(std::time::Instant::now())) {
         Ok((0, None)) => (Answer::Send, true),
         Ok((0, Some(existing))) => {
             let is_same = existing.is_like(digest);
@@ -4963,12 +4990,12 @@ fn answer_ahead(target: &Target, digest: &FileDigest, overwrite: Option<bool>, r
 /// existing file is replaced.
 fn inspect_write_destination(
     is_resume: bool,
-    may_wait: bool,
+    waits_since: Option<std::time::Instant>,
     target: &Target,
     digest: &FileTransferDigest,
 ) -> std::io::Result<DigestCheckResult> {
     let stated = FileDigest { size: digest.file_size, modified: digest.last_modified };
-    let (saved, existing) = match receive::inspect(target, &stated, may_wait) {
+    let (saved, existing) = match receive::inspect(target, &stated, waits_since) {
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(DigestCheckResult::InUse),
         found => found?,
     };
@@ -8140,6 +8167,80 @@ mod tests {
         assert_eq!(receiver.gen_meta().file_num, 40);
     }
 
+    /// An earlier attempt has brought these files. If it was killed, the drive may not have their names yet.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn files_that_are_here_count_when_the_drive_has_them() {
+        let tmp = TestTempDir::new("rustdesk_earlier_files");
+        for folder in ["from", "to"] { std::fs::create_dir_all(tmp.join(folder)).unwrap(); }
+        for index in 0..40 {
+            let name = format!("{index:03}");
+            std::fs::write(tmp.join("from").join(&name), "content").unwrap();
+            std::fs::copy(tmp.join("from").join(&name), tmp.join("to").join(&name)).unwrap();
+            let time = filetime::FileTime::from_last_modification_time(&std::fs::metadata(tmp.join("from").join(&name)).unwrap());
+            filetime::set_file_mtime(tmp.join("to").join(&name), time).unwrap();
+        }
+        let mut wire = wire_that_asks_ahead(&tmp).await;
+        let mut receiver = wire.receiver;
+        for (saved, file_num) in [(0, 32), (32, 40)] {
+            let ahead = wire.sender.next_announcement().await.unwrap().unwrap();
+            let answers = receiver.look_ahead(&ahead, None, true).await.unwrap();
+            assert!(answers.answers.iter().all(|answer| *answer == Answer::Skip.into()));
+            // The second time, the drive has everything that was here when this attempt began.
+            let counted = if saved == 0 { 0 } else { file_num };
+            assert_eq!((answers.saved, receiver.file_num()), (counted, file_num));
+            assert_eq!(receiver.has_room(1), saved != 0);
+            receiver.saved().await.unwrap();
+            // After the last one, a later attempt begins with it.
+            assert_eq!(receiver.gen_meta().file_num, file_num.min(39));
+        }
+    }
+
+    /// The connection of a job is dead. While its drive is at work with other files, the next job already gets the part.
+    #[tokio::test]
+    async fn a_dead_job_gives_way_while_its_drive_is_at_work() {
+        for is_piece in [false, true] {
+            let tmp = TestTempDir::new("rustdesk_gives_way");
+            let mut dead = receive_job(&tmp.path, &[("file", 6), ("other", 6)]);
+            dead.conn_id = 1;
+            dead.inspect_receive_digest(&receive_digest(0, 6), true).await.unwrap();
+            dead.confirm_with_offset(0, 0).await.unwrap();
+            dead.write(receive_block(0, b"abc")).await.unwrap();
+            let (end, stalled) = std::sync::mpsc::channel();
+            dead.saving = Some(Saving::stalled((!is_piece).then(|| (0, "file".to_owned())), stalled));
+            tokio::time::sleep(receive::PATIENCE).await;
+            let mut next = receive_job(&tmp.path, &[("file", 6)]);
+            next.conn_id = 2;
+            let found = next.inspect_receive_digest(&receive_digest(0, 6), true).await.unwrap().0;
+            assert!(matches!(found, DigestCheckResult::InUse));
+            dead.tick().await.unwrap();
+            assert_eq!(dead.incoming.is_some(), is_piece);
+            // A piece of this very file has to be written first.
+            end.send(()).unwrap();
+            while dead.is_busy() { dead.tick().await.unwrap(); tokio::time::sleep(std::time::Duration::from_millis(1)).await; }
+            dead.tick().await.unwrap();
+            assert!(dead.incoming.is_none());
+            let found = next.inspect_receive_digest(&receive_digest(0, 6), true).await.unwrap().0;
+            assert!(matches!(found, DigestCheckResult::NeedConfirm(saved) if saved.transferred_size == 3), "{is_piece}");
+        }
+    }
+
+    /// The program can end when the job has.
+    #[tokio::test]
+    async fn the_end_of_a_job_waits_for_its_drive() {
+        let tmp = TestTempDir::new("rustdesk_end_waits");
+        let mut job = receive_job(&tmp.path, &[("file", 6), ("other", 6)]);
+        job.inspect_receive_digest(&receive_digest(0, 6), true).await.unwrap();
+        job.confirm_with_offset(0, 0).await.unwrap();
+        job.write(receive_block(0, b"abcdef")).await.unwrap();
+        job.finish_current_write_file().await.unwrap();
+        job.begin_saving().await.unwrap();
+        assert!(job.is_busy());
+        tokio::task::spawn_blocking(move || job.end()).await.unwrap();
+        assert_eq!(std::fs::read(tmp.join("file")).unwrap(), b"abcdef");
+        assert_eq!(std::fs::read_dir(&tmp.path).unwrap().count(), 1);
+    }
+
     /// The user has decided to keep his file. A hostile host sends its own nevertheless.
     #[cfg(unix)]
     #[tokio::test]
@@ -8444,7 +8545,8 @@ mod tests {
                         // Two jobs had the same files, because one of them was dead. After such a kill, the parts of only one
                         // of them are found again.
                         for (job, is_dead) in dead.iter().map(|job| (job, true)).chain([(&wire.receiver, false)]) {
-                            let parts = job.unsaved.parts().into_iter().chain(job.incoming.as_ref().map(Incoming::part_name));
+                            let saving = job.saving.iter().flat_map(|saving| saving.parts.clone());
+                            let parts = job.unsaved.parts().into_iter().chain(saving).chain(job.incoming.as_ref().map(Incoming::part_name));
                             abandoned.extend(parts.filter(|(_, is_found)| is_dead || !is_found).map(|(name, _)| name));
                         }
                         // The drive may have done nothing yet of what it was given last.
@@ -8457,7 +8559,7 @@ mod tests {
                             if let Some(incoming) = job.incoming.take() { incoming.crash(); }
                         }
                         #[cfg(target_os = "linux")]
-                        if kind == 4 { power_cut::cut(&to, last); }
+                        if kind == 4 { power_cut::cut(&to, last); } else { power_cut::is_killed(&to, last); }
                     }
                     // The sending computer is killed.
                     2 => {
@@ -8474,18 +8576,9 @@ mod tests {
             for mut job in dead { job.drive_ends(&mut unheard).await; }
             let told = end.unwrap_or_default();
             let mut arrived: HashMap<Vec<u8>, usize> = HashMap::new();
+            let mut parts = Vec::new();
             for entry in get_recursive_files(&get_string(&to), true).unwrap() {
-                if let Some(part) = entry.name.strip_suffix(".rustdesk.part") {
-                    // Nothing continues the part of a file that is gone or another one now. It is removed later.
-                    // Its folder can have got a number, because another one has the same name in Windows.
-                    let plain = |name: &str| name.replace(['?', ':', '_'], "_").replace(" (2)", "").replace("z./", "z_/").to_lowercase();
-                    let owner = plain(part.rsplit_once('.').unwrap().0);
-                    let is_changed = paths.iter().any(|path| (!stable.contains(path) || versions[path].len() > 1)
-                        && owner.starts_with(&plain(path)));
-                    let is_abandoned = abandoned.iter().any(|name| entry.name.ends_with(name.as_str()));
-                    assert!(is_changed || is_abandoned, "round {round}, {attempts} attempts, upload {upload}: {} is left", entry.name);
-                    continue;
-                }
+                if entry.name.ends_with(".rustdesk.part") { parts.push(entry.name); continue; }
                 *arrived.entry(std::fs::read(to.join(&entry.name)).unwrap()).or_default() += 1;
             }
             for path in &stable {
@@ -8506,6 +8599,17 @@ mod tests {
             // Nothing else is there, and nothing is cut off.
             let known: std::collections::HashSet<_> = versions.values().flatten().cloned().chain([b"new".to_vec()]).collect();
             for content in arrived.keys() { assert!(known.contains(content), "round {round}: {:?}", String::from_utf8_lossy(content)); }
+            // Only now, so that a part that stays does not hide a file that is missing.
+            for name in &parts {
+                // Nothing continues the part of a file that is gone or another one now. It is removed later.
+                // Its folder can have got a number, because another one has the same name in Windows.
+                let plain = |name: &str| name.replace(['?', ':', '_'], "_").replace(" (2)", "").replace("z./", "z_/").to_lowercase();
+                let owner = plain(name.strip_suffix(".rustdesk.part").unwrap().rsplit_once('.').unwrap().0);
+                let is_changed = paths.iter().any(|path| (!stable.contains(path) || versions[path].len() > 1)
+                    && owner.starts_with(&plain(path)));
+                let is_abandoned = abandoned.iter().any(|known| name.ends_with(known.as_str()));
+                assert!(is_changed || is_abandoned, "round {round}, {attempts} attempts, upload {upload}: {} is left", name);
+            }
             assert!(to.join("a/empty").is_dir(), "round {round}");
             std::fs::set_permissions(from.join(&unreadable), PermissionsExt::from_mode(0o600)).ok();
         }

@@ -1,6 +1,6 @@
 //! A drive that has forgotten, when its power comes back, what nobody had synchronized. Below a folder `power cut`, the
 //! operations of this crate leave a note of what is not on the drive yet. In a folder `fat` there, a rename also takes the
-//! size and the content of the file from the drive, see `Folder::renames_without_content`.
+//! size and the content of the file from the drive, see `NewName`.
 
 use std::{
     ffi::{CStr, OsStr, OsString},
@@ -87,6 +87,36 @@ pub(super) fn content_is_synced(file: &File) {
         *synced_at = Some(now);
     }
     forget_old(&mut contents, now);
+}
+
+pub(super) fn drive_is_synced(folder: &File) {
+    let Some(synced) = watched(folder) else { return };
+    let root: PathBuf = synced.components().take_while(|part| part.as_os_str() != "power cut").collect();
+    let now = now();
+    for (step, synced_at) in NAMES.lock().unwrap().iter_mut().filter(|(_, synced_at)| synced_at.is_none()) {
+        let (Unsynced::Name { folder, .. } | Unsynced::Rename { folder, .. }) = step;
+        if folder.starts_with(&root) { *synced_at = Some(now); }
+    }
+    // Contents are known by their numbers only.
+    let mut folders = vec![root];
+    let mut contents = CONTENTS.lock().unwrap();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let Ok(found) = entry.metadata() else { continue };
+            if found.is_dir() { folders.push(entry.path()); continue; }
+            for (content, synced_at) in contents.iter_mut().filter(|(_, synced_at)| synced_at.is_none()) {
+                if *content == (found.dev(), found.ino()) { *synced_at = Some(now); }
+            }
+        }
+    }
+}
+
+/// The program was killed after the moment `last`, before the drive had what was done since then. The system still has it.
+pub(super) fn is_killed(root: &Path, last: u64) {
+    for (step, synced_at) in NAMES.lock().unwrap().iter_mut() {
+        let (Unsynced::Name { folder, .. } | Unsynced::Rename { folder, .. }) = step;
+        if folder.starts_with(root) && synced_at.map_or(false, |synced_at| synced_at > last) { *synced_at = None; }
+    }
 }
 
 /// Leaves of `root` what a drive would have that had done nothing after the moment `last`.

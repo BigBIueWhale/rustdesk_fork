@@ -2276,7 +2276,8 @@ impl<T: InvokeUiCM> CmClientTaskOwner<T> {
         let writes = std::mem::take(&mut self.write_jobs);
         let reads = std::mem::take(&mut self.read_jobs);
         let task = spawn_blocking(move || {
-            drop(writes);
+            // The process can end after this, and what has arrived is on the drive then.
+            for transfer in writes { transfer.job.end(); }
             drop(reads);
         });
         Some(CmFileOperationTask {

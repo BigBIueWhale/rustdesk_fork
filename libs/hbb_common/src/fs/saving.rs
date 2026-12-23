@@ -32,10 +32,15 @@ pub(super) struct Saving {
     keeps_both: Arc<AtomicBool>,
     #[cfg(all(test, target_os = "linux"))]
     pub(super) began: u64,
+    #[cfg(test)]
+    pub(super) parts: Vec<(String, bool)>,
 }
 
 impl Saving {
-    pub(super) fn files(group: Group) -> Self {
+    pub(super) fn files(mut group: Group) -> Self {
+        group.begin_work();
+        #[cfg(test)]
+        let parts = group.parts();
         let (first, keeps_both) = (group.first(), Arc::new(AtomicBool::new(true)));
         let flag = keeps_both.clone();
         #[cfg(all(test, target_os = "linux"))]
@@ -50,7 +55,20 @@ impl Saving {
             keeps_both,
             #[cfg(all(test, target_os = "linux"))]
             began,
+            #[cfg(test)]
+            parts,
         }
+    }
+
+    /// A drive that is done when somebody says so.
+    #[cfg(test)]
+    pub(super) fn stalled(first: Option<(i32, String)>, end: std::sync::mpsc::Receiver<()>) -> Self {
+        let mut saving = Self::piece(move || {
+            end.recv().ok();
+            Ok(())
+        });
+        saving.first = first;
+        saving
     }
 
     pub(super) fn piece(write_on: impl FnOnce() -> io::Result<()> + Send + 'static) -> Self {
@@ -62,10 +80,23 @@ impl Saving {
             keeps_both: Arc::default(),
             #[cfg(all(test, target_os = "linux"))]
             began,
+            #[cfg(test)]
+            parts: Vec::new(),
         }
     }
 
     pub(super) fn first(&self) -> Option<&(i32, String)> { self.first.as_ref() }
+
+    /// Whether whole files get their names, and nothing is done with the current one.
+    pub(super) fn is_of_files(&self) -> bool { self.first.is_some() }
+
+    /// Waits for the drive after the end of the job. It blocks this thread.
+    pub(super) fn join(mut self) {
+        self.keeps_both.store(false, Ordering::Relaxed);
+        if let Err(error) = crate::futures::executor::block_on(&mut self.task) {
+            crate::log::error!("the files of a job that has ended are not saved: {error}");
+        }
+    }
 
     pub(super) fn poll(&mut self, context: &mut Context) -> Poll<Result<Done, JoinError>> {
         Pin::new(&mut self.task).poll(context)

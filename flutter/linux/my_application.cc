@@ -2,6 +2,7 @@
 
 #include "bump_mouse.h"
 #include "wayland_pointer_lock.h"
+#include "wayland_raise.h"
 
 #include <dlfcn.h>
 #include <flutter_linux/flutter_linux.h>
@@ -140,6 +141,7 @@ static void on_subwindow_created(FlPluginRegistry* registry) {
     side_buttons_init_for_window(GTK_WINDOW(toplevel), channel);
     g_object_unref(channel);  // window now owns a ref via g_object_set_data_full
     wayland_pointer_lock_init(GTK_WINDOW(toplevel), fl_view_get_engine(view));
+    wayland_raise_init(GTK_WINDOW(toplevel));
   }
 }
 
@@ -176,6 +178,7 @@ static void my_application_activate(GApplication* application) {
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
   gtk_window_set_decorated(window, FALSE);
+  wayland_raise_init(window);
   // try setting icon for rustdesk, which uses the system cache
   GtkIconTheme* theme = gtk_icon_theme_get_default();
   gint icons[4] = {256, 128, 64, 32};

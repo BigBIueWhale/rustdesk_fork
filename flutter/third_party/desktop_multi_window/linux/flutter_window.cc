@@ -253,7 +253,6 @@ FlutterWindow::FlutterWindow(
                    G_CALLBACK(onWindowMove), this);
   g_signal_connect(window_, "check-resize",
                    G_CALLBACK(onWindowResize), this);
-  FollowUser();
   g_signal_connect(window_, "show", G_CALLBACK(onWindowShow),
                    this);
   g_signal_connect(window_, "hide", G_CALLBACK(onWindowHide),

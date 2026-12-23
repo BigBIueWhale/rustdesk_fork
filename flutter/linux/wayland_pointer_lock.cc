@@ -7,7 +7,7 @@
 
 #include <cstring>
 #include <gdk/gdkwayland.h>
-#include <wayland-client.h>
+#include "wayland_global.h"
 #include "pointer-constraints-unstable-v1-client-protocol.h"
 #include "relative-pointer-unstable-v1-client-protocol.h"
 
@@ -24,21 +24,6 @@ struct PointerLock {
   // The desktop lets go while another window has the focus, and takes hold again by itself.
   bool is_held;
 };
-
-void on_global(void* data, wl_registry* registry, uint32_t name, const char* interface, uint32_t /*version*/) {
-  auto* self = static_cast<PointerLock*>(data);
-  if (strcmp(interface, zwp_pointer_constraints_v1_interface.name) == 0) {
-    self->constraints = static_cast<zwp_pointer_constraints_v1*>(
-        wl_registry_bind(registry, name, &zwp_pointer_constraints_v1_interface, 1));
-  } else if (strcmp(interface, zwp_relative_pointer_manager_v1_interface.name) == 0) {
-    self->movements = static_cast<zwp_relative_pointer_manager_v1*>(
-        wl_registry_bind(registry, name, &zwp_relative_pointer_manager_v1_interface, 1));
-  }
-}
-
-void on_global_remove(void* /*data*/, wl_registry* /*registry*/, uint32_t /*name*/) {}
-
-const wl_registry_listener kRegistryListener = {on_global, on_global_remove};
 
 void on_held(void* data, zwp_locked_pointer_v1* /*lock*/) { static_cast<PointerLock*>(data)->is_held = true; }
 
@@ -58,22 +43,6 @@ void on_moved(void* data, zwp_relative_pointer_v1* /*mouse*/, uint32_t /*time_hi
 
 const zwp_relative_pointer_v1_listener kMouseListener = {on_moved};
 
-// In a queue of its own, so that no event of GTK is handled in the middle of this.
-void find_protocols(wl_display* display, PointerLock* self) {
-  wl_event_queue* queue = wl_display_create_queue(display);
-  auto* asking = static_cast<wl_display*>(wl_proxy_create_wrapper(display));
-  wl_proxy_set_queue(reinterpret_cast<wl_proxy*>(asking), queue);
-  wl_registry* registry = wl_display_get_registry(asking);
-  wl_proxy_wrapper_destroy(asking);
-  wl_registry_add_listener(registry, &kRegistryListener, self);
-  wl_display_roundtrip_queue(display, queue);
-  wl_registry_destroy(registry);
-  // What they make reports to the main loop.
-  if (self->constraints != nullptr) wl_proxy_set_queue(reinterpret_cast<wl_proxy*>(self->constraints), nullptr);
-  if (self->movements != nullptr) wl_proxy_set_queue(reinterpret_cast<wl_proxy*>(self->movements), nullptr);
-  wl_event_queue_destroy(queue);
-}
-
 void let_go(PointerLock* self) {
   g_clear_pointer(&self->lock, zwp_locked_pointer_v1_destroy);
   g_clear_pointer(&self->mouse, zwp_relative_pointer_v1_destroy);
@@ -86,7 +55,9 @@ bool hold(PointerLock* self) {
   if (window == nullptr) return false;
   GdkDisplay* display = gdk_window_get_display(window);
   if (self->constraints == nullptr || self->movements == nullptr) {
-    find_protocols(gdk_wayland_display_get_wl_display(display), self);
+    wl_display* desktop = gdk_wayland_display_get_wl_display(display);
+    self->constraints = wayland::bind<zwp_pointer_constraints_v1>(desktop, &zwp_pointer_constraints_v1_interface);
+    self->movements = wayland::bind<zwp_relative_pointer_manager_v1>(desktop, &zwp_relative_pointer_manager_v1_interface);
     if (self->constraints == nullptr || self->movements == nullptr) return false;
   }
   GdkDevice* device = gdk_seat_get_pointer(gdk_display_get_default_seat(display));

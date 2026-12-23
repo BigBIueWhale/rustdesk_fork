@@ -5,60 +5,18 @@
 #include "base_flutter_window.h"
 
 #include <gtk/gtkx.h>
-#ifdef GDK_WINDOWING_WAYLAND
-#include <gdk/gdkwayland.h>
-#endif
 
-// On Wayland no program can take a minimized window back or put one in front of another: the desktop only marks its icon. A window
-// that appears anew is in front. So one that the user has left goes for a moment, which nobody but GTK notices.
-#ifdef GDK_WINDOWING_WAYLAND
-static const char kIsLeft[] = "is-left";
-
-static gboolean on_left(GtkWidget* window, GdkEventFocus* /*event*/, gpointer /*data*/) {
-  g_object_set_data(G_OBJECT(window), kIsLeft, GINT_TO_POINTER(1));
-  return FALSE;
-}
-
-static gboolean on_entered(GtkWidget* window, GdkEventFocus* /*event*/, gpointer /*data*/) {
-  g_object_set_data(G_OBJECT(window), kIsLeft, nullptr);
-  return FALSE;
-}
-#endif
-
-static void follow_user(GtkWindow* window) {
-#ifdef GDK_WINDOWING_WAYLAND
-  if (GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(GTK_WIDGET(window)))) {
-    g_signal_connect(window, "focus-out-event", G_CALLBACK(on_left), nullptr);
-    g_signal_connect(window, "focus-in-event", G_CALLBACK(on_entered), nullptr);
-  }
-#endif
-}
-
-static void minimize_window(GtkWindow* window) {
-  gtk_window_iconify(window);
-#ifdef GDK_WINDOWING_WAYLAND
-  if (GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(GTK_WIDGET(window)))) on_left(GTK_WIDGET(window), nullptr, nullptr);
-#endif
-}
-
+// The program knows a way that works on Wayland too, if it has one (wayland_raise.cc).
 static void raise_window(GtkWindow* window) {
-  gtk_window_deiconify(window);
-#ifdef GDK_WINDOWING_WAYLAND
-  GtkWidget* widget = GTK_WIDGET(window);
-  if (g_object_get_data(G_OBJECT(window), kIsLeft) != nullptr && gtk_widget_get_mapped(widget)) {
-    on_entered(widget, nullptr, nullptr);
-    gtk_widget_unmap(widget);
-    gtk_widget_map(widget);
+  auto raise = reinterpret_cast<void (*)(GtkWindow*)>(g_object_get_data(G_OBJECT(window), "rustdesk-raise"));
+  if (raise != nullptr) {
+    raise(window);
+  } else {
+    gtk_window_present(window);
   }
-#endif
-  gtk_window_present(window);
 }
 
 BaseFlutterWindow::BaseFlutterWindow() {
-}
-
-void BaseFlutterWindow::FollowUser() {
-  follow_user(GetWindow());
 }
 
 void BaseFlutterWindow::Show() {
@@ -122,6 +80,7 @@ void BaseFlutterWindow::Focus() {
   if (!window) {
     return;
   }
+  gtk_window_deiconify(window);
   raise_window(window);
 }
 
@@ -256,7 +215,7 @@ void BaseFlutterWindow::Minimize() {
   if (!window) {
     return;
   }
-  minimize_window(window);
+  gtk_window_iconify(window);
 }
 
 void BaseFlutterWindow::ShowTitlebar(bool show) {

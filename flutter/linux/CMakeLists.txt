@@ -54,7 +54,7 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk+-3.0)
 
-# Wayland protocols: the shortcuts of the desktop for the session, and the relative mouse
+# Wayland protocols: the shortcuts of the desktop for the session, the relative mouse, and windows that come to the front
 pkg_check_modules(WAYLAND_CLIENT IMPORTED_TARGET wayland-client)
 pkg_check_modules(WAYLAND_PROTOCOLS_PKG QUIET wayland-protocols)
 pkg_check_modules(WAYLAND_SCANNER_PKG QUIET wayland-scanner)
@@ -70,10 +70,15 @@ if(WAYLAND_CLIENT_FOUND AND WAYLAND_PROTOCOLS_DIR AND WAYLAND_SCANNER)
   set(HAS_WAYLAND_PROTOCOLS TRUE)
   set(WAYLAND_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/wayland-protocols")
   file(MAKE_DIRECTORY ${WAYLAND_GENERATED_DIR})
-  foreach(PROTOCOL keyboard-shortcuts-inhibit pointer-constraints relative-pointer)
-    set(PROTOCOL_XML "${WAYLAND_PROTOCOLS_DIR}/unstable/${PROTOCOL}/${PROTOCOL}-unstable-v1.xml")
-    set(PROTOCOL_HEADER "${WAYLAND_GENERATED_DIR}/${PROTOCOL}-unstable-v1-client-protocol.h")
-    set(PROTOCOL_CODE "${WAYLAND_GENERATED_DIR}/${PROTOCOL}-unstable-v1-protocol.c")
+  foreach(PROTOCOL
+      unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1
+      unstable/pointer-constraints/pointer-constraints-unstable-v1
+      unstable/relative-pointer/relative-pointer-unstable-v1
+      staging/xdg-activation/xdg-activation-v1)
+    get_filename_component(PROTOCOL_NAME ${PROTOCOL} NAME)
+    set(PROTOCOL_XML "${WAYLAND_PROTOCOLS_DIR}/${PROTOCOL}.xml")
+    set(PROTOCOL_HEADER "${WAYLAND_GENERATED_DIR}/${PROTOCOL_NAME}-client-protocol.h")
+    set(PROTOCOL_CODE "${WAYLAND_GENERATED_DIR}/${PROTOCOL_NAME}-protocol.c")
     add_custom_command(
       OUTPUT ${PROTOCOL_HEADER} ${PROTOCOL_CODE}
       COMMAND ${WAYLAND_SCANNER} client-header ${PROTOCOL_XML} ${PROTOCOL_HEADER}
@@ -95,6 +100,7 @@ add_executable(${BINARY_NAME}
   "main.cc"
   "my_application.cc"
   "wayland_pointer_lock.cc"
+  "wayland_raise.cc"
   "wayland_shortcuts_inhibit.cc"
   "bump_mouse.cc"
   "bump_mouse_x11.cc"

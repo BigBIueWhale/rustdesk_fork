@@ -701,7 +701,9 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   the computer, and leaves the password, recordings and logs in place when it is removed.
 - The fork refuses to install over the original RustDesk and the other way round.
 - Only the setup program replaces `hardened.1` to `.6`, not the MSI. A service of its own does the work: the new release has to answer a viewer
-  within five minutes, or the former one comes back. It goes on after a power cut and never goes to and fro. (used) After such a way back the
+  within five minutes, or the former one comes back. It goes on after a power cut and never goes to and fro. The service of RustDesk is changed
+  and not deleted, because Windows could not make it again while any program holds a handle of it. If something else has deleted it and it
+  cannot be made again for five minutes, this service restarts the computer, which nobody can reach then anyway. After such a way back the
   former release has no shortcuts and does not open `rustdesk://` links until setup has run again. An update from `hardened.2`, `.3` or `.4`,
   which were never published, was not tried.
 - After each installation, setup looks whether the program is there, the service runs and, if a password is set, somebody answers. (used)

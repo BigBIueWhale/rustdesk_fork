@@ -1270,6 +1270,13 @@ pub async fn start_server() {
             std::process::exit(1);
         }
     }
+    #[cfg(target_os = "linux")]
+    if let Err(err) = std::thread::Builder::new()
+        .name("former-resolutions".to_owned())
+        .spawn(crate::platform::linux::recover_resolutions)
+    {
+        log::error!("Nobody looks for a resolution that a viewer has left behind: {err}");
+    }
     // Until the root service has released the credential, this process has none. An ended lease
     // also keeps the user's own stored credential from standing in for it (R-S11b).
     #[cfg(target_os = "macos")]

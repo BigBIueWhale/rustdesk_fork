@@ -38,7 +38,10 @@ impl VideoDelivery {
     pub(super) fn begin_anew(&mut self) {
         self.pacer.begin_anew();
         self.writing.clear();
-        self.captures.clear();
+        // The captures would wait for these.
+        for picture in self.captures.drain(..) {
+            video_service::retire_video_frame_round(picture.source, picture.display, picture.generation, self.connection_id);
+        }
     }
 
     /// Lets each capture go on whose next picture may go. Returns when to look again. If that is not later than now, a picture

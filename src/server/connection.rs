@@ -7077,7 +7077,7 @@ impl Connection {
                         video.update_qos(|qos, id| qos.user_moved(id));
                     }
                     conn.release_input().await;
-                    if !conn.refresh_video_display(None) {
+                    if !conn.give_key_frames() {
                         conn.on_close("video service retired before refresh", false).await;
                         break;
                     }
@@ -11255,6 +11255,18 @@ impl Connection {
             }
         }
         works.into_iter().all(|display| self.ask_for_key_frame(display))
+    }
+
+    /// The viewer cannot go on without a key frame of each display that it watches.
+    fn give_key_frames(&mut self) -> bool {
+        if self.video_peer().is_none() {
+            return true;
+        }
+        let Some(server) = self.video_server() else {
+            return false;
+        };
+        let watched = video_service::watched_displays(&server.read().unwrap(), self.video_source(), self.inner.id());
+        watched.into_keys().all(|display| self.give_key_frame(display))
     }
 
     /// The viewer cannot go on without a key frame of `display`.

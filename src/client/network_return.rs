@@ -635,8 +635,14 @@ impl Keeper {
     fn look(&mut self, peer: &mut Stream, find: &impl Fn() -> Search) -> Option<Next> {
         self.silence.tick(Some(peer.reads()));
         if !peer.is_lost() && !self.silence.hears_nothing() {
-            if self.kind.number == moving_kind::TUNNEL.number {
-                // Nobody understands a question there, and nothing is shown.
+            // Everything in a tunnel, a transfer and a terminal is kept until the peer has it, so another connection would have to
+            // carry again what waits in this one.
+            let is_shown_live = [moving_kind::CONTROL.number, moving_kind::CAMERA.number].contains(&self.kind.number);
+            let shows_silence = is_shown_live || self.kind.number == moving_kind::TERMINAL.number;
+            if !is_shown_live && self.question.is_none() {
+                self.search = None;
+            }
+            if !shows_silence {
                 if self.question.is_none() {
                     self.is_current();
                 }
@@ -645,8 +651,9 @@ impl Keeper {
             }
             return None;
         }
-        if peer.is_lost() {
-            self.asked = None;
+        if self.asked.take().is_some() {
+            // It is silent once more. The answer would come behind what is from before the first time only.
+            self.away_since = None;
         }
         let away_since = *self.away_since.get_or_insert_with(Instant::now);
         if away_since.elapsed() >= self.kind.keep {

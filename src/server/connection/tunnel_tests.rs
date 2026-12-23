@@ -1,5 +1,5 @@
 //! A tunnel whose program takes nothing for a while, over a real connection: at the computer and at the viewer.
-use super::host_end_tests::{put_in_force, renew_lease, CREDENTIAL_TEST};
+use super::host_end_tests::{credential_turn, put_in_force, renew_lease};
 use super::session_type_tests::{connection_over, keyed_pair, next_message};
 use super::*;
 use crate::{
@@ -169,7 +169,7 @@ async fn a_program_that_has_said_all_still_gets_what_is_on_its_way() {
 /// The login of a tunnel is answered at a place of its own, and that had not begun the session that moves.
 #[tokio::test]
 async fn a_tunnel_begins_a_session_that_outlives_its_connection() {
-    let _turn = CREDENTIAL_TEST.lock().unwrap_or_else(|error| error.into_inner());
+    let _turn = credential_turn();
     put_in_force(0x71);
     renew_lease();
     let service = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -195,7 +195,7 @@ async fn a_tunnel_begins_a_session_that_outlives_its_connection() {
 /// then the rest was lost without a word.
 #[tokio::test]
 async fn what_a_program_has_sent_arrives_although_it_has_closed() {
-    let _turn = CREDENTIAL_TEST.lock().unwrap_or_else(|error| error.into_inner());
+    let _turn = credential_turn();
     put_in_force(0x72);
     renew_lease();
     for at_viewer in [false, true] {
@@ -218,7 +218,7 @@ async fn what_a_program_has_sent_arrives_although_it_has_closed() {
 /// It could take a cut transfer for a whole one.
 #[tokio::test]
 async fn a_program_gets_a_reset_unless_the_other_end_has_said_that_this_was_all() {
-    let _turn = CREDENTIAL_TEST.lock().unwrap_or_else(|error| error.into_inner());
+    let _turn = credential_turn();
     put_in_force(0x73);
     renew_lease();
     for at_viewer in [false, true] {

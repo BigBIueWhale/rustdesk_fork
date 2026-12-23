@@ -265,7 +265,7 @@ async fn each_login_begins_with_the_main_display_of_the_list_that_it_gets() {
     use scrap::wayland::Display;
 
     let _turn = SHARED_VIDEO_TEST.lock().unwrap();
-    let _credential = CREDENTIAL_TEST.lock().unwrap_or_else(|error| error.into_inner());
+    let _credential = credential_turn();
     put_in_force(0x73);
     renew_lease();
     let (server, first, second) = server(0);

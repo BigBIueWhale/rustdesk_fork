@@ -4,6 +4,7 @@ use super::host_end::{
 };
 use super::session_type_tests::{connection, next_message};
 use super::*;
+use std::sync::{MutexGuard, PoisonError};
 use crate::server::{
     quiesce_windows_credential_authentication, resume_windows_credential_authentication,
 };
@@ -14,8 +15,13 @@ use hbb_common::{
     tokio_util::sync::CancellationToken,
 };
 
-/// Every test here replaces the credential of the process.
-pub(super) static CREDENTIAL_TEST: Mutex<()> = Mutex::new(());
+static CREDENTIAL_TEST: Mutex<()> = Mutex::new(());
+
+/// Every test here replaces the credential of the process, so they take turns. One that has failed leaves the turn to the
+/// others, because each puts in force what it needs.
+pub(super) fn credential_turn() -> MutexGuard<'static, ()> {
+    CREDENTIAL_TEST.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 pub(super) fn put_in_force(password: u8) {
     let prs = base64::encode([password; 32], base64::Variant::Original);
@@ -76,7 +82,7 @@ async fn is_over(session: JoinHandle<()>) -> bool {
 
 #[tokio::test]
 async fn a_new_password_ends_exactly_the_sessions_of_the_former_one() {
-    let _turn = CREDENTIAL_TEST.lock().unwrap();
+    let _turn = credential_turn();
     put_in_force(1);
     let (mut viewer, old) = serve(5_100_001, true).await;
     let (mut newcomer, authorizing) = serve(5_100_002, false).await;
@@ -112,7 +118,7 @@ fn the_viewer_reconnects_only_while_its_password_may_be_right() {
 /// service refuses it from then on.
 #[tokio::test]
 async fn a_user_switch_ends_every_session_at_once() {
-    let _turn = CREDENTIAL_TEST.lock().unwrap();
+    let _turn = credential_turn();
     put_in_force(1);
     renew_lease();
     let (mut viewer, open) = serve(5_300_001, true).await;
@@ -133,7 +139,7 @@ async fn a_user_switch_ends_every_session_at_once() {
 
 #[tokio::test]
 async fn a_silent_owner_ends_the_sessions_after_a_fixed_time() {
-    let _turn = CREDENTIAL_TEST.lock().unwrap();
+    let _turn = credential_turn();
     put_in_force(1);
     renew_lease();
     let session = watch();
@@ -191,7 +197,7 @@ async fn a_silent_owner_ends_the_sessions_after_a_fixed_time() {
 
 #[tokio::test]
 async fn a_peer_that_does_not_leave_cannot_keep_the_session() {
-    let _turn = CREDENTIAL_TEST.lock().unwrap();
+    let _turn = credential_turn();
     put_in_force(1);
     let (_silent_peer, session) = serve(5_100_004, true).await;
     put_in_force(2);
@@ -200,7 +206,7 @@ async fn a_peer_that_does_not_leave_cannot_keep_the_session() {
 
 #[tokio::test]
 async fn a_new_password_ends_a_tunnel_before_and_during_its_relay() {
-    let _turn = CREDENTIAL_TEST.lock().unwrap();
+    let _turn = credential_turn();
     for replaced_before_the_relay in [true, false] {
         put_in_force(1);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -227,7 +233,7 @@ async fn a_new_password_ends_a_tunnel_before_and_during_its_relay() {
 /// Windows empties the replica of the service's credential while it stores a change.
 #[test]
 fn a_change_that_is_not_stored_ends_nothing_and_a_removed_password_ends_the_session() {
-    let _turn = CREDENTIAL_TEST.lock().unwrap();
+    let _turn = credential_turn();
     put_in_force(1);
     let session = watch();
     let quiesce = || quiesce_windows_credential_authentication().unwrap();
@@ -255,7 +261,7 @@ fn a_change_that_is_not_stored_ends_nothing_and_a_removed_password_ends_the_sess
 
 #[tokio::test]
 async fn privacy_mode_ends_every_other_session_that_sees_the_screen() {
-    let _turn = CREDENTIAL_TEST.lock().unwrap();
+    let _turn = credential_turn();
     put_in_force(1);
     let (_owner_peer, owner) = serve_as(5_200_001, true, Some(AuthConnType::Remote)).await;
     let (mut watching_peer, watching) = serve_as(5_200_002, true, Some(AuthConnType::Remote)).await;
@@ -300,7 +306,7 @@ async fn privacy_mode_ends_every_other_session_that_sees_the_screen() {
 
 #[tokio::test]
 async fn nothing_is_sent_to_a_session_that_has_to_end() {
-    let _turn = CREDENTIAL_TEST.lock().unwrap();
+    let _turn = credential_turn();
     put_in_force(1);
     let id = 5_200_010;
     let (mut conn, mailboxes, mut peer) = connection(id).await;

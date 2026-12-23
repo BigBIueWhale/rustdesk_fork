@@ -1,4 +1,4 @@
-use super::host_end_tests::{put_in_force, renew_lease, CREDENTIAL_TEST};
+use super::host_end_tests::{credential_turn, put_in_force, renew_lease};
 use super::*;
 use hbb_common::{cpace::DirectionalKeys, tcp::FramedStream, tokio::net::TcpListener};
 use scrap::{codec::Encoder, CodecFormat};
@@ -367,7 +367,7 @@ async fn file_session(id: i32) -> (Connection, ConnectionMailboxes, FramedStream
 }
 
 /// Like those of all present viewers: the session outlives its connection. So a message counts as written when it is
-/// kept for the next one. Somebody has to hold `CREDENTIAL_TEST`.
+/// kept for the next one. Somebody has to hold `credential_turn`.
 async fn moving_file_session(id: i32) -> (Connection, ConnectionMailboxes, FramedStream) {
     use crate::common::moving_kind::FILES;
     put_in_force(7);
@@ -467,7 +467,7 @@ async fn a_folder_is_sent_without_waiting_for_a_clock() {
 /// After a power failure at the viewer, its part can have the right size and another content.
 #[tokio::test]
 async fn a_viewer_whose_part_is_something_else_gets_the_whole_file() {
-    let _turn = CREDENTIAL_TEST.lock().unwrap();
+    let _turn = credential_turn();
     let file = std::env::temp_dir().join(format!("rustdesk-part-differs-{}", uuid::Uuid::new_v4()));
     std::fs::write(&file, b"content").unwrap();
     let (conn, mailboxes, mut peer) = file_session(5_000_065).await;
@@ -513,7 +513,7 @@ async fn is_reported(commands: &mut mpsc::Receiver<ipc::Data>, patience: Duratio
 /// On a Windows host the connection manager reads the files, and it cannot see how fast the line is.
 #[tokio::test]
 async fn the_manager_hears_what_the_line_has_taken() {
-    let _turn = CREDENTIAL_TEST.lock().unwrap();
+    let _turn = credential_turn();
     for (moves, id) in [(false, 5_000_061), (true, 5_000_062)] {
         let (mut conn, mailboxes, mut peer) =
             if moves { moving_file_session(id).await } else { file_session(id).await };
@@ -566,7 +566,7 @@ async fn the_manager_hears_of_each_kind_of_message() {
             piece: Some(piece) }) },
         ReadDigest { id: 17, generation: 4, file_num: 4, last_modified: 1, file_size: 1, is_resume: false },
     ];
-    let _turn = CREDENTIAL_TEST.lock().unwrap();
+    let _turn = credential_turn();
     let (mut conn, mailboxes, mut peer) = file_session(5_000_064).await;
     let mut commands = let_manager_read(&mut conn);
     if let Some(job) = conn.cm_read_jobs.get_mut(&17) {
@@ -629,7 +629,7 @@ async fn the_manager_hears_that_a_job_is_refused() {
 #[tokio::test]
 async fn a_manager_that_saves_does_not_hold_up_its_session() {
     const BLOCK: usize = 100_000;
-    let _turn = CREDENTIAL_TEST.lock().unwrap();
+    let _turn = credential_turn();
     let block = |number: i32| {
         let mut data = vec![7; BLOCK];
         data[..4].copy_from_slice(&number.to_le_bytes());
@@ -673,7 +673,14 @@ async fn a_manager_that_saves_does_not_hold_up_its_session() {
                 }
                 _ = signals.room(), if sent < most => {
                     peer.send(&block(sent)).await.unwrap();
-                    if !moves { peer.flush_writer().await.unwrap(); }
+                    // An older viewer queues what the line does not take. The queue of this test is small, so it waits for
+                    // the line a moment, but not for a host that reads no more. How much a connection holds meanwhile
+                    // differs: about 0.3 MB on Windows and 2.7 MB on Linux.
+                    if !moves {
+                        if let Ok(sent_all) = time::timeout(Duration::from_millis(100), peer.flush_writer()).await {
+                            sent_all.unwrap();
+                        }
+                    }
                     sent += 1;
                 }
             }

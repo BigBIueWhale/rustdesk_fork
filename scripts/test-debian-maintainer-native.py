@@ -103,23 +103,30 @@ def package(work, version, sources, prerm):
     return output
 
 
-def former_passwords(work, sources):
+def removed_and_installed(work, sources):
     """What a removed version up to hardened.6 has left in the settings of root must not become the password of the service.
-    A newer one had a password of its own, and after a purge there is nothing."""
+    A newer one had a password of its own, and after a purge there is nothing. The service runs again each time, unless the
+    owner had disabled it: hardened.6 did so itself when it was removed."""
     settings = Path('/root/.config/rustdesk')
     mark = settings / 'former_passwords'
     new = package(work, '1.4.7-hardened.8', sources, sources['prerm'])
-    for version, removal, is_marked in [('1.4.7', '--remove', True), ('1.4.7-hardened.7', '--remove', False),
-                                        ('1.4.7', '--purge', False)]:
-        case = f'{removal} of {version}'
+    former = {'1.4.7': package(work, '1.4.7', sources, (REPO / 'res/DEBIAN/released-prerm').read_bytes()),
+              '1.4.7-hardened.7': package(work, '1.4.7-hardened.7', sources, sources['prerm'])}
+    for version, removal, is_disabled, is_marked in [
+            ('1.4.7', '--remove', False, True), ('1.4.7', '--remove', True, True), ('1.4.7', '--purge', False, False),
+            ('1.4.7-hardened.7', '--remove', False, False), ('1.4.7-hardened.7', '--remove', True, False)]:
+        case = f'{removal} of {version}, disabled={is_disabled}'
         require(not settings.exists(), f'{case}: earlier settings are left')
-        former = work / f'{version}.deb'
-        run(['dpkg', '--install', str(former if former.exists() else package(work, version, sources, sources['prerm']))])
+        run(['dpkg', '--install', str(former[version])])
+        require(service_state() == 'active', f'{case}: the former version does not run')
         write(settings / 'RustDesk.toml', b"password_prs = '01'\n", 0o600)
+        if is_disabled:
+            run(['systemctl', 'disable', '--now', UNIT])
         run(['dpkg', removal, PACKAGE])
         run(['dpkg', '--install', str(new)])
         require(mark.exists() == is_marked, f'{case}: the mark is {"absent" if is_marked else "there"}')
         require(not is_marked or mark.stat().st_size > 1, f'{case}: the mark does not tell one end from the next')
+        require(service_state() == ('inactive' if is_disabled else 'active'), f'{case}: the service is {service_state()}')
         run(['dpkg', '--purge', PACKAGE])
 
 
@@ -619,7 +626,7 @@ def main():
         require(neighbor.is_symlink() and os.readlink(neighbor) == '../init.d/rustdesk-neighbor',
                 'purge changed the neighboring service link')
         neighbor.unlink()
-        former_passwords(work, sources)
+        removed_and_installed(work, sources)
         refusals(work, sources, candidate)
         updates(sources, {name: (REPO / 'res/DEBIAN' / f'released-{name}').read_bytes()
                           for name in ('preinst', 'postinst', 'prerm', 'postrm', 'unit')})

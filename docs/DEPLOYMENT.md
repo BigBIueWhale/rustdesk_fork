@@ -75,6 +75,10 @@ network behind it, as in `fe80::7%eth0`. Then type the password.
 `rustdesk --connect ADDRESS` does the same from a command line. `--file-transfer`, `--terminal`, `--view-camera` and `--port-forward` open the
 other kinds of session.
 
+**Saved passwords.** Every program that runs under your account can read the passwords that the viewer has saved, and log in to those computers. No system
+prevents that without asking you each time. So do not save the password of an important computer, or use an account of its own for RustDesk. If the
+computer in front of you was infected, set new passwords on all computers that were saved there.
+
 ## Wake it from afar
 
 A computer that sleeps can be woken with "Wake up" in its menu. Another of your computers that is awake in the same network sends the
@@ -111,16 +115,21 @@ the update once more outside of it; `sudo journalctl -u rustdesk-update` shows w
 sudo systemd-run --collect --unit=rustdesk-update sh -c 'dpkg --configure -a; apt-get install --yes /home/me/rustdesk-1.4.7-hardened.7.deb'
 ```
 
-The passwords go with the update. In these versions, each account had one of its own, which opened only the desktop of this account. They go
-on like that: at the desktop of an account, connect with its password. After a restart, mostly nobody can connect until somebody has logged in
-at the computer itself. So set a new one before that:
+The former password goes on, but it opens less. In these versions it was in the settings of the account that had set it, where all programs of this
+account can read it. So after the update it opens only the desktop of this account. It can open more in two cases: the login screen with GDM or SDDM on
+Wayland, and the desktops of other accounts if the settings once came from the official RustDesk. After a restart, mostly nobody can connect
+until somebody has logged in at the computer itself. So set a **different** one before that:
 
 ```sh
 sudo rustdesk --password
 ```
 
-It opens the whole computer, with the login screen and also when no desktop runs, and ends the former ones. All programs of an account can read the old value in its
-settings, and only a new password makes that useless.
+It opens the whole computer, with the login screen and also when no desktop runs. The former one opens nothing any more, and each account loses it from
+its settings, at the latest at its next login. The same one is refused, because programs may have read it, and it may still be in the history of a
+terminal or in a backup.
+
+If you removed the old version before you installed this one, all of this is the same. After `apt purge`, nobody can connect until you set a password; choose a
+different one then too.
 
 There are no automatic updates. An older version does not install over a newer one; [VERSIONING.md](VERSIONING.md#going-back) says how to
 go back.

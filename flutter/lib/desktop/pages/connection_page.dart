@@ -141,7 +141,7 @@ class _DirectListenerStatusWidgetState
         status = await _statusOfPort(isReachable);
         if (isFormerPassword) {
           status +=
-              '. ${translate('Only this desktop, with the password of the old version. Set a new one for the whole computer.')}';
+              '. ${translate('Only this desktop, with the password of the old version. Set a different one for the whole computer.')}';
         }
       } else {
         // The reason takes another question. Until then, nobody is reachable here.

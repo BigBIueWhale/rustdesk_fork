@@ -535,8 +535,25 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 - The newest copy wins on every way.
 - On Linux files are pasted through a mount that belongs to the account; root and several accounts at once work.
 - When a folder is copied, what cannot be pasted is left out, and the rest arrives. The viewer says on pasting how many files
-  and folders it is, and names the first. Links follow the same rule as in a file transfer. (tested on Linux; the list on
-  Windows has the same code, but has not been run there)
+  and folders it is, and names the first. Links follow the same rule as in a file transfer. (tested; used
+  with 80,000 files that were copied on Windows and pasted on Linux)
+- In a large copy on Windows, only the first files are tested before the list is sent, because the virus scanner looks at each file that is
+  opened. A later one that cannot be read fails when it is pasted. The paste goes on with the others: `cp` on Linux names the file. (used)
+- On Windows, the Explorer pastes in the background, so its window stays usable. A file that the other computer cannot read is skipped, an
+  older one with its name stays, and Windows shows a message with the first such file at once and the others at the end. If the source
+  vanishes in the middle, all older files that were not replaced yet stay whole. If the connection ends, nothing stays of the file that was
+  on its way, and a message says that files are missing. The same folder can be pasted to two places at once, and whatever is copied
+  meanwhile on either side does not disturb a running paste. If the user keeps his older files, almost nothing is transferred. After a crash
+  of the Explorer the next paste works. A program without the interface of the Explorer gets an error for exactly the file that cannot be
+  read, and another question for the list in the middle of a file changes nothing. (used, from Linux to a viewer on Windows 11)
+- If a file breaks off in the middle, nothing of it stays, and an older one that it was to replace is gone too, as with any copy. If
+  nobody has asked for two minutes, the next paste of the same copy brings what is in the copied folders then. If somebody pastes a newer
+  copy while an older paste goes on, the older one ends with a message. After a crash of the Explorer, the list of that copy stays as it is
+  until something else is copied. (read; what the Explorer does with a broken file was seen with a small program)
+- Only a viewer on Linux or macOS keeps the list that it got right after the copy. There each file of the mounted folder is a place in that
+  list, so another one would change the folder under a program that reads it.
+- When a whole folder is pasted over one with the same name, the Explorer asks only once, for the folder, and then replaces the files in it
+  without another question, although it announces one. It does so with any program that offers its files like this. (used)
 - Pasted names stay as they are between Linux computers, also `a\b`. On Windows, what it cannot store is changed, for files and
   folders: `a\b` becomes `a_b`, and `README` beside `readme` is numbered. The viewer says how many names it is, with an example.
   (tested on Linux; the notice has not been seen on Windows)
@@ -697,8 +714,14 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 **Works on Linux** (used; many parts tested with rendered windows): start page, sessions in tabs and windows, file manager, settings
 with errors that are shown and can be repeated, all languages, right to left as well, large texts.
 
+- A link, or another start from the command line while a session is open, is asked about in the main window. That one comes forward for it,
+  without taking the keyboard. (tested; before, it asked while it was hidden)
+
 **Open.**
 
+- On Windows, the viewer sometimes crashes when its last window is closed, after everything has ended: 6 of 14 times with a terminal that had
+  the keyboard, never with a file window. A message is sent to a window that is gone (`FlutterWindowsEngine::SendPlatformMessage`).
+  Nothing is lost, but Windows makes a report of it.
 - The start page says for a moment, or when it cannot ask the service, that no password is set. It should say that it does not know
   yet (`DirectListenerStatusWidget` in `flutter/lib/desktop/pages/connection_page.dart`).
 - With the stock Flutter engine on Linux:

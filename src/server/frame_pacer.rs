@@ -36,6 +36,8 @@ const LATE_FOR: Duration = Duration::from_millis(500);
 /// A frame that takes longer than this, and four times as long as its size explains, was held up by a pause of the network. The
 /// next one tells how fast the line is now.
 const PAUSE: Duration = Duration::from_secs(1);
+/// An answer that comes so fast while a clip or a file is on the line tells more than nothing.
+const SOON: Duration = Duration::from_millis(500);
 const MEASURE_EVERY: Duration = Duration::from_secs(1);
 /// A rest shows whether the way is shorter than it seems, and then it is measured. That is more likely while it is new.
 const REST: Duration = Duration::from_millis(50);
@@ -388,6 +390,12 @@ impl FramePacer {
                 if self.way == Way::Asked {
                     self.way = Way::Unknown;
                 }
+            } else if self.way == Way::Asked && now.saturating_duration_since(asked) < SOON {
+                // A paste can go on for hours, and only so much of it is on the line that little waits there. The way is no longer
+                // than this, and each receipt can show that it is shorter. That is better than one frame in each round trip.
+                self.round_trip = now.saturating_duration_since(asked);
+                self.fastest = Duration::MAX;
+                self.way = Way::Known;
             }
             return true;
         }

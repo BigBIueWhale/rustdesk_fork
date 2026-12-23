@@ -610,6 +610,22 @@ fn a_clip_beside_the_pictures_is_not_measured_as_the_way() {
     assert!(exchange(&mut pacer, now + ms(20_000), ms(70)));
     assert_eq!(pacer.round_trip, ms(70));
 
+    // Files that are pasted for hours, after the session has gone on with another connection. There is no gap to measure in.
+    let mut pastes = FramePacer::default();
+    pastes.sends_other_data();
+    let at = now + ms(40_000);
+    let question = pastes.send(0, 1, 1000, at).unwrap();
+    pastes.written();
+    pastes.sends_other_data();
+    assert!(pastes.answer(question, at + ms(130)) && pastes.receipt(0, 1, at + ms(130)));
+    assert!(pastes.way == Way::Known && pastes.round_trip == ms(130));
+    assert_eq!(pastes.held_by_the_way(A_FRAME), 5, "and not one");
+    // A receipt shows that the way is shorter.
+    pastes.send(0, 2, 1000, at + ms(200));
+    pastes.written();
+    assert!(pastes.receipt(0, 2, at + ms(280)));
+    assert_eq!(pastes.round_trip, ms(80));
+
     // A clip that begins before the way is known: each display has one frame under way until it can be measured.
     pacer.begin_anew();
     pacer.sends_other_data();

@@ -209,13 +209,14 @@ function Test {
     foreach ($package in 'clipboard', 'hbb_common', 'rustdesk', 'rustdesk-portable-packer', 'rustdesk-msi-guard') {
         $global:LASTEXITCODE = 0; $ErrorActionPreference = 'Continue'
         # Setup asks for administrator rights, and its tests with it. The viewer does not.
-        # The guard of the package is a workspace of its own.
-        $what = switch ($package) {
+        # The guard of the package is a workspace of its own. "@(...)" keeps a list: one word alone would become a text,
+        # and splatting a text passes its letters.
+        $what = @(switch ($package) {
             'rustdesk' { '--lib', '--features', 'flutter' }
             'rustdesk-portable-packer' { '--bin', 'rustdesk-viewer' }
             'rustdesk-msi-guard' { '--manifest-path', 'libs\msi_guard\Cargo.toml', '--target-dir', 'target' }
-            default { , '--lib' }
-        }
+            default { '--lib' }
+        })
         cargo test --offline --locked --package $package @what 2>&1 | Out-File $out\test-$package.log -Encoding utf8
         $result = Select-String -Path $out\test-$package.log -Pattern '^test result: .*' | Select-Object -Last 1
         Log "$package $($result.Matches.Value)"

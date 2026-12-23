@@ -57,7 +57,10 @@
 			msiexec /qn restarts the computer. -->
 		<Property Id="REBOOT" Value="ReallySuppress" />
 		<Launch Condition="Installed OR NOT WIX_UPGRADE_DETECTED ~= &quot;{$(var.FirstReleasesProductCode)}&quot;" Message="!(loc.FirstReleases)" />
-		<Launch Condition="Installed OR NOT WIX_UPGRADE_DETECTED OR WIX_UPGRADE_DETECTED ~= HARDENED_PRODUCT_CODE" Message="!(loc.NotThisFork)" />
+		<!-- After a power cut during an update, a package must still be accepted. Windows Installer then finds the version before
+			twice, or if the power has failed late, both versions. And the registry may have the code of the new version already, so
+			that one also writes down which version it replaces. -->
+		<Launch Condition="Installed OR NOT WIX_UPGRADE_DETECTED OR (HARDENED_PRODUCT_CODE AND WIX_UPGRADE_DETECTED ~&gt;&lt; HARDENED_PRODUCT_CODE) OR HARDENED_FORMER_PRODUCT_CODE ~&gt;&lt; WIX_UPGRADE_DETECTED" Message="!(loc.NotThisFork)" />
 		<!-- rustdesk-setup.exe up to hardened.5 installed itself, like the original before 1.5.0. The present one looks
 			whose program it is, and sets this property for ours. See libs/portable/src/replace_former.rs. -->
 		<Property Id="REPLACES_FORMER_RELEASE" Secure="yes" />

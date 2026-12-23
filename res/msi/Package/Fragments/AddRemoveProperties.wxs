@@ -14,7 +14,7 @@
 		<!--$CustomClientPropsStart$-->
 		<!--$CustomClientPropsEnd$-->
 
-		<!-- Both are launch conditions in Package.wxs. Secure, because the search runs only in the user
+		<!-- These are launch conditions in Package.wxs. Secure, because the search runs only in the user
 			interface sequence of an interactive installation and the result must reach the execute sequence. -->
 		<Property Id="APP_WINDOWS_INSTALLER" Secure="yes">
 			<RegistrySearch Id="AppWindowsInstallerFolderSearch" Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\$(var.Product)" Name="WindowsInstaller" Type="raw" />
@@ -24,6 +24,9 @@
 		</Property>
 		<Property Id="HARDENED_PRODUCT_CODE" Secure="yes">
 			<RegistrySearch Id="HardenedProductCodeSearch" Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\$(var.Product)" Name="HardenedProductCode" Type="raw" />
+		</Property>
+		<Property Id="HARDENED_FORMER_PRODUCT_CODE" Secure="yes">
+			<RegistrySearch Id="HardenedFormerProductCodeSearch" Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\$(var.Product)" Name="HardenedFormerProductCode" Type="raw" />
 		</Property>
 	</Fragment>
 </Wix>

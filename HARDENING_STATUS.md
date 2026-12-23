@@ -65,8 +65,8 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
   restart of the service: none was refused
 - the chat in both directions with long, Hebrew and multi-line messages, copying out of it, and the restart from the viewer
 - the update from the published `hardened.1` and `.5`, also in the RustDesk terminal: the connection was back after 5 to 10 seconds, and the
-  former passwords went on opening the desktop of their accounts. With the power cut from 0.05 seconds after the start of the unpacking on, the
-  old or the new version ran after the boot.
+  former passwords went on opening the desktop of their accounts. With the power cut at a dozen points of it, also while `hardened.5` had deleted its own
+  service, the old or the new version ran after the boot, and one command finished the update.
 
 A Windows 11 and a Debian 12 computer, each controlling the other:
 
@@ -166,6 +166,17 @@ directions.
   the new password, never one that counts as both, and logins do not wait while an account removes its own. (tested)
 - After `apt purge` of `hardened.1` to `.6`, the former password stays in the settings of the accounts, where it opens nothing. Nobody notices if the
   owner then sets the same one. The guide says that he should not.
+- If the server process of a desktop on Linux fails three times in a row, or the service itself crashes three times, the next server runs without
+  this desktop, as the same user and with the same password: the terminal and the files work, the picture does not, and the viewer says so. When nobody
+  has been logged in for ten minutes, the desktop is tried again. A server that hangs after more than five minutes does not count. (used on Debian 12
+  and, at the login screen of GDM on Wayland, on Ubuntu 24.04, both also with the password of `hardened.5`)
+- An update on Linux that does not serve gives its place back to the version before it. Before the new service opens anything for others, it logs
+  in to a server process of its own with the stored password. If that has not worked after five minutes, because the program ends, hangs, refuses the
+  password, does not find it or cannot open its port, the former version comes back with its settings. So it does if a power cut has left
+  half of the new files. Once the login has worked, nothing leads back, whatever crashes later. No other account can reach the
+  service before, so none can cause a way back, except by taking all memory or processor time for five minutes. The start page, a message in the
+  viewer and the log say what happened. (used on Debian 12 with ten kinds of faulty versions, from `hardened.1`, `.5` and `.7`, with the power cut
+  at many points of the update and of the way back, a full disk, 3 % of one processor, and two updates in a row; from `.5` and `.7` also on Ubuntu 24.04, from `.7` on 26.04)
 - The old version ends everything in its RustDesk terminal when it is updated. If `apt` runs there, the new package starts the
   same command once more outside of it before anything has changed. `dpkg -i` cannot do that, nor can `apt` without `apt-utils`:
   then nobody can connect until a restart. The viewer says so in every terminal that it opens on such a computer. (used on
@@ -206,6 +217,11 @@ directions.
 
 **Open.**
 
+- An update on Linux that has let its owner log in once stays, also if it fails with the first picture or expects another value for the same
+  password. Without systemd there is no way back at all. On Windows only the setup program has one, for `hardened.1` to `.6`, and on macOS
+  there is none.
+- When `hardened.1` or `.5` has come back, it cannot say so itself. The log does, and a line that a new viewer puts into each terminal (compiled). Do not run `apt autoremove` then: it
+  removes libraries that only the old version needs.
 - On macOS, any local account can occupy two sockets of the service (`run_service_ipc` in `src/ipc.rs`) and so delay a
   change of the password. The account has to be checked before a place is taken, as on Linux.
 - If the disk is full when the second copy of a new password is written, there is none until the next start.

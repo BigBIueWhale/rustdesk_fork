@@ -1277,6 +1277,10 @@ pub async fn start_server() {
     {
         log::error!("Nobody looks for a resolution that a viewer has left behind: {err}");
     }
+    #[cfg(target_os = "linux")]
+    if crate::platform::linux::crashes::is_without_desktop() {
+        tokio::spawn(crate::platform::linux::crashes::end_when_idle());
+    }
     // Until the root service has released the credential, this process has none. An ended lease
     // also keeps the user's own stored credential from standing in for it (R-S11b).
     #[cfg(target_os = "macos")]

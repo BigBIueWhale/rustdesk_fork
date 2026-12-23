@@ -298,7 +298,7 @@ def unit_mounts():
 
 # In place of RustDesk: it keeps the lease and the shell of the owner's terminal, as the supervisor and its server
 # child do. When it ends, the terminal hangs up.
-SUPERVISOR = '''import fcntl, os, pty, select, signal, sys, time
+SUPERVISOR = '''import fcntl, os, pty, select, signal, subprocess, sys, time
 os.makedirs('/run/rustdesk', exist_ok=True)
 lease = open('/run/rustdesk/service-supervisor.lock', 'w')
 fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -313,6 +313,9 @@ signal.signal(signal.SIGTERM, end)
 with open(work + 'version.new', 'w') as output:
     output.write(version)
 os.rename(work + 'version.new', work + 'version')
+way_back = '/usr/lib/rustdesk-fork/way-back'
+if os.path.exists(way_back):
+    subprocess.run([way_back, 'passed'])
 while True:
     if os.path.exists(work + 'type'):
         with open(work + 'type') as stream:
@@ -345,6 +348,36 @@ while True:
 '''
 
 
+# In place of a service that tries itself: it calls the way back when the test says so.
+TRIAL = '''import os, subprocess, sys, time
+work = '/run/update-fixture/'
+with open(work + 'version.new', 'w') as output:
+    output.write(sys.argv[1])
+os.rename(work + 'version.new', work + 'version')
+while True:
+    if os.path.exists(work + 'call'):
+        with open(work + 'call') as stream:
+            words = stream.read().split('|')
+        os.unlink(work + 'call')
+        code = subprocess.run(['/usr/lib/rustdesk-fork/way-back', *words]).returncode
+        with open(work + 'said.new', 'w') as output:
+            output.write(str(code))
+        os.rename(work + 'said.new', work + 'said')
+        if words[0] == 'back' and code == 0:
+            sys.exit(1)
+    time.sleep(0.05)
+'''
+
+
+def way_back_script():
+    """The script of the package, which knows the package by its name."""
+    script = (REPO / 'res/way-back').read_text()
+    for call in ("${db:Status-Status}' rustdesk;", '--configure rustdesk &'):
+        require(script.count(call) == 1, f'the way back has no {call!r}')
+        script = script.replace(call, call.replace('rustdesk', PACKAGE))
+    return script.encode()
+
+
 def update_package(work, version, scripts, filler=0):
     stage = work / f'update-{version}'
     write(stage / 'DEBIAN/control', (
@@ -361,7 +394,9 @@ def update_package(work, version, scripts, filler=0):
         f'ExecStart=/usr/share/rustdesk/rustdesk -B -I -S /usr/share/rustdesk/supervisor.py {version}\n').encode())
     # The package scripts compare this program with the running one.
     write(stage / 'usr/share/rustdesk/rustdesk', Path('/usr/bin/python3').read_bytes(), 0o755)
-    write(stage / 'usr/share/rustdesk/supervisor.py', SUPERVISOR.encode())
+    write(stage / 'usr/share/rustdesk/supervisor.py', scripts.get('program', SUPERVISOR).encode())
+    if 'way-back' in scripts:
+        write(stage / 'usr/lib/rustdesk-fork/way-back', scripts['way-back'], 0o755)
     # Enough to write that dpkg is still at work when the test ends it.
     write(stage / 'usr/share/rustdesk/filler', b'')
     with (stage / 'usr/share/rustdesk/filler').open('wb') as output:
@@ -378,10 +413,11 @@ def update_package(work, version, scripts, filler=0):
 
 def updates(sources, released):
     """An update that the owner starts in the RustDesk terminal ends with the service up, whatever dies on the way."""
-    sources = {**sources, 'unit': (REPO / 'res/rustdesk.service').read_bytes(),
+    sources = {**sources, 'unit': (REPO / 'res/rustdesk.service').read_bytes(), 'way-back': way_back_script(),
                'unit-path': 'usr/lib/systemd/system/rustdesk.service'}
     # hardened.6 copied its unit into place when it was configured.
     released = {**sources, **released, 'unit-path': 'usr/share/rustdesk/files/systemd/rustdesk.service'}
+    released.pop('way-back')
     fixture = Path('/run/update-fixture')
     sudoers = Path('/etc/sudoers.d/rustdesk-unit-owner')
     # The disk of the VM may grow by 1 GiB only, so the archives are kept in memory.
@@ -494,7 +530,9 @@ def updates(sources, released):
         large = update_package(work, '2.4', sources, filler=100)
         before = pid()
         interrupted('dpkg killed', large, lambda: os.kill(dpkg_at_work(), signal.SIGKILL))
-        require(running() == '2.3' and pid() == before, 'the old version did not go on after dpkg was killed')
+        # Some of its files can be new ones by then, so the version before comes back as a whole.
+        require(running() == '2.3' and pid() != before and unpacking() is None,
+                'the former version did not come back after dpkg was killed')
         interrupted('connection lost', large, lambda: type_line('hang up'))
         # dpkg may die with the terminal or finish without it.
         require(not owner_shells() and running() == ('2.4' if package_state() == 'installed 2.4' else '2.3'),
@@ -511,9 +549,8 @@ def updates(sources, released):
         require(unpack.wait(timeout=30) == 0 and not observers(), 'the power cut left more than the files')
         run(['systemctl', 'daemon-reload'])
         run(['systemctl', 'kill', '--signal=KILL', UNIT])
-        eventually(lambda: running() == '2.5', 30, 'the unconfigured version does not run after a power cut')
-        observed['power cut'] = {'service': running(), 'package': package_state()}
-        run(['dpkg', '--configure', PACKAGE])
+        # It passes its trial and finishes the package.
+        updated('power cut', '2.5')
         run(['dpkg', '--purge', PACKAGE])
     except Exception:
         for command in (['tail', '--lines=60', '/var/log/dpkg.log'],
@@ -528,7 +565,137 @@ def updates(sources, released):
         shutil.rmtree(fixture)
         shutil.rmtree(work)
     print('DEBIAN_UPDATE_NATIVE=pass hardened.6=service-down documented-way=ok dpkg=ok apt=ok '
-          'unconfigured=finished killed=old-goes-on hangup=service-up power-cut=new-runs programs=actual product=unexecuted', flush=True)
+          'unconfigured=finished killed=former-back hangup=service-up power-cut=new-runs programs=actual product=unexecuted', flush=True)
+
+
+def way_back(sources, released):
+    """An update on trial gives its place back, or keeps it for good, and the settings go with the version."""
+    sources = {**sources, 'unit': (REPO / 'res/rustdesk.service').read_bytes(), 'program': TRIAL,
+               'unit-path': 'usr/lib/systemd/system/rustdesk.service',
+               'way-back': way_back_script()}
+    released = {**sources, **released, 'unit-path': 'usr/share/rustdesk/files/systemd/rustdesk.service'}
+    released.pop('way-back')
+    fixture, work = Path('/run/update-fixture'), Path('/dev/shm/update-fixture')
+    for directory in (work, fixture):
+        directory.mkdir(mode=0o755)
+    settings = Path('/root/.config/rustdesk/RustDesk.toml')
+    program, former, state = (Path(path) for path in (
+        '/usr/share/rustdesk', '/usr/share/rustdesk-former', '/var/lib/rustdesk-former'))
+    guard = Path('/etc/systemd/system/rustdesk-update-guard.service')
+    done = []
+
+    def ask(*arguments):
+        return subprocess.run(arguments, env=ENV, capture_output=True, text=True, timeout=10).stdout.strip()
+
+    def eventually(condition, message):
+        deadline = time.monotonic() + 60
+        while not condition():
+            require(time.monotonic() < deadline, f'{message}: runs {running()}, {ask("journalctl", "-u", UNIT, "-n", "20", "-o", "cat")}')
+            time.sleep(0.1)
+
+    def running():
+        version = fixture / 'version'
+        is_up = ask('systemctl', 'show', '--property=MainPID', '--value', UNIT) != '0'
+        return version.read_text() if is_up and version.exists() else None
+
+    def install(version, scripts=sources):
+        archive = update_package(work, version, {**scripts, 'program': f'# {version}\n' + scripts['program']})
+        run(['dpkg', '--install', str(archive)])
+        archive.unlink()
+        eventually(lambda: running() == version and not ask(
+            'systemctl', 'list-units', '--all', '--plain', '--no-legend', 'rustdesk-update-*'), f'{version} does not run')
+
+    def version_in(folder):
+        return (folder / 'supervisor.py').read_text().split('\n', 1)[0][2:]
+
+    def call(*words):
+        (fixture / 'said').unlink(missing_ok=True)
+        (fixture / 'call.new').write_text('|'.join(words))
+        (fixture / 'call.new').rename(fixture / 'call')
+        eventually(lambda: (fixture / 'said').exists(), f'{words} got no answer')
+        return (fixture / 'said').read_text()
+
+    try:
+        install('4.0')
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text('of 4.0\n')
+        install('4.1')
+        require(version_in(former) == '4.0' and (state / 'settings/RustDesk.toml').read_text() == 'of 4.0\n',
+                'the former version or its settings were not kept')
+        settings.write_text('of 4.1, in a new form\n')
+        require(call('back', 'nobody can log in') == '0', 'the way back failed')
+        eventually(lambda: running() == '4.0', 'the former version does not run again')
+        require(version_in(program) == '4.0' and settings.read_text() == 'of 4.0\n'
+                and (program / 'failed-update').read_text() == '4.1\n' and not former.exists() and not state.exists(),
+                'the former version came back incompletely')
+        done.append('back')
+
+        install('4.2')
+        require(not (program / 'failed-update').exists() and call('passed') == '0', 'the trial did not end')
+        require(not former.exists() and not state.exists(), 'something of the former version stayed')
+        for _ in range(3):
+            before = ask('systemctl', 'show', '--property=MainPID', '--value', UNIT)
+            run(['systemctl', 'kill', '--signal=KILL', UNIT])
+            eventually(lambda: ask('systemctl', 'show', '--property=MainPID', '--value', UNIT) not in ('0', before),
+                       'the service did not start again')
+        require(version_in(program) == '4.2', 'crashes led back')
+        done.append('passed')
+
+        # 4.3 is on trial and still runs when the files of 4.4 are in place. Its failure is none of 4.4.
+        install('4.3')
+        archive = update_package(work, '4.4', {**sources, 'program': '# 4.4\n' + TRIAL})
+        run(['dpkg', '--unpack', str(archive)])
+        run(['systemctl', 'kill', '--signal=KILL', 'rustdesk-update-*'])
+        require(running() == '4.3' and call('back', 'too late') != '0', 'a former version could undo a newer update')
+        require(version_in(program) == '4.4' and version_in(former) == '4.2', 'the files of the newer update were moved')
+        run(['dpkg', '--configure', PACKAGE])
+        run(['systemctl', 'daemon-reload'])
+        run(['systemctl', 'restart', UNIT])
+        eventually(lambda: running() == '4.4', '4.4 does not run')
+        done.append('newer-update')
+
+        # As if 4.4 had passed while dpkg put another one in place, and had taken that one back.
+        info = os.stat(program / 'rustdesk')
+        (state / 'passed').write_text(f'{info.st_ino}:{int(info.st_mtime)}:{info.st_size}\n')
+        install('4.5')
+        require(version_in(former) == '4.4', 'an outdated version was kept')
+        install('4.6')
+        require(version_in(former) == '4.4', 'a version that nobody has logged in to was kept')
+        done.append('which-is-kept')
+
+        # Back by hand to a version that knows nothing of this.
+        install('1.0', released)
+        require(not former.exists() and not state.exists(), 'the older version stands beside a kept one')
+        config = ['/bin/sh', str(REPO / 'res/DEBIAN/config')]
+
+        def guard_starts():
+            subprocess.run(['systemctl', 'start', guard.name], env=ENV, capture_output=True, timeout=20)
+            result = ask('systemctl', 'show', '--property=ConditionResult', '--value', guard.name)
+            subprocess.run(['systemctl', 'stop', guard.name], env=ENV, capture_output=True, timeout=20)
+            return result
+
+        command = Path('/usr/bin/rustdesk')
+        run(config)
+        run(['systemctl', 'daemon-reload'])
+        require(guard.exists() and command.is_symlink() and guard_starts() == 'no', 'the guard starts beside the service')
+        command.rename('/usr/bin/rustdesk-away')
+        require(guard_starts() == 'yes', 'the guard does not start where the command is missing')
+        Path('/usr/bin/rustdesk-away').rename(command)
+        install('4.7')
+        require(not guard.exists() and not Path('/etc/systemd/system/multi-user.target.wants', guard.name).is_symlink(),
+                'the guard outlived the update')
+        run(['dpkg', '--purge', PACKAGE])
+        require(not any(path.exists() for path in (program, former, state)), 'the purge left files')
+        install('1.0', released)
+        run(['systemctl', 'disable', UNIT])
+        run(config)
+        require(not guard.exists(), 'the guard would start a service that is switched off')
+        run(['dpkg', '--purge', PACKAGE])
+        done.append('guard')
+    finally:
+        print('DEBIAN_WAY_BACK=' + json.dumps(done), flush=True)
+        shutil.rmtree(fixture)
+        shutil.rmtree(work)
 
 
 def main():
@@ -641,6 +808,8 @@ def main():
         refusals(work, sources, candidate)
         updates(sources, {name: (REPO / 'res/DEBIAN' / f'released-{name}').read_bytes()
                           for name in ('preinst', 'postinst', 'prerm', 'postrm', 'unit')})
+        way_back(sources, {name: (REPO / 'res/DEBIAN' / f'released-{name}').read_bytes()
+                           for name in ('preinst', 'postinst', 'prerm', 'postrm', 'unit')})
         for name in ('preinst', 'postinst', 'prerm', 'postrm'):
             require((REPO / 'res/DEBIAN' / name).read_bytes() == sources[name],
                     f'input changed: {name}')

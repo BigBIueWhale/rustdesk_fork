@@ -43,11 +43,13 @@ all of them.
 
 ## 2. Agents
 
-The user: "make the number exactly 10, Opus 5.6 extra high, 1 million subagents." and "only do things using subagents".
+The user, on 2026-12-23: "a mode of operation with only 4 subagents all of type Sonnet 5.6 xhigh 1M", in place of the
+Opus agents. And: "only do things using subagents".
 
-- Ten run in parallel, reviewers included: `opus-xhigh-1m-builder` changes things, `opus-xhigh-1m` only reads. No other
-  types, no smaller models. Fill a free slot before you wait. If there are not ten useful things to do, run fewer and
-  say so; never invent work.
+- At most four run in parallel, reviewers included, all of type `sonnet-5-6-xhigh-1m`. Fill a free slot before you
+  wait. If there are not four useful things to do, run fewer and say so; never invent work.
+- The change is gradual. An Opus agent that still runs finishes undisturbed: no message, no new task, and it is not
+  woken again. A Sonnet agent starts only when fewer than four agents run.
 - To continue a lane, message its agent: it keeps its context. A lane that waits long for something gives up its slot.
 - Do not stop a running lane to serve a new message. Its wish gets the next free slot, unless the user calls it urgent
   or the lane does harm. A lane that had to be stopped comes back before anything new.

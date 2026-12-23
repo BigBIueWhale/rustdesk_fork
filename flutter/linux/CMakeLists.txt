@@ -54,7 +54,7 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk+-3.0)
 
-# Wayland protocol for keyboard shortcuts inhibit
+# Wayland protocols: the shortcuts of the desktop for the session, the relative mouse, and windows that come to the front
 pkg_check_modules(WAYLAND_CLIENT IMPORTED_TARGET wayland-client)
 pkg_check_modules(WAYLAND_PROTOCOLS_PKG QUIET wayland-protocols)
 pkg_check_modules(WAYLAND_SCANNER_PKG QUIET wayland-scanner)
@@ -67,40 +67,27 @@ if(WAYLAND_SCANNER_PKG_FOUND)
 endif()
 
 if(WAYLAND_CLIENT_FOUND AND WAYLAND_PROTOCOLS_DIR AND WAYLAND_SCANNER)
-  set(KEYBOARD_SHORTCUTS_INHIBIT_PROTOCOL
-    "${WAYLAND_PROTOCOLS_DIR}/unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1.xml")
-
-  if(EXISTS ${KEYBOARD_SHORTCUTS_INHIBIT_PROTOCOL})
-    set(WAYLAND_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/wayland-protocols")
-    file(MAKE_DIRECTORY ${WAYLAND_GENERATED_DIR})
-
-    # Generate client header
+  set(HAS_WAYLAND_PROTOCOLS TRUE)
+  set(WAYLAND_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/wayland-protocols")
+  file(MAKE_DIRECTORY ${WAYLAND_GENERATED_DIR})
+  # The system we build on is older than xdg-activation, so that file is ours. It comes from the crate wayland-protocols 0.32.9.
+  foreach(PROTOCOL_XML
+      ${WAYLAND_PROTOCOLS_DIR}/unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1.xml
+      ${WAYLAND_PROTOCOLS_DIR}/unstable/pointer-constraints/pointer-constraints-unstable-v1.xml
+      ${WAYLAND_PROTOCOLS_DIR}/unstable/relative-pointer/relative-pointer-unstable-v1.xml
+      ${CMAKE_CURRENT_SOURCE_DIR}/protocols/xdg-activation-v1.xml)
+    get_filename_component(PROTOCOL_NAME ${PROTOCOL_XML} NAME_WE)
+    set(PROTOCOL_HEADER "${WAYLAND_GENERATED_DIR}/${PROTOCOL_NAME}-client-protocol.h")
+    set(PROTOCOL_CODE "${WAYLAND_GENERATED_DIR}/${PROTOCOL_NAME}-protocol.c")
     add_custom_command(
-      OUTPUT "${WAYLAND_GENERATED_DIR}/keyboard-shortcuts-inhibit-unstable-v1-client-protocol.h"
-      COMMAND ${WAYLAND_SCANNER} client-header
-        ${KEYBOARD_SHORTCUTS_INHIBIT_PROTOCOL}
-        "${WAYLAND_GENERATED_DIR}/keyboard-shortcuts-inhibit-unstable-v1-client-protocol.h"
-      DEPENDS ${KEYBOARD_SHORTCUTS_INHIBIT_PROTOCOL}
+      OUTPUT ${PROTOCOL_HEADER} ${PROTOCOL_CODE}
+      COMMAND ${WAYLAND_SCANNER} client-header ${PROTOCOL_XML} ${PROTOCOL_HEADER}
+      COMMAND ${WAYLAND_SCANNER} private-code ${PROTOCOL_XML} ${PROTOCOL_CODE}
+      DEPENDS ${PROTOCOL_XML}
       VERBATIM
     )
-
-    # Generate protocol code
-    add_custom_command(
-      OUTPUT "${WAYLAND_GENERATED_DIR}/keyboard-shortcuts-inhibit-unstable-v1-protocol.c"
-      COMMAND ${WAYLAND_SCANNER} private-code
-        ${KEYBOARD_SHORTCUTS_INHIBIT_PROTOCOL}
-        "${WAYLAND_GENERATED_DIR}/keyboard-shortcuts-inhibit-unstable-v1-protocol.c"
-      DEPENDS ${KEYBOARD_SHORTCUTS_INHIBIT_PROTOCOL}
-      VERBATIM
-    )
-
-    set(WAYLAND_PROTOCOL_SOURCES
-      "${WAYLAND_GENERATED_DIR}/keyboard-shortcuts-inhibit-unstable-v1-client-protocol.h"
-      "${WAYLAND_GENERATED_DIR}/keyboard-shortcuts-inhibit-unstable-v1-protocol.c"
-    )
-
-    set(HAS_KEYBOARD_SHORTCUTS_INHIBIT TRUE)
-  endif()
+    list(APPEND WAYLAND_PROTOCOL_SOURCES ${PROTOCOL_HEADER} ${PROTOCOL_CODE})
+  endforeach()
 endif()
 
 add_definitions(-DAPPLICATION_ID="${APPLICATION_ID}")
@@ -112,6 +99,9 @@ add_definitions(-DAPPLICATION_ID="${APPLICATION_ID}")
 add_executable(${BINARY_NAME}
   "main.cc"
   "my_application.cc"
+  "wayland_loan.cc"
+  "wayland_pointer_lock.cc"
+  "wayland_raise.cc"
   "wayland_shortcuts_inhibit.cc"
   "bump_mouse.cc"
   "bump_mouse_x11.cc"
@@ -129,9 +119,8 @@ target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)
 target_link_libraries(${BINARY_NAME} PRIVATE ${CMAKE_DL_LIBS})
 # target_link_libraries(${BINARY_NAME} PRIVATE librustdesk)
 
-# Wayland support for keyboard shortcuts inhibit
-if(HAS_KEYBOARD_SHORTCUTS_INHIBIT)
-  target_compile_definitions(${BINARY_NAME} PRIVATE HAS_KEYBOARD_SHORTCUTS_INHIBIT)
+if(HAS_WAYLAND_PROTOCOLS)
+  target_compile_definitions(${BINARY_NAME} PRIVATE HAS_WAYLAND_PROTOCOLS)
   target_include_directories(${BINARY_NAME} PRIVATE ${WAYLAND_GENERATED_DIR})
   target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::WAYLAND_CLIENT)
 endif()

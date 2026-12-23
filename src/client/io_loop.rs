@@ -1024,7 +1024,8 @@ fn update_hint(terminal_id: i32) -> hbb_common::message_proto::TerminalResponse 
     // In lines that fit, because a terminal breaks a longer one in the middle of a word.
     const HINT: &str = "\x1b[1;33mThis computer has an older version of RustDesk. Update it only with\r\n\
         `sudo apt install ./FILE.deb`. In this terminal, `dpkg -i` ends itself halfway,\r\n\
-        and then nobody can connect until a restart.\x1b[0m\r\n";
+        and then nobody can connect until a restart.\r\n\
+        Just updated? Then that did not work: `sudo journalctl -u rustdesk` says why.\x1b[0m\r\n";
     let mut response = hbb_common::message_proto::TerminalResponse::new();
     response.set_data(TerminalData {
         terminal_id,
@@ -1293,7 +1294,6 @@ fn read_initial_clipboard(
         use crate::clipboard_file::unix_file_clip;
         let newest = crate::clipboard::newest_copy();
         let files = crate::clipboard::check_clipboard_files(&mut None, ClipboardSide::Client, false);
-        #[cfg(target_os = "macos")]
         let files = files.filter(|urls| !crate::clipboard::is_file_url_set_by_rustdesk(urls));
         if let Some(files) = files {
             match clipboard::platform::unix::serv_files::list_local_files(&files) {

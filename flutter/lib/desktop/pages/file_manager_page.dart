@@ -446,7 +446,10 @@ class FileButtons extends StatelessWidget {
         width: double.infinity,
         child: Wrap(
           textDirection: isLocal ? TextDirection.ltr : TextDirection.rtl,
-          alignment: WrapAlignment.spaceBetween,
+          // In languages from right to left the buttons stand beside "Send", so that the menu of the last one fits below it.
+          alignment: Directionality.of(context) == TextDirection.ltr
+              ? WrapAlignment.spaceBetween
+              : WrapAlignment.end,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Wrap(children: buttons),

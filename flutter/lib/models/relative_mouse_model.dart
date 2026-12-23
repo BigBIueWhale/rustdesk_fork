@@ -21,7 +21,6 @@ class RelativeMouseModel {
   final bool Function() keyboardPerm;
   final bool Function() isViewCamera;
   final String Function() peerVersion;
-  final String? Function() peerPlatform;
 
   final Map<String, dynamic> Function(Map<String, dynamic> msg) modify;
 
@@ -34,7 +33,6 @@ class RelativeMouseModel {
     required this.keyboardPerm,
     required this.isViewCamera,
     required this.peerVersion,
-    required this.peerPlatform,
     required this.modify,
     required this.getPointerInsideImage,
     required this.setPointerInsideImage,
@@ -42,8 +40,11 @@ class RelativeMouseModel {
 
   final RelativeMouseAccumulator _accumulator = RelativeMouseAccumulator();
 
-  // Native relative mouse mode support (macOS only)
-  // Uses CGAssociateMouseAndMouseCursorPosition to lock cursor and NSEvent monitor for raw delta.
+  // Native relative mouse mode support (macOS and Wayland)
+  // macOS uses CGAssociateMouseAndMouseCursorPosition to lock cursor and NSEvent monitor for raw delta,
+  // Wayland what wayland_pointer_lock.cc says. Windows and X11 put the pointer back into the middle instead.
+  static bool get _isNative =>
+      isMacOS || (isLinux && bind.mainCurrentIsWayland());
   static MethodChannel? _hostChannel;
   // The currently active model receiving native mouse delta events.
   // Note: Race condition between multiple sessions is not a concern here because
@@ -55,9 +56,8 @@ class RelativeMouseModel {
   static bool _hostChannelInitialized = false;
 
   /// Initialize the host channel for native relative mouse mode.
-  /// This should be called once when the app starts on macOS.
   static void initHostChannel() {
-    if (!isMacOS) return;
+    if (!_isNative) return;
     if (_hostChannelInitialized) return;
     _hostChannelInitialized = true;
 
@@ -65,9 +65,16 @@ class RelativeMouseModel {
     _hostChannel!.setMethodCallHandler((call) async {
       if (call.method == 'onMouseDelta') {
         final args = call.arguments as Map<dynamic, dynamic>;
-        final dx = args['dx'] as int;
-        final dy = args['dy'] as int;
+        final dx = args['dx'] as num;
+        final dy = args['dy'] as num;
         _activeNativeModel?._onNativeMouseDelta(dx, dy);
+      } else if (call.method == 'onMouseReleased') {
+        final model = _activeNativeModel;
+        if (model != null && model.enabled.value) {
+          model.setRelativeMouseMode(false);
+        }
+        // Nobody holds it now, whatever the session knew of it.
+        _activeNativeModel = null;
       }
       return null;
     });
@@ -75,8 +82,12 @@ class RelativeMouseModel {
 
   // TODO(perf): Consider routing native delta through RelativeMouseAccumulator/throttle
   // if high-polling mice (e.g. 1000Hz+) cause message flooding on the network.
-  void _onNativeMouseDelta(int dx, int dy) {
+  void _onNativeMouseDelta(num dx, num dy) {
     if (!enabled.value) return;
+    if (!isMacOS) {
+      sendRelativeMouseMove(dx.toDouble(), dy.toDouble());
+      return;
+    }
     // Send directly to remote without accumulator (native already provides integer deltas)
     _sendMouseMessageToSession({
       'type': 'move_relative',
@@ -86,7 +97,7 @@ class RelativeMouseModel {
   }
 
   Future<bool> _enableNativeRelativeMouseMode() async {
-    if (!isMacOS) return false;
+    if (!_isNative) return false;
     if (_hostChannel == null) {
       initHostChannel();
       if (_hostChannel == null) return false;
@@ -117,7 +128,6 @@ class RelativeMouseModel {
   }
 
   Future<void> _disableNativeRelativeMouseMode() async {
-    if (!isMacOS) return;
     if (_hostChannel == null) return;
 
     // Only the owning model should disable native mode to avoid
@@ -139,7 +149,7 @@ class RelativeMouseModel {
 
   // Whether native relative mouse mode is currently active for this model
   bool get _isNativeRelativeMouseModeActive =>
-      isMacOS && _activeNativeModel == this;
+      _activeNativeModel == this;
 
   // Pointer lock center in LOCAL widget coordinates (for delta calculation)
   Offset? _pointerLockCenterLocal;
@@ -163,6 +173,8 @@ class RelativeMouseModel {
   // A mode generation owns its deferred setup and window geometry.
   // Both a new enable and retirement invalidate earlier work.
   int _enableRequestId = 0;
+  // How many times the desktop was asked to hold the pointer and has not answered yet.
+  int _nativeRequests = 0;
 
   bool _isCurrentMode(int requestId, SessionID sessionId) =>
       !_disposed && _enableRequestId == requestId && getSessionId() == sessionId;
@@ -191,17 +203,6 @@ class RelativeMouseModel {
   VoidCallback? onDisabled;
 
   bool get isSupported {
-    // On Linux/Wayland, cursor warping is not supported, hide the option entirely.
-    if (isDesktop && isLinux && bind.mainCurrentIsWayland()) {
-      return false;
-    }
-    // Relative mouse mode is unsupported on remote Linux:
-    // 1. Long-press key events are unsupported.
-    // 2. The Wayland display server lacks cursor warping support.
-    final platform = peerPlatform();
-    if (platform == kPeerPlatformLinux) {
-      return false;
-    }
     final v = peerVersion();
     if (v.isEmpty) return false;
     return versionCmp(v, kMinVersionForRelativeMouseMode) >= 0;
@@ -317,8 +318,7 @@ class RelativeMouseModel {
     // Keep the shared pointer-in-image flag in sync.
     setPointerInsideImage(enter);
 
-    // macOS native mode: cursor is locked by CGAssociateMouseAndMouseCursorPosition,
-    // no need for recenter logic.
+    // Native mode: the cursor is locked, no need for recenter logic.
     if (_isNativeRelativeMouseModeActive) {
       return;
     }
@@ -412,22 +412,30 @@ class RelativeMouseModel {
         if (isDesktop) {
           final requestId = ++_enableRequestId;
           final sessionId = getSessionId();
-          if (isMacOS) {
-            // macOS: Use native relative mouse mode with CGAssociateMouseAndMouseCursorPosition
-            // This locks the cursor in place and provides raw delta via NSEvent monitor.
+          if (_isNative) {
+            // This locks the cursor in place and provides the movements of the mouse.
+            _nativeRequests++;
             _enableNativeRelativeMouseMode().then((success) {
+              _nativeRequests--;
               // Guard against stale callback: user may have toggled off relative mode
               // while the async enable was in progress.
               if (!_isCurrentMode(requestId, sessionId)) {
+                // The pointer is held all the same, and no session would let it go. A newer request decides for itself.
+                if (success && _nativeRequests == 0 && !enabled.value) {
+                  _disableNativeRelativeMouseMode();
+                }
                 return;
               }
               if (success) {
                 _completeEnableRelativeMouseMode();
               }
+              if (!success && !isMacOS) {
+                showToast(translate('rel-mouse-lock-failed-tip'));
+              }
               // Note: _enableNativeRelativeMouseMode already handles its own cleanup on failure
             });
           } else {
-            // Windows/Linux: Use Flutter-based cursor recenter approach
+            // Windows/X11: Use Flutter-based cursor recenter approach
             if (!getPointerInsideImage()) {
               _releaseCursorClip();
             }
@@ -474,9 +482,8 @@ class RelativeMouseModel {
 
       // Desktop only: cursor manipulation
       if (isDesktop) {
-        if (isMacOS) {
-          // macOS: Disable native relative mouse mode
-          // This already calls CGAssociateMouseAndMouseCursorPosition(1) to re-associate mouse
+        if (isMacOS || _isNativeRelativeMouseModeActive) {
+          // macOS: this already calls CGAssociateMouseAndMouseCursorPosition(1) to re-associate mouse
           _disableNativeRelativeMouseMode();
         } else {
           _releaseCursorClip();
@@ -527,7 +534,7 @@ class RelativeMouseModel {
   bool handleRelativeMouseMove(Offset localPosition) {
     if (!enabled.value) return false;
 
-    // macOS: Native mode handles delta via callback, skip Flutter-based handling.
+    // Native mode handles delta via callback, skip Flutter-based handling.
     if (_isNativeRelativeMouseModeActive) {
       return true;
     }
@@ -922,6 +929,7 @@ class RelativeMouseModel {
     if (!isDesktop) return;
 
     setPointerInsideImage(true);
+    if (_isNativeRelativeMouseModeActive && !isMacOS) return;
 
     final needsCenter =
         _pointerLockCenterLocal == null || _pointerLockCenterScreen == null;
@@ -1057,9 +1065,8 @@ class RelativeMouseModel {
       expectedSessionId: expectedSessionId,
     );
 
-    // macOS: Disable native relative mouse mode
-    // This already calls CGAssociateMouseAndMouseCursorPosition(1) to re-associate mouse
-    if (isMacOS) {
+    // macOS: this already calls CGAssociateMouseAndMouseCursorPosition(1) to re-associate mouse
+    if (isMacOS || _isNativeRelativeMouseModeActive) {
       _disableNativeRelativeMouseMode();
     } else {
       _releaseCursorClip();

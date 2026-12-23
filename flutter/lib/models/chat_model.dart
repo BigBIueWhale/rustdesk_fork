@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/desktop/widgets/unasked_window.dart';
 import 'package:flutter_hbb/mobile/pages/home_page.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -59,6 +60,8 @@ class MessageBody {
   static const maxTextCodeUnits = 256 * 1024;
 
   ChatUser chatUser;
+  // What is written to him and not sent yet, while another conversation is selected.
+  String draft = '';
   final List<ChatMessage> _chatMessages = [];
   late final List<ChatMessage> chatMessages = UnmodifiableListView(_chatMessages);
   int _textCodeUnits = 0;
@@ -152,7 +155,11 @@ class ChatModel with ChangeNotifier {
 
   MessageKey get currentKey => _currentKey;
 
-  bool get isShowCMSidePage => _isShowCMSidePage;
+  bool get isShowCMSidePage => _isShowCMSidePage || cmSidePageStays;
+
+  /// On Wayland no window can move itself, and one that grows may reach past the edge of the screen. So the window of the incoming
+  /// sessions has room for the side page from the start.
+  static bool cmSidePageStays = false;
 
   void setOverlayState(BlockableOverlayState blockableOverlayState) {
     if (_disposed ||
@@ -314,8 +321,8 @@ class ChatModel with ChangeNotifier {
   showChatPage(MessageKey key, {bool takeFocus = true}) async {
     if (isDesktop) {
       if (isConnManager) {
-        if (!_isShowCMSidePage) {
-          await toggleCMChatPage(key);
+        if (!isShowCMSidePage) {
+          await toggleCMChatPage(key, takeFocus: takeFocus);
         }
       } else {
         if (_isChatOverlayHide()) {
@@ -331,11 +338,11 @@ class ChatModel with ChangeNotifier {
     }
   }
 
-  toggleCMChatPage(MessageKey key) async {
-    if (gFFI.chatModel.currentKey != key) {
-      gFFI.chatModel.changeCurrentKey(key);
+  toggleCMChatPage(MessageKey key, {bool takeFocus = true}) async {
+    if (currentKey != key) {
+      changeCurrentKey(key);
     }
-    await toggleCMSidePage();
+    await toggleCMSidePage(takeFocus: takeFocus);
   }
 
   toggleCMFilePage() async {
@@ -343,33 +350,44 @@ class ChatModel with ChangeNotifier {
   }
 
   var _togglingCMSidePage = false; // protect order for await
-  toggleCMSidePage() async {
+  toggleCMSidePage({bool takeFocus = true}) async {
     if (_togglingCMSidePage) return false;
     _togglingCMSidePage = true;
     try {
-      final show = !_isShowCMSidePage;
+      final show = !_isShowCMSidePage || cmSidePageStays;
       if (!show) _cancelChatInputFocus();
       final server = show ? parent.target?.serverModel : null;
       final currentSelectedTab = server?.tabController.state.value.selectedTabInfo;
       final client = server?.clients.firstWhereOrNull(
           (client) => client.id.toString() == currentSelectedTab?.key);
-      await windowManager.show();
-      await windowManager.setSizeAlignment(
-          show
-              ? kConnectionManagerWindowSizeOpenChat
-              : kConnectionManagerWindowSizeClosedChat,
-          Alignment.topRight);
+      if (takeFocus) await windowManager.show();
+      if (!cmSidePageStays) {
+        await windowManager.setSizeAlignment(
+            show
+                ? kConnectionManagerWindowSizeOpenChat
+                : kConnectionManagerWindowSizeClosedChat,
+            Alignment.topRight);
+      }
       _isShowCMSidePage = show;
       if (show) {
         if (client != null) {
           client.unreadChatMessageCount.value = 0;
         }
-        requestChatInputFocus();
+        if (takeFocus) requestChatInputFocus();
       }
       notifyListeners();
     } finally {
       _togglingCMSidePage = false;
     }
+  }
+
+  /// The field is the same for all conversations, but a draft must not go to somebody else.
+  void _select(MessageKey key) {
+    if (key != _currentKey) {
+      _messages[_currentKey]?.draft = textController.text;
+      textController.text = _messages[key]?.draft ?? '';
+    }
+    _currentKey = key;
   }
 
   changeCurrentKey(MessageKey key) {
@@ -389,7 +407,7 @@ class ChatModel with ChangeNotifier {
     if (peerName != null && peerName.isNotEmpty) {
       body.chatUser.firstName = peerName;
     }
-    _currentKey = key;
+    _select(key);
     notifyListeners();
     mobileClearClientUnread(key.connId);
   }
@@ -432,6 +450,9 @@ class ChatModel with ChangeNotifier {
     if (desktopType == DesktopType.cm) {
       await showCmWindow();
       if (!isCurrent()) return;
+      // Before it gets its size for the chat: Windows does not change that of a minimized window.
+      await unaskedWindow.show(mayTakeKeyboard: false);
+      if (!isCurrent()) return;
     }
 
     final messagekey = MessageKey(peerId, id);
@@ -441,9 +462,9 @@ class ChatModel with ChangeNotifier {
       showChatIconOverlay();
     }
     // The user may be typing into another tab or program. A host must not draw these keys to itself, so its
-    // message opens the chat in its own tab only, and neither the window nor the tab nor the focus changes.
-    await showChatPage(messagekey,
-        takeFocus: !isDesktop || id != clientModeID);
+    // message opens the chat in its own tab only, and neither the window nor the tab nor the focus changes. A viewer
+    // must not draw the owner's keys to itself either: his window comes forward, but the field waits for his click.
+    await showChatPage(messagekey, takeFocus: !isDesktop);
     if (!isCurrent()) return;
     late final ChatUser chatUser;
     if (id == clientModeID) {
@@ -470,7 +491,6 @@ class ChatModel with ChangeNotifier {
         return;
       }
       if (isDesktop) {
-        windowOnTop(null);
         // disable auto jumpTo other tab when hasFocus, and mark unread message
         final currentSelectedTab =
             session.serverModel.tabController.state.value.selectedTabInfo;
@@ -493,7 +513,7 @@ class ChatModel with ChangeNotifier {
         ChatMessage(text: text, user: chatUser, createdAt: DateTime.now()));
     if (id == clientModeID || _currentKey.peerId.isEmpty) {
       // client or invalid
-      _currentKey = messagekey;
+      _select(messagekey);
       mobileClearClientUnread(messagekey.connId);
     }
     latestReceivedKey = messagekey;

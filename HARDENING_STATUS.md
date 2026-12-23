@@ -65,8 +65,8 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
   restart of the service: none was refused
 - the chat in both directions with long, Hebrew and multi-line messages, copying out of it, and the restart from the viewer
 - the update from the published `hardened.1` and `.5`, also in the RustDesk terminal: the connection was back after 5 to 10 seconds, and the
-  former passwords went on opening the desktop of their accounts. With the power cut from 0.05 seconds after the start of the unpacking on, the
-  old or the new version ran after the boot.
+  former passwords went on opening the desktop of their accounts. With the power cut at a dozen points of it, also while `hardened.5` had deleted its own
+  service, the old or the new version ran after the boot, and one command finished the update.
 
 A Windows 11 and a Debian 12 computer, each controlling the other:
 
@@ -111,6 +111,9 @@ A Windows 11 and a Debian 12 computer, each controlling the other:
   and a viewer could connect. The log says how many visitors it left out, and keeps what was written before.
 - a package that Windows Installer takes for older than the installed files: it reports success and removes the program. Setup notices that and
   installs once more.
+- an update of the MSI, good or failing, while another program has the service open, as the window "Services" does: the service stays, and after a
+  failure the version before runs again with all its files and its firewall rule. Before, Windows deleted the service then, and nobody could
+  connect any more.
 
 What was found there and is still wrong:
 
@@ -166,6 +169,19 @@ directions.
   the new password, never one that counts as both, and logins do not wait while an account removes its own. (tested)
 - After `apt purge` of `hardened.1` to `.6`, the former password stays in the settings of the accounts, where it opens nothing. Nobody notices if the
   owner then sets the same one. The guide says that he should not.
+- If the server process of a desktop on Linux fails three times in a row, hangs twice, or the service itself crashes three times, the next server runs
+  without this desktop, as the same user and with the same password: the terminal and the files work, the picture does not, and the viewer says so.
+  When nobody has been connected for ten minutes and no terminal is open, not even one without its viewer, the desktop is tried again. Each failure
+  doubles this time, up to a day, until the desktop has worked for five minutes or another session comes to the screen: nobody can connect for some
+  seconds while a server ends at the desktop, and for a minute while one hangs there. (used on Debian 12 and, at the login screen of GDM on Wayland,
+  on Ubuntu 24.04, both also with the password of `hardened.5`)
+- An update on Linux that does not serve gives its place back to the version before it. Before the new service opens anything for others, it logs
+  in to a server process of its own with the stored password. If that has not worked after five minutes, because the program ends, hangs, refuses the
+  password, does not find it or cannot open its port, the former version comes back with its settings. So it does if a power cut has left
+  half of the new files. Once the login has worked, nothing leads back, whatever crashes later. No other account can reach the
+  service before, so none can cause a way back, except by taking all memory or processor time for five minutes. The start page, a message in the
+  viewer and the log say what happened. (used on Debian 12 with ten kinds of faulty versions, from `hardened.1`, `.5` and `.7`, with the power cut
+  at many points of the update and of the way back, a full disk, 3 % of one processor, and two updates in a row; from `.5` and `.7` also on Ubuntu 24.04, from `.7` on 26.04)
 - The old version ends everything in its RustDesk terminal when it is updated. If `apt` runs there, the new package starts the
   same command once more outside of it before anything has changed. `dpkg -i` cannot do that, nor can `apt` without `apt-utils`:
   then nobody can connect until a restart. The viewer says so in every terminal that it opens on such a computer. (used on
@@ -206,6 +222,11 @@ directions.
 
 **Open.**
 
+- An update on Linux that has let its owner log in once stays, also if it fails with the first picture or expects another value for the same
+  password. Without systemd there is no way back at all. On Windows only the setup program has one, for `hardened.1` to `.6`, and on macOS
+  there is none.
+- When `hardened.1` or `.5` has come back, it cannot say so itself. The log does, and a line that a new viewer puts into each terminal (compiled). Do not run `apt autoremove` then: it
+  removes libraries that only the old version needs.
 - On macOS, any local account can occupy two sockets of the service (`run_service_ipc` in `src/ipc.rs`) and so delay a
   change of the password. The account has to be checked before a place is taken, as on Linux.
 - If the disk is full when the second copy of a new password is written, there is none until the next start.
@@ -298,8 +319,10 @@ control only. (tested on Linux; read elsewhere)
   seconds; elsewhere tested or compiled)
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
-- The window that shows the incoming sessions opens in the taskbar. It covers nothing and does not take the keyboard; a message
-  or a call brings it to the front.
+- The window that shows the incoming sessions opens in the taskbar. It covers nothing and does not take the keyboard. A message
+  or a call brings it to the front. Desktops of Linux may give it the keyboard with that, so there a message only marks its icon.
+  In either case nothing in it takes keys until its owner clicks into it or comes back to it: what he types into another program,
+  perhaps a password, never goes to the viewer. (tested; used with Plasma 6.6 on Wayland and with Xfce)
 - While the network is away, the viewer tries to connect twice in a second, and more and more seldom after a minute, down to
   every 15 seconds after half an hour. (read) All connections of a tunnel together make three mistakes if the password was
   changed, or some more if a round trip takes longer than half a second. (three: tested) So do all programs that use a tunnel at
@@ -626,9 +649,16 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - Wayland with Plasma 6: the same, at SDDM's login screen on Wayland and on X11, also when accounts are switched and after a logout or restart
   from Plasma's own menu, with sound, and without a question to anybody at the computer. (used with Kubuntu 26.04, KWin 6.6, in a virtual machine)
 - KWin keeps a changed resolution for good. If the desktop or the computer ends during a session, the monitor gets its own one back at the next login,
-  with its refresh rate. Another monitor, or one that somebody has set since, is left alone. (tested)
+  with its refresh rate. (used: a logout and a power cut in the middle of a session) Another monitor, or one that somebody has set since, is left
+  alone. (tested)
 - A viewer on Wayland: typing with an English, a German and a Hebrew layout, AltGr, dead keys, a held key, the shortcuts of the desktop, full
-  screen, and text, pictures and folders in both directions. What is typed at the viewer's own lock screen stays there. (used with Plasma 6.6)
+  screen, a turned monitor at 150 %, a call, and text, pictures and folders in both directions. What is typed at the viewer's own lock screen stays
+  there. (used with Plasma 6.6)
+- The relative mouse of a viewer on Wayland: the desktop holds the pointer in place and tells how the mouse moves. Ctrl+Alt frees it, also when
+  the host hangs, and it is free when the viewer dies. It works towards Linux computers too, from every viewer. (used with Plasma 6.6, towards
+  and from X11)
+- When the viewer itself hangs on Wayland, the desktop gets the pointer and its own shortcuts back after about five seconds. (used with Plasma 6.6,
+  with a main thread that was halted) If its whole process is halted, it keeps both.
 - "Restart remote device" restarts at once, also when a program with an unsaved document holds the shutdown up. The service does it. If the
   computer is still there after 90 seconds, the viewer says so. (used on Wayland; on X11 the part of the service was tried)
 - Only an update by `apt` or `dpkg` is not cut off: the restart waits for it, ten minutes at most, and the viewer says so. (used on Wayland)
@@ -647,8 +677,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   the viewer and the log say which card, driver and format it was.
 - Wayland, not tried yet: Plasma 6.3 of Debian 13, Plasma's own login manager, and other desktops than GNOME and Plasma. Changing the resolution
   is built for these two only.
-- A viewer on Wayland, not tried yet: GNOME since the keyboard works there, the pointer in a window on a scaled monitor, a call. The relative mouse
-  is not offered, because no program may move the pointer on Wayland.
+- A viewer on Wayland, not tried yet: GNOME since the keyboard works there, and the relative mouse towards Windows.
 - Plasma lets a real computer sleep after 15 minutes without a user, also on mains power, and GNOME does so in some distributions. Nobody can
   connect then. The owner has to switch it off once; the guide says how. (read)
 - "Show my cursor" draws the pointer on a Linux computer without the name beside it, if neither Courier New nor Arial is installed.

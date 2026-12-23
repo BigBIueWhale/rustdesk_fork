@@ -219,6 +219,11 @@ int main() {
         messenger->handler->user_data);
   }
 
+  // Flutter may have made the call in the middle of drawing, where no window may change.
+  passed &= check(messenger->response == nullptr,
+                  "call was handled before its turn in the main loop");
+  while (g_main_context_iteration(nullptr, FALSE)) {
+  }
   passed &= check(messenger->response != nullptr,
                   "destroyed-window call did not receive a response");
   g_autoptr(FlMethodResponse) response = nullptr;

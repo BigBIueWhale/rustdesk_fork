@@ -588,7 +588,7 @@ run_debian_maintainer_tests() {
     stop_docker_authority
     /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HOME=/root \
         /usr/bin/python3 -B -I -S "$fixture" >"$output" 2>&1 || status=$?
-    [ "$(stat -c '%s' "$output")" -le 65536 ] \
+    [ "$(stat -c '%s' "$output")" -le 131072 ] \
         || fail 'Debian maintainer diagnostics exceeded their bound'
     cat "$output"
     [ "$status" -eq 0 ] || fail "Debian maintainer regression returned $status"

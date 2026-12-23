@@ -126,6 +126,10 @@ public class WindowManagerPlugin: NSObject, FlutterPlugin {
             windowManager.showMinimized()
             result(true)
             break
+        case "showUnasked":
+            windowManager.showUnasked()
+            result(true)
+            break
         case "restore":
             windowManager.restore()
             result(true)

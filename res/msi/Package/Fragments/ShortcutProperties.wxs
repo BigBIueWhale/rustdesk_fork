@@ -23,26 +23,21 @@
 			<RegistrySearch Id="CreateDesktopShortcutsSearch" Root="HKCR" Key="$(var.RegKeyRoot)" Name="DESKTOPSHORTCUTS" Type="raw" />
 		</Property>
 
-		<!-- Component that persists the property values to the registry so they are available during an upgrade/modify -->
+		<!-- What is chosen, for the next update. One component writes both values: an update installs its components first and
+				 then removes those that only the version before has, with their values. -->
+		<Property Id="StartMenuShortcutsChoice" Value="1" />
+		<Property Id="DesktopShortcutsChoice" Value="1" />
+		<SetProperty Id="StartMenuShortcutsChoice" Value="0" After="CostFinalize" Sequence="execute" Condition="NOT (STARTMENUSHORTCUTS = 1 OR STARTMENUSHORTCUTS = &quot;Y&quot; OR STARTMENUSHORTCUTS = &quot;y&quot;)" />
+		<SetProperty Id="DesktopShortcutsChoice" Value="0" After="CostFinalize" Sequence="execute" Condition="NOT (DESKTOPSHORTCUTS = 1 OR DESKTOPSHORTCUTS = &quot;Y&quot; OR DESKTOPSHORTCUTS = &quot;y&quot;)" />
 		<DirectoryRef Id="App.InstallFolder">
-			<Component Id="Product.Registry.PersistedStartMenuShortcutProperties1" Guid="EA22F148-55B9-54BC-8C69-239AC706CFC1" Condition="STARTMENUSHORTCUTS = 1 OR STARTMENUSHORTCUTS = &quot;Y&quot; OR STARTMENUSHORTCUTS = &quot;y&quot;">
+			<Component Id="Product.Registry.PersistedStartMenuShortcutProperties" Guid="EA22F148-55B9-54BC-8C69-239AC706CFC1">
 				<RegistryKey Root="HKCR" Key="$(var.RegKeyRoot)">
-					<RegistryValue Type="string" Name="STARTMENUSHORTCUTS" Value="1" KeyPath="yes" />
+					<RegistryValue Type="string" Name="STARTMENUSHORTCUTS" Value="[StartMenuShortcutsChoice]" KeyPath="yes" />
 				</RegistryKey>
 			</Component>
-			<Component Id="Product.Registry.PersistedStartMenuShortcutProperties0" Guid="637805C2-3889-5D92-A085-48D5244634FD"  Condition="NOT (STARTMENUSHORTCUTS = 1 OR STARTMENUSHORTCUTS = &quot;Y&quot; OR STARTMENUSHORTCUTS = &quot;y&quot;)">
+			<Component Id="Product.Registry.PersistedDesktopShortcutProperties" Guid="9455D28D-6A0A-5F05-AD94-41D915FDFD9B">
 				<RegistryKey Root="HKCR" Key="$(var.RegKeyRoot)">
-					<RegistryValue Type="string" Name="STARTMENUSHORTCUTS" Value="0" KeyPath="yes" />
-				</RegistryKey>
-			</Component>
-			<Component Id="Product.Registry.PersistedDesktopShortcutProperties1" Guid="9455D28D-6A0A-5F05-AD94-41D915FDFD9B" Condition="DESKTOPSHORTCUTS = 1 OR DESKTOPSHORTCUTS = &quot;Y&quot; OR DESKTOPSHORTCUTS = &quot;y&quot;">
-				<RegistryKey Root="HKCR" Key="$(var.RegKeyRoot)">
-					<RegistryValue Type="string" Name="DESKTOPSHORTCUTS" Value="1" />
-				</RegistryKey>
-			</Component>
-			<Component Id="Product.Registry.PersistedDesktopShortcutProperties0" Guid="22C369D3-24AF-5A4E-8051-F07688726654" Condition="NOT (DESKTOPSHORTCUTS = 1 OR DESKTOPSHORTCUTS = &quot;Y&quot; OR DESKTOPSHORTCUTS = &quot;y&quot;)">
-				<RegistryKey Root="HKCR" Key="$(var.RegKeyRoot)">
-					<RegistryValue Type="string" Name="DESKTOPSHORTCUTS" Value="0" />
+					<RegistryValue Type="string" Name="DESKTOPSHORTCUTS" Value="[DesktopShortcutsChoice]" KeyPath="yes" />
 				</RegistryKey>
 			</Component>
 		</DirectoryRef>

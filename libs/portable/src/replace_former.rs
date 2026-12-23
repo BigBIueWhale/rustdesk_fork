@@ -12,7 +12,7 @@
 //! former release is installed again then, without its files. So before anything is deleted that could still help, all
 //! that was done before has to be on the disk.
 
-use super::{reachable::*, viewer::USUAL_PORT, win::*};
+use super::{held_files::wait_until_files_are_free, reachable::*, viewer::USUAL_PORT, win::*};
 use crate::{pending, InstallerPackage, FINISH_UPDATE_ARG, INSTALLER_MSI_NAME};
 use std::{
     fs::{self, File},
@@ -494,7 +494,7 @@ impl Update {
                 wait_for_free_files(&former.folder, true)?;
             } else {
                 wait_for_windows_installer(INSTALLER_PATIENCE)?;
-                pending::wait_until_files_are_free(&former.folder, INSTALLER_PATIENCE)?;
+                wait_until_files_are_free(&former.folder, INSTALLER_PATIENCE)?;
             }
             if former.number < 6 {
                 self.copy_former_settings()?;
@@ -551,7 +551,7 @@ impl Update {
             }
             return self.msiexec(&format!("{install} REINSTALL=ALL"));
         }
-        pending::forget(&former.folder)?;
+        self.attempt(pending::forget(&former.folder));
         keep_service_at_removal(FIRST_RELEASES)?;
         // hardened.5 cannot be removed if its service needs more than a second to stop.
         end_program(&former.folder);

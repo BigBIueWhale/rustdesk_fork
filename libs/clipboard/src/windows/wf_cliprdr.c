@@ -1105,8 +1105,19 @@ static const CliprdrPasteVtbl cliprdr_paste_vtbl = {
 	CliprdrPaste_QueryInterface, CliprdrPaste_AddRef,		  CliprdrPaste_Release,		CliprdrPaste_SetAsyncMode,
 	CliprdrPaste_GetAsyncMode,	 CliprdrPaste_StartOperation, CliprdrPaste_InOperation, CliprdrPaste_EndOperation};
 
-/* The content of one file for the shell. It skips a file that comes without a medium. An error would end the whole paste, and
- * the shell says nothing then. */
+/* The content of one file for the shell. What the Explorer of Windows 11 (build 26100) does if a file cannot be had, as seen with a
+ * data object that gives one of these answers for one file of many:
+ *
+ *   GetData: S_OK with TYMED_NULL       it goes on with the others, and an older file with this name stays
+ *   GetData: S_FALSE with TYMED_NULL    the same with IDataObjectAsyncCapability; without it, the paste stops
+ *   GetData: an error (seven tried)     the paste stops without a word
+ *   GetData: TYMED_ISTREAM and NULL     the Explorer crashes
+ *   Read: ERROR_CANCELLED               it removes what it has of the file and goes on. An older file is lost, because it is
+ *                                       emptied after GetData, before the first Seek
+ *   Read: 0x80270022                    the paste stops without a word
+ *   Read: another error (five tried)    the paste stops with a message that does not name the file
+ *
+ * EndOperation comes after the first two and after ERROR_CANCELLED. With the errors that was not looked at. */
 static HRESULT cliprdr_paste_file(CliprdrDataObject *instance, LONG index, STGMEDIUM *pMedium)
 {
 	CliprdrStream *stream;

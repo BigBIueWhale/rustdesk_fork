@@ -149,6 +149,11 @@ impl VideoDelivery {
         !answer.from_client && self.pacer.answer(answer.time, Instant::now())
     }
 
+    /// When something else that takes long was on the line for the last time, such as a part of a clip.
+    pub(super) fn last_other_data(&self) -> Option<Instant> {
+        self.pacer.last_other_data(Instant::now())
+    }
+
     /// How much of the line the pictures take, see `FramePacer`. It takes the interval from the caller, who holds the lock of
     /// the rate control.
     pub(super) fn load(&self, interval: Duration) -> f32 {

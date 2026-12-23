@@ -509,6 +509,19 @@ impl VideoQoS {
         }
     }
 
+    /// The answer to a probe had to wait for a clip or a file of ours, so its delay says nothing about the network. How many pictures
+    /// go beside that is decided by how fast they arrive (`FramePacer`), so a rate that was low before may rise.
+    pub fn user_delay_beside_other_data(&mut self, id: i32) {
+        let sending_fps = self.fps.min(self.highest_fps());
+        if let Some(user) = self.users.get_mut(&id) {
+            user.delay.pending_delay = None;
+            let previous = user.delay.fps.unwrap_or(INIT_FPS);
+            let more = if sending_fps < previous { 0 } else { 1 };
+            user.delay.fps = Some((previous + more).clamp(MIN_FPS, user.requested_fps().clamp(MIN_FPS, MAX_FPS)));
+            self.adjust_fps();
+        }
+    }
+
     pub fn user_delay_response_elapsed(&mut self, id: i32, elapsed: u128) {
         if let Some(user) = self.users.get_mut(&id) {
             user.delay.pending_delay = (elapsed > 2000)
@@ -1868,6 +1881,31 @@ mod tests {
         println!("VIDEO_QOS_CONGESTION=complete kind=quality-floor cases={} failures={failures}", quality_outcomes.len());
         assert_eq!(failures, 0,
             "a changed bitrate floor cannot increase quality during continued congestion");
+    }
+
+    /// On a line of 4 Mbit/s a part of a clip takes 0.13 seconds, and each probe behind it as much longer.
+    #[test]
+    fn a_probe_beside_a_paste_does_not_lower_the_rate() {
+        let mut qos = healthy_controller();
+        for _ in 0..20 {
+            qos.user_delay_beside_other_data(7);
+        }
+        assert_eq!(qos.fps(), FPS);
+        // The network itself becomes slow, and then the paste begins.
+        for _ in 0..5 {
+            qos.user_network_delay(7, 600);
+        }
+        let low = qos.fps();
+        assert!(low < 12, "{low}");
+        for _ in 0..FPS {
+            qos.user_delay_beside_other_data(7);
+        }
+        assert_eq!(qos.fps(), FPS, "the pacer lets no more go than arrive in time");
+        // After the paste it judges again.
+        for _ in 0..5 {
+            qos.user_network_delay(7, 600);
+        }
+        assert!(qos.fps() < 12, "{}", qos.fps());
     }
 
     #[test]

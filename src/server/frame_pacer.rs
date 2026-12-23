@@ -157,6 +157,8 @@ pub(super) struct FramePacer {
     rest: Option<Rest>,
     next_rest: Option<Instant>,
     other_data: OtherData,
+    /// When the last of it had arrived.
+    other_data_until: Option<Instant>,
     /// A frame that was sent before this may have waited for other data, or for the end of a pause.
     held_up_until: Option<Instant>,
     last_receipt: Option<Instant>,
@@ -191,6 +193,7 @@ impl Default for FramePacer {
             rest: None,
             next_rest: None,
             other_data: OtherData::None,
+            other_data_until: None,
             held_up_until: None,
             last_receipt: None,
             late_since: None,
@@ -240,6 +243,14 @@ impl FramePacer {
     /// Something else goes to the viewer that takes the line longer than a key or a probe does.
     pub(super) fn sends_other_data(&mut self) {
         self.other_data = OtherData::Sent;
+    }
+
+    /// When something else was on the line for the last time.
+    pub(super) fn last_other_data(&self, now: Instant) -> Option<Instant> {
+        match self.other_data {
+            OtherData::None => self.other_data_until,
+            OtherData::Sent | OtherData::Asked => Some(now),
+        }
     }
 
     /// A frame goes to the writer now. If this returns a number, a `TestDelay` with it as `time` has to go before.
@@ -404,6 +415,7 @@ impl FramePacer {
             // This was no measurement. If more has gone since the question, the next one asks for that.
             if self.other_data == OtherData::Asked {
                 self.other_data = OtherData::None;
+                self.other_data_until = Some(now);
                 self.held_up_until = Some(now);
                 if self.way == Way::Asked {
                     self.way = Way::Unknown;

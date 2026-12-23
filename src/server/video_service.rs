@@ -55,7 +55,7 @@ use hbb_common::{anyhow::anyhow, config};
 // valid on Windows (the deleted portable_service.rs used `scrap::Capturer` there too).
 use scrap::Capturer;
 use scrap::{
-    codec::{Decoder, Encoder, EncoderCfg},
+    codec::{Decoder, Encoder, EncoderCfg, Part},
     record::RecorderContext,
     vpxcodec::{VpxEncoderConfig, VpxVideoCodecId},
     CodecFormat, Display, EncodeInput, EncodeYuvFormat, ImageFormat, ImageRgb,
@@ -76,7 +76,7 @@ pub const OPTION_REFRESH: &'static str = "refresh";
 pub const OPTION_KEY_FRAME: &'static str = "key-frame";
 /// A key frame for one viewer is a large frame for all of them.
 const KEY_FRAME_INTERVAL: Duration = Duration::from_secs(1);
-/// Between two steps of a wheel, or two letters, a picture does not rest.
+/// Between two steps of a wheel, or two letters, the screen does not rest.
 const REST: Duration = Duration::from_millis(300);
 
 const MAX_VIDEO_FRAME_ACK_CONTROLLERS: usize = 64;
@@ -1542,6 +1542,11 @@ fn run(
                     if let Some(trace) = presentation_trace.as_ref() {
                         trace.trace_yuv(display_idx, ms, &yuv_format, &frame);
                     }
+                    // Something small can move all the time beside a text that rests.
+                    let frame = match (part_that_is_due(&encoder, &mut next_part, false, ms), frame) {
+                        (Some(part), EncodeInput::YUV(yuv)) => EncodeInput::Resting(yuv, part),
+                        (_, frame) => frame,
+                    };
                     let ControlFlow::Continue(encoded) = handle_one_frame(
                         display_idx,
                         &sp,
@@ -1559,7 +1564,7 @@ fn run(
                     )? else {
                         return Ok(());
                     };
-                    frame_pending = !encoded;
+                    frame_pending = !encoded || encoder.is_behind();
                     changed_at = Instant::now();
                     activity.on_frame();
                 }
@@ -1585,11 +1590,8 @@ fn run(
                     }
                     try_gdi += 1;
                 }
-                let part = (Instant::now() >= next_part.max(changed_at + REST))
-                    .then(|| VIDEO_QOS.lock().unwrap().part())
-                    .filter(|part| encoder.is_unfinished(part.quality));
+                let part = part_that_is_due(&encoder, &mut next_part, changed_at.elapsed() >= REST, ms);
                 if !yuv.is_empty() && (frame_pending || part.is_some()) {
-                    next_part = Instant::now() + 2 * video_qos::PART_TAKES;
                     // Capture equality does not imply delivery: an encoder may
                     // have dropped the last changed frame. Retry the retained
                     // latest pixels at the normal cadence until output exists.
@@ -1613,7 +1615,7 @@ fn run(
                     )? else {
                         return Ok(());
                     };
-                    frame_pending = !encoded;
+                    frame_pending = !encoded || encoder.is_behind();
                     // A part shows nothing new.
                     if part.is_none() {
                         activity.on_frame();
@@ -1944,6 +1946,18 @@ fn check_privacy_mode_changed(
         return Ok(ControlFlow::Break(()));
     }
     Ok(ControlFlow::Continue(()))
+}
+
+/// Something that rests is coarser than it could be, and the line has been free for a moment since the last part.
+fn part_that_is_due(encoder: &Encoder, next: &mut Instant, is_still: bool, ms: i64) -> Option<Part> {
+    if Instant::now() < *next {
+        return None;
+    }
+    let part = VIDEO_QOS.lock().unwrap().part(is_still);
+    encoder.is_unfinished(&part, ms).then(|| {
+        *next = Instant::now() + 2 * video_qos::PART_TAKES;
+        part
+    })
 }
 
 /// Continues with whether a frame was encoded and handed to the recording and to the current

@@ -341,10 +341,13 @@ impl FramePacer {
         is_known.then(|| Duration::from_secs_f64(self.beyond * bytes as f64 / self.bytes))
     }
 
-    /// How many bytes the line carries in a second, rather too few than too many. Beside a paste that is what both have taken lately.
+    /// How many bytes the line carries in a second, rather too few than too many. Beside a paste that is what both have taken lately, if
+    /// it has gone on for so long: a short clip fills no line.
     pub(super) fn bytes_per_second(&self, now: Instant) -> Option<f32> {
         if self.is_beside_other_data() {
-            return Some(self.went_lately(now).iter().sum::<usize>() as f32 / SHARE_OVER.as_secs_f32());
+            let begun = self.other_data_went.front().map_or(false, |(sent, _)| *sent + SHARE_OVER * 3 / 4 <= now);
+            let goes_on = self.other_data_went.back().map_or(false, |(sent, _)| now < *sent + SHARE_OVER / 4);
+            return (begun && goes_on).then(|| self.went_lately(now).iter().sum::<usize>() as f32 / SHARE_OVER.as_secs_f32());
         }
         const MANY: usize = 1_000_000;
         self.time_for(MANY, now).map(|time| MANY as f32 / time.as_secs_f32().max(0.001))

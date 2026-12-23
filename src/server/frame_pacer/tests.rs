@@ -1011,6 +1011,7 @@ fn the_time_for_so_many_bytes_is_known_on_a_line_that_is_not_full() {
     assert!((650_000.0..840_000.0).contains(&alone), "20 KB in 24 ms: {alone}");
     exchange.pacer.sends_other_data(65_536, exchange.now);
     assert_eq!(exchange.pacer.time_for(20_000, exchange.now), None, "a paste takes a part of it");
+    assert_eq!(exchange.pacer.bytes_per_second(exchange.now), None, "a short clip says nothing");
     // It has filled the line for a while.
     for _ in 0..30 {
         exchange.now += ms(100);
@@ -1018,6 +1019,9 @@ fn the_time_for_so_many_bytes_is_known_on_a_line_that_is_not_full() {
     }
     let beside = exchange.pacer.bytes_per_second(exchange.now).unwrap();
     assert!((600_000.0..700_000.0).contains(&beside), "65 KB in 100 ms: {beside}");
+    // It is over, and the pictures alone have not shown yet how fast the line is.
+    assert_eq!(exchange.pacer.bytes_per_second(exchange.now + ms(600)), None);
+    assert_eq!(exchange.pacer.bytes_per_second(exchange.now + ms(5_000)), None);
 }
 
 #[test]

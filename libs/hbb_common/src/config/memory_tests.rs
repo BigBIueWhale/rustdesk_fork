@@ -25,6 +25,32 @@ fn installed_settings() -> Vec<(PathBuf, String)> {
     files
 }
 
+fn chosen_proxy_now() -> Result<Option<crate::proxy::Proxy>, crate::proxy::ProxyError> {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(chosen_proxy())
+}
+
+#[test]
+fn a_damaged_choice_of_a_proxy_on_the_stick_does_not_lead_around_it() {
+    in_private_process("config::memory_tests::a_damaged_choice_of_a_proxy_on_the_stick_does_not_lead_around_it", |root| {
+        // The installed program has one as well, which is none of the viewer's business.
+        let installed = Config::file_("_proxy");
+        fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        fs::write(&installed, "address = 'socks5://installed.example:1'").unwrap();
+        let folder = root.join("RustDesk Viewer settings");
+        fs::create_dir(&folder).unwrap();
+        let on_the_stick = folder.join(installed.file_name().unwrap());
+        fs::write(&on_the_stick, "address = 'socks5://gate").unwrap();
+        keep_nothing().unwrap();
+        assert!(!is_behind_proxy() && chosen_proxy_now().unwrap().is_none());
+        look_beside(&root.join("rustdesk-viewer.exe"), true);
+        assert!(is_behind_proxy());
+        assert!(chosen_proxy_now().err().unwrap().needs_user());
+        choose_proxy("", "", None).unwrap();
+        assert!(!is_behind_proxy() && chosen_proxy_now().unwrap().is_none() && !on_the_stick.exists());
+        assert!(fs::read_to_string(&installed).unwrap().contains("installed.example"));
+    });
+}
+
 #[test]
 fn a_program_that_keeps_nothing_changes_no_file() {
     in_private_process("config::memory_tests::a_program_that_keeps_nothing_changes_no_file", |_| {
@@ -182,7 +208,7 @@ fn a_stick_gets_the_settings_but_no_password() {
         // The proxy is known at the next computer. Its password is not, and the viewer asks for it there.
         const GATE: &str = "socks5://gate.example:1";
         choose_proxy(GATE, "me", Some("Gate-Pass")).unwrap();
-        assert!(chosen_proxy().unwrap() == crate::proxy::Proxy::new(GATE, "me", "Gate-Pass"));
+        assert!(chosen_proxy_now().unwrap() == crate::proxy::Proxy::new(GATE, "me", "Gate-Pass"));
         let on_the_stick = folder.join(Config::file_("_proxy").file_name().unwrap());
         assert!(fs::read_to_string(&on_the_stick).unwrap().contains("gate.example"));
         assert!(texts().contains("password = \"not kept\"") && !texts().contains("Gate-Pass"));
@@ -278,7 +304,7 @@ fn a_prepared_folder_records_nothing_and_can_be_left_as_it_was() {
         assert_eq!(LocalConfig::get_option(keys::OPTION_ALLOW_AUTO_RECORD_OUTGOING), "");
         assert_eq!(LocalConfig::get_option(keys::OPTION_VIDEO_SAVE_DIRECTORY), "");
         // The proxy counts, but nothing is sent to it before the user has entered the password himself.
-        let error = chosen_proxy().err().unwrap();
+        let error = chosen_proxy_now().err().unwrap();
         assert!(error.needs_user() && error.to_string().contains("{http://gate.example:1} cannot be read on this computer."), "{error}");
         assert!(is_behind_proxy());
         // What the user chooses himself is in force, and does not get there either.
@@ -289,7 +315,7 @@ fn a_prepared_folder_records_nothing_and_can_be_left_as_it_was() {
         assert!(texts(&folder).contains("my computer") && !texts(&folder).contains("/srv/mine"));
 
         choose_proxy("http://gate.example:1", "me", Some("mine")).unwrap();
-        assert!(chosen_proxy().is_ok());
+        assert!(chosen_proxy_now().is_ok());
 
         // It was not his.
         leave_settings_beside().unwrap();

@@ -792,7 +792,9 @@ fn a_computer_is_awake_when_rustdesk_answers_there() {
                 viewer.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await.unwrap();
                 sleep(Duration::from_secs(if hangs_up { 1 } else { 20 })).await;
             });
+            let begun = Instant::now();
             assert!(!is_awake().await.unwrap().unwrap(), "hangs up: {hangs_up}");
+            assert!(begun.elapsed() < Duration::from_secs(9), "the packet waits for this answer");
             ssh.abort();
         }
 

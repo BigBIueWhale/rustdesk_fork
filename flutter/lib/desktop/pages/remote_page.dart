@@ -760,7 +760,7 @@ class _RemotePageState extends State<RemotePage>
 }
 
 /// A widget that tracks the view size and updates CanvasModel.updateViewStyle()
-/// and InputModel.updateImageWidgetSize() only when size actually changes.
+/// and InputModel.updateImageWidgetSize() only when the size or the scale of the monitor changes.
 /// This avoids scheduling post-frame callbacks on every LayoutBuilder rebuild.
 class _ViewStyleUpdater extends StatefulWidget {
   final CanvasModel canvasModel;
@@ -780,6 +780,7 @@ class _ViewStyleUpdater extends StatefulWidget {
 
 class _ViewStyleUpdaterState extends State<_ViewStyleUpdater> {
   Size? _lastSize;
+  double? _lastRatio;
   bool _callbackScheduled = false;
 
   @override
@@ -793,8 +794,10 @@ class _ViewStyleUpdaterState extends State<_ViewStyleUpdater> {
           return widget.child;
         }
         final newSize = Size(maxWidth, maxHeight);
-        if (_lastSize != newSize) {
+        final newRatio = MediaQuery.devicePixelRatioOf(context);
+        if (_lastSize != newSize || _lastRatio != newRatio) {
           _lastSize = newSize;
+          _lastRatio = newRatio;
           // Schedule the update for after the current frame to avoid setState during build.
           // Use _callbackScheduled flag to prevent accumulating multiple callbacks
           // when size changes rapidly before any callback executes.

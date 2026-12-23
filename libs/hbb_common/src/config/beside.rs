@@ -316,6 +316,11 @@ impl Place {
             let text = file.bytes.as_ref().and_then(|bytes| allowed(&file.name, bytes));
             match (text, memory::instead_of_files()) {
                 (Some(text), Some(mut files)) => files.write_at(&Config::path(&file.name), text.as_bytes(), file.changed),
+                // Without this one, everything would connect directly. So the viewer has one that it cannot read either.
+                (None, Some(mut files)) if Config::path(&file.name) == Config::file_(PROXY) => {
+                    log::error!("The choice of the proxy beside the viewer cannot be read");
+                    files.write_at(&Config::path(&file.name), b"cannot be read", file.changed);
+                }
                 _ => log::error!("One of the settings beside the viewer cannot be read"),
             }
         }

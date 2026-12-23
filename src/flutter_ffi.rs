@@ -2607,6 +2607,20 @@ pub fn main_get_common(key: String) -> String {
         return crate::platform::linux::is_desktop_ending().to_string();
         #[cfg(not(target_os = "linux"))]
         return false.to_string();
+    } else if key == "viewer-file" {
+        // Empty for the installed program.
+        use config::SettingsBeside::*;
+        return match config::settings_beside() {
+            _ if !config::keeps_nothing() => "",
+            Impossible => "alone",
+            No => "nothing",
+            Yes => "beside",
+            OfAnotherCopy => "of-another-copy",
+            OnlyRead => "only-read",
+            Failed => "failed",
+            StillThere => "still-there",
+        }
+        .to_owned();
     } else if key == "permanent-password-is-common" {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         return crate::ipc::is_permanent_password_common()
@@ -2663,6 +2677,19 @@ pub fn main_get_common_sync(key: String) -> SyncReturn<String> {
 }
 
 pub fn main_set_common(_key: String, _value: String) {
+    if _key == "viewer-file-keeps-settings" {
+        let result = match _value.as_str() {
+            "Y" => config::keep_settings_beside(),
+            "N" => config::delete_settings_beside(),
+            "again" => config::finish_settings_beside(),
+            // For somebody who has not expected to find any.
+            _ => config::leave_settings_beside(),
+        };
+        if let Err(err) = result {
+            log::error!("The settings beside the viewer stay as they are: {err}");
+        }
+        return;
+    }
     #[cfg(target_os = "linux")]
     if _key == "clear-gnome-shortcuts-inhibitor-permission" {
         std::thread::spawn(move || {

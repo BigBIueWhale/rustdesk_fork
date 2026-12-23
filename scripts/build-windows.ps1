@@ -1,4 +1,4 @@
-# Builds rustdesk.msi and rustdesk-setup.exe on a Windows 11 without a network.
+# Builds rustdesk.msi, rustdesk-setup.exe and rustdesk-viewer.exe on a Windows 11 without a network.
 #
 #     build-windows.ps1 [STEP...]     unpack natives program msi setup check; without a name, all of them
 #     build-windows.ps1 test          the tests that say something only on Windows, on what was unpacked and compiled before
@@ -91,6 +91,10 @@ function Program {
     Set-Location $S
     Run 'program' 'program.log' { & $python build.py --flutter }
     if (-not (Test-Path "$app\rustdesk-privacy-cover.exe")) { Die 'the privacy cover is missing beside the program' }
+    # The installed program and the viewer in a single file have a runner each, and neither may contain the other one.
+    if (-not (Test-Path target\rustdesk-viewer-payload\rustdesk-viewer.exe) -or (Test-Path "$app\rustdesk-viewer.exe")) {
+        Die 'the runner of the viewer is not where it belongs'
+    }
 }
 
 function Msi {
@@ -116,12 +120,14 @@ function Msi {
     Remove-Item Env:PYTHONPATH, $out\built.msi
 }
 
+# Also the viewer in a single file: the package has a program for each.
 function Setup {
     Set-Location $S
     New-Item -ItemType Directory target\rustdesk-setup-payload -Force | Out-Null
     Copy-Item $out\rustdesk.msi target\rustdesk-setup-payload\rustdesk-installer.msi -Force
     Run 'setup program' 'setup.log' { cargo build --offline --locked --release --package rustdesk-portable-packer }
     Copy-Item target\release\rustdesk-portable-packer.exe $out\rustdesk-setup.exe -Force
+    Copy-Item target\release\rustdesk-viewer.exe $out\rustdesk-viewer.exe -Force
 }
 
 # What a program imports when it starts, and what later.
@@ -155,22 +161,25 @@ function Check {
         if (-not $library.Contains($text)) { Die 'librustdesk.dll has another libvpx' }
     }
 
-    New-Item -ItemType Directory $out\setup -Force | Out-Null
-    Copy-Item $out\rustdesk-setup.exe $out\setup
-    Run 'imports of setup' 'check.log' { & $python scripts\windows-imports.py $out\setup }
-    # Setup runs as administrator from a folder that others can write to, so Windows must not look for an import
-    # there. It never does for these. libs/portable/build.rs sets the linker options for the rest.
-    $setup = Imports $out\rustdesk-setup.exe
+    # Setup runs as administrator from a folder that others can write to, and the viewer from any stick, so Windows must
+    # not look for an import there. It never does for these. libs/portable/build.rs sets the linker options for the rest.
     $known = 'kernel32.dll', 'ntdll.dll', 'advapi32.dll', 'user32.dll', 'shell32.dll', 'ole32.dll', 'oleaut32.dll', 'ws2_32.dll'
-    $strange = @($setup.Import | Where-Object { $_ -notin $known -and $_ -notmatch '^api-ms-win-' })
-    if ($setup.Import -notcontains 'kernel32.dll' -or $strange) { Die "setup could load $strange from its own folder" }
-    if ($setup.DelayImport -notcontains 'msi.dll' -or -not ($setup.Lines -match '^\s*DependentLoadFlags: 0x800$')) {
-        Die 'setup does not take its imports from System32 only'
+    New-Item -ItemType Directory $out\setup -Force | Out-Null
+    foreach ($program in @(@('rustdesk-setup.exe', 'msi.dll'), @('rustdesk-viewer.exe', 'bcrypt.dll'))) {
+        $name, $delayed = $program
+        Copy-Item $out\$name $out\setup
+        $found = Imports $out\$name
+        $strange = @($found.Import | Where-Object { $_ -notin $known -and $_ -notmatch '^api-ms-win-' })
+        if ($found.Import -notcontains 'kernel32.dll' -or $strange) { Die "$name could load $strange from its own folder" }
+        if ($found.DelayImport -notcontains $delayed -or -not ($found.Lines -match '^\s*DependentLoadFlags: 0x800$')) {
+            Die "$name does not take its imports from System32 only"
+        }
+        $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes("$out\$name"))
+        if ($text.IndexOf('Microsoft.Windows.Common-Controls', [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            Die "$name names the Common-Controls assembly, which Windows can take from a folder beside it"
+        }
     }
-    $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes("$out\rustdesk-setup.exe"))
-    if ($text.IndexOf('Microsoft.Windows.Common-Controls', [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-        Die 'setup names the Common-Controls assembly, which Windows can take from a folder beside setup'
-    }
+    Run 'imports of setup and viewer' 'check.log' { & $python scripts\windows-imports.py $out\setup }
 
     $installer = New-Object -ComObject WindowsInstaller.Installer
     $msi = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @("$out\rustdesk.msi", 0))
@@ -188,7 +197,7 @@ function Check {
     if ($tables -notcontains 'File' -or ($tables | Where-Object { $_ -in 'LockPermissions', 'MsiLockPermissionsEx', 'Wix4SecureObject' })) {
         Die 'the MSI sets permissions'
     }
-    Get-Item $out\rustdesk.msi, $out\rustdesk-setup.exe | ForEach-Object {
+    Get-Item $out\rustdesk.msi, $out\rustdesk-setup.exe, $out\rustdesk-viewer.exe | ForEach-Object {
         Log "$($_.Name) $($_.Length) $((Get-FileHash $_.FullName).Hash.ToLowerInvariant())"
     }
 }
@@ -196,10 +205,11 @@ function Check {
 # One at a time, like in scripts/fast: some tests share the password or count what the whole process has open.
 function Test {
     Set-Location $S; $env:RUST_TEST_THREADS = '1'; $failed = @()
-    foreach ($package in 'clipboard', 'hbb_common', 'rustdesk') {
+    foreach ($package in 'clipboard', 'hbb_common', 'rustdesk', 'rustdesk-portable-packer') {
         $global:LASTEXITCODE = 0; $ErrorActionPreference = 'Continue'
-        $features = if ($package -eq 'rustdesk') { '--features', 'flutter' } else { @() }
-        cargo test --offline --locked --package $package --lib @features 2>&1 | Out-File $out\test-$package.log -Encoding utf8
+        # Setup asks for administrator rights, and its tests with it. The viewer does not.
+        $what = switch ($package) { 'rustdesk' { '--lib', '--features', 'flutter' } 'rustdesk-portable-packer' { '--bin', 'rustdesk-viewer' } default { , '--lib' } }
+        cargo test --offline --locked --package $package @what 2>&1 | Out-File $out\test-$package.log -Encoding utf8
         $result = Select-String -Path $out\test-$package.log -Pattern '^test result: .*' | Select-Object -Last 1
         Log "$package $($result.Matches.Value)"
         if ($LASTEXITCODE -ne 0) { $failed += $package }

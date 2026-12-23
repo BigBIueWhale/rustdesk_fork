@@ -63,7 +63,8 @@ SSH or somebody who is there. How to compare a checksum, and with what, is in [R
   is shown: that closes your viewer. If it happens, open it again and go on.
 - **Before you have answered Yes,** nothing is changed. If the window of PowerShell or the question has gone, paste the line again.
 - **At the sign-in page of Windows,** look before you type. Ten wrong passwords lock the account, usually for ten minutes.
-- **Not with the `.msi`.** It cannot replace hardened.1 or .5, says so, and changes nothing.
+- **Not with the `.msi`.** It cannot replace hardened.1 or .5, says so, and changes nothing. The third file, `-viewer.exe`, installs
+  nothing.
 - **With a double click** on the file instead, setup asks once more whether it may replace the old release, and says "RustDesk was updated." at the end.
 - **Nobody can connect** for about ten seconds, and for some minutes on a slow computer. All sessions end, also those from this computer to others.
 - Windows 10 before version 1803 has no `curl.exe`. Download the file there with the browser, in the remote window.
@@ -134,9 +135,13 @@ These limits come from the former releases, and end when that computer is update
   those. What you start in it may load them again. Drive letters that only you have connected are missing, and most files in `System32` belong to
   Windows itself. If the user there has no such rights, or Windows keeps them for another account ("Administrator protection"), you get the
   ordinary ones and a message. Such a session cannot be ended in the window that shows the connections on that computer, and the window says so.
-- **Windows: `rustdesk-setup.exe` installs.** The former one also ran the program without installing it when you just opened it. That is gone for now.
+- **Windows: `rustdesk-setup.exe` installs.** The former one also ran the program without installing it when you just opened it. There is a file of its own
+  for that now, `rustdesk-1.4.7-hardened.7-viewer.exe`. It can only control others, and keeps nothing on the computer
+  ([more](DEPLOYMENT.md#on-a-computer-that-is-not-yours)). The former one left addresses and passwords behind.
 - **Linux without a desktop and without a login screen,** for example after a failed update of a graphics driver: after 30 seconds the terminal and
   the files are there, with the rights of **root**.
+- **Through a proxy:** the viewer can reach your computers from a network that only lets a proxy out, SOCKS5 or HTTP CONNECT, also `ssh -D`. Choose it under
+  *General* in the settings. It is off, and RustDesk looks for none by itself.
 - **A sleeping computer can be woken:** "Wake up" in its menu, through another of your computers that is awake there. Both need the new version, and
   you have to have been connected to the sleeping one with it before. [How to set it up](WAKE-ON-LAN.md).
 - **The port can be chosen:** `rustdesk --port`, or *Security* in the settings. The former one stays open until you have come in by the new one.
@@ -147,6 +152,8 @@ These limits come from the former releases, and end when that computer is update
 - **The window for incoming sessions** on a controlled computer waits in the taskbar and no longer opens over your work.
 - **Android: Stop holds.** A phone that you have stopped stays stopped, also after a restart or an update, until somebody starts it there. Otherwise it
   comes back by itself, also before its PIN is entered. You type the PIN on your keyboard, and a call can be answered from its notification.
+  On the lock screen, a number that you type goes to the keys for the PIN, also while an app is open above it. Android does not say when such an app has left, and
+  your PIN could land in it otherwise. Text goes into the app.
 - **The licences** of RustDesk and of all libraries in it are under *About*.
 
 ## What does not work yet

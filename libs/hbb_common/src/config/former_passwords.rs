@@ -37,6 +37,9 @@ fn written(end: u64) -> String {
 
 /// Which end the mark will have, or nothing if there is no mark.
 fn end_of_mark() -> io::Result<Option<String>> {
+    if super::keeps_nothing() {
+        return Ok(None);
+    }
     match fs::read(mark()) {
         Ok(text) => Ok(Some(written(number(&text)))),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),

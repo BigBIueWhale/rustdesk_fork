@@ -4707,6 +4707,7 @@ impl IpcListener {
 
 #[cfg(windows)]
 pub async fn new_listener(postfix: &str) -> ResultType<IpcListener> {
+    require_kept_settings()?;
     match crate::platform::windows::WindowsIpcListener::bind(postfix) {
         Ok(incoming) => {
             log::info!("Started ipc{postfix} server");
@@ -4724,6 +4725,7 @@ pub async fn new_listener(postfix: &str) -> ResultType<IpcListener> {
 
 #[cfg(not(windows))]
 pub async fn new_listener(postfix: &str) -> ResultType<IpcListener> {
+    require_kept_settings()?;
     #[cfg(target_os = "linux")]
     if whiteboard_ipc_postfix_is_valid(postfix) {
         bail!("Linux whiteboard requires its owned abstract listener");
@@ -6336,10 +6338,21 @@ async fn handle_service_request(
     }
 }
 
+/// A program that keeps nothing does not belong to the installed one. It asks it nothing, changes nothing there, and
+/// does not take its place.
+fn require_kept_settings() -> std::io::Result<()> {
+    if config::keeps_nothing() {
+        let message = "a program that keeps nothing uses no service";
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, message));
+    }
+    Ok(())
+}
+
 /// Connects to a local endpoint and waits while its queue is full. Any local account can fill the
 /// queue of the root service, which empties it at once. The caller sets the deadline.
 #[cfg(not(windows))]
 async fn connect_unix_endpoint(path: &str) -> std::io::Result<ConnClient> {
+    require_kept_settings()?;
     loop {
         match Endpoint::connect(path).await {
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
@@ -6462,6 +6475,7 @@ async fn connect_with_path(
 
 #[cfg(windows)]
 async fn connect_windows_named_pipe(path: &str) -> std::io::Result<ConnClient> {
+    require_kept_settings()?;
     loop {
         match open_windows_named_pipe_client(path) {
             Ok(client) => return Ok(client),

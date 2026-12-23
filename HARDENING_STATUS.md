@@ -22,7 +22,7 @@ computers and in an emulator. Nobody has used it on real devices yet. macOS and 
 | --- | --- | --- | --- |
 | Linux, x86_64, Xorg | used | used | A Debian package. Two builds from the same source are equal. |
 | Linux, Wayland | used with GNOME 46 to 50 and Plasma 6.6 | used with Plasma 6.6, read with GNOME | In the same package. Never tried with a real graphics card. See "Linux". |
-| Windows 11, x86_64 | used | used | A setup program and an MSI, without a signature. Not built twice yet to compare. Windows 10 not tried. |
+| Windows 11, x86_64 | used | used | A setup program and an MSI, without a signature. Two builds from the same source are equal. Windows 10 not tried. |
 | Android, arm64 | used in emulators with Android 11, 14 and 16; the arm64 code itself on 11 and 14, translated | the same, arm64 on 14 | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
 | macOS | read | read | The source is kept in step. No computer to build it on. |
 | iOS | not offered | read | As macOS. |
@@ -710,14 +710,13 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 1. Not tried yet: sound to the Windows computer and calls, the file manager, tunnels, recording, several monitors and unplugging the last one, two Windows
    computers with each other, Windows 10, and a real graphics card.
-2. Two builds from the same source, to compare them.
-3. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
+2. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
    setup.
-4. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
-5. A Ctrl+P that the remote user types, for example to print, ends privacy mode. The screen of the computer is then
+3. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
+4. A Ctrl+P that the remote user types, for example to print, ends privacy mode. The screen of the computer is then
    visible to everybody there, and the program does not get the keys.
-6. If the server process is killed while the wallpaper is hidden, the desktop stays black.
-7. A connection manager counts as reached only when it has answered the login. The 45 seconds double after each
+5. If the server process is killed while the wallpaper is hidden, the desktop stays black.
+6. A connection manager counts as reached only when it has answered the login. The 45 seconds double after each
    replacement, so that a slow computer does not lose its manager every time.
 
 Known limits:
@@ -947,7 +946,7 @@ measured.
 
 **Open.**
 
-- The Windows packages are built in a virtual machine by hand, once. `scripts/build` cannot do it yet.
+- The Windows packages are built by `scripts/build-windows.ps1` in a virtual machine that is started by hand. `scripts/build` cannot do it yet.
 - No mode uses two finished programs with each other, on Linux or in the Android emulator (`scripts/build apk-x86_64`, a VM of 6 GiB).
   That is done by hand.
 - The patched Flutter engine for Linux is not built with the present Flutter version, so the package uses the stock one. Its faults

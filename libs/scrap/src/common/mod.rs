@@ -29,6 +29,7 @@ cfg_if! {
     }
 }
 
+mod blocks;
 pub mod codec;
 pub mod convert;
 mod frame_compare;
@@ -157,12 +158,15 @@ impl Frame<'_> {
 
 pub enum EncodeInput<'a> {
     YUV(&'a [u8]),
+    /// A picture of which something rests. If the last one was left out, it goes as a whole, and otherwise the next part that is coarser
+    /// than it could be, and what has changed. There may be nothing.
+    Resting(&'a [u8], codec::Part),
 }
 
 impl<'a> EncodeInput<'a> {
     pub fn yuv(&self) -> ResultType<&'_ [u8]> {
         match self {
-            Self::YUV(f) => Ok(f),
+            Self::YUV(f) | Self::Resting(f, _) => Ok(f),
         }
     }
 }

@@ -88,6 +88,17 @@ pub enum EncoderCfg {
     VPX(VpxEncoderConfig),
 }
 
+/// How much of a resting picture becomes sharp at once.
+#[derive(Clone, Copy, Debug)]
+pub struct Part {
+    /// How sharp, as `EncoderApi::set_quality`.
+    pub quality: f32,
+    /// About so many.
+    pub bytes: usize,
+    /// Nothing at all has changed on the screen for a moment.
+    pub is_still: bool,
+}
+
 pub trait EncoderApi {
     fn new(cfg: EncoderCfg, i444: bool) -> ResultType<Self>
     where
@@ -98,6 +109,17 @@ pub trait EncoderApi {
 
     /// The next packet does not depend on the ones before it. False if only a new encoder can do that.
     fn force_key_frame(&mut self) -> bool {
+        false
+    }
+
+    /// Whether `EncodeInput::Resting` has something to do at this time: something that rests is coarser than this quality allows, or
+    /// the last picture was left out.
+    fn is_unfinished(&self, _part: &Part, _ms: i64) -> bool {
+        false
+    }
+
+    /// Whether the viewers do not have all that has changed, because there was no room for it beside a part.
+    fn is_behind(&self) -> bool {
         false
     }
 

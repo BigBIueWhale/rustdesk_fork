@@ -410,12 +410,14 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   computer does not answer. Files, a terminal and a tunnel stay with the old connection if that speaks first. (tested with real code
   on both sides and a modelled network, not yet used) A line that falls silent for more than three seconds again and again moves the
   session each time, for the price of a key frame.
-- Beside a paste the pictures get up to a third of the line. (used: 13 to 15 a second at 4 Mbit/s) The quality falls only if pictures
-  have to wait and use a real part of the line, and then comes back to what it was before the paste. If one of two viewers pastes, the
-  rate for both follows what his line takes. (both simulated, not yet used)
+- Beside a paste the pictures get up to a third of the line. (used: 8 to 15 a second at 4 Mbit/s, and a letter that is typed is there
+  after 0.4 seconds) The quality falls only if pictures have to wait and use a real part of the line, and then comes back to what it was
+  before the paste. If one of two viewers pastes, the rate for both follows what his line takes. (used)
+- When the network has room again, the quality is back within ten seconds, also if somebody only reads or types, and as far as the line
+  is known to carry it. A new viewer does not begin with the quality that a dead one has left. (used)
 - Open: on a line of 1 Mbit/s one piece of a paste takes half a second, and a letter that is typed beside it 1 to 2 seconds. If the
-  paste goes from the viewer to the host on 2 Mbit/s or less, the answers behind it look like a bad network, and only some 4 pictures a
-  second come. (the first one used, the second simulated)
+  paste goes from the viewer to the host, the answers behind it look like a bad network: 7 to 9 pictures a second at 4 Mbit/s, and some
+  4 at 2 Mbit/s or less. (used, except for the last number, which is simulated)
 - The viewer decodes only the displays that its windows show.
 - A viewer whose decoder or window is slower than the line gets no queue: it tells the host which pictures its decoder has taken, and
   the host lets no more wait there than it takes in a round trip. The decoder waits until the window has taken the last picture, so a
@@ -463,6 +465,13 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   3 GB shows four 4K displays, also full of tiny moving letters, and 300 MB stay free. In hardened.5 the system ended its server.)
 - How many processor cores the video uses depends on the size of the picture and the computer. Being busy at the moment of
   connecting no longer slows down the whole session. (measured on a PC)
+- What rests becomes as sharp as the quality setting allows, after 0.3 seconds. Only what is coarse goes again, in parts that the slowest
+  viewer's line carries in a tenth of a second, and then the line is free for as long, so a letter does not wait behind a page. A page of
+  small text takes 270 KB at 1080p and up to 740 KB at 4K for that. (measured with the encoders; used at 1 and 4 Mbit/s, also beside a paste:
+  one second after the last letter a page of text has no visible difference from the original, and a film costs no more than before)
+- An area of one color stays even within 3 levels when the picture changes, also in a coarse key frame. (tested with our own libvpx)
+- After a huge picture the next ones are left out for a second at most, and a picture that is larger than the viewers take is replaced by a
+  coarser one. (tested)
 - The picture goes on when the remote screen gets another resolution or a phone is turned. (tested with the real encoder and
   decoder)
 - A computer that needs more than a second to decode a picture still shows it, and after a slow period the frame rate is
@@ -489,18 +498,15 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
 - **Next: a slow second viewer slows down the first.** All viewers get the same pictures, so the slowest decides the rate for
   all (`pacing_users` in `src/server/video_qos.rs`): with a decoder that manages 12 pictures a second, both get 10, and with one that
   manages two, both get one. It was so in hardened.5. Pictures in layers would let it skip some without a key frame.
-- **Next: text that scrolls gets two pictures a second, on any line.** (measured in the installed program, with and without the pacer)
-  - Cause: the quality setting is the upper limit of the bitrate, however fast the line is (`MAX_BR_MULTIPLE` in
-    `src/server/video_qos.rs`, `base_bitrate` in `libs/scrap/src/common/codec.rs`). For 1280x800 at the usual quality that is
-    0.74 Mbit/s. A wheel step of three lines, 30 times a second, costs a whole page of some 50 KB each time, and the encoder leaves out
-    what does not fit (`rc_dropframe_thresh` in `libs/scrap/src/common/vpxcodec.rs`). With VP8 at 1280x800 the viewer got 2 pictures a
-    second at the usual quality, 4 at "best", and 25 with the custom quality 400, which took 16 Mbit/s. Both processors were idle.
-  - Idea: while the picture changes and `FramePacer` sees that the line is free, the bitrate may rise above the setting. It falls
-    back when the load rises. The setting then says how good a picture on a slow line is.
-  - The tuning of VP9 for screens is no substitute. On a recording of that scrolling it lets 21, 158 and 240 of 240 pictures through at
-    0.7, 2 and 5 Mbit/s instead of 14, 36 and 89. But a page that is turned is then sharp only after 0.3 to 0.8 seconds instead of at
-    once, and it stays a little worse (a likeness of 0.986 to 0.989 instead of 0.991 to 0.992). Flat areas are up to 22 levels off at
-    first, and `libs/scrap/tests/size_change.rs`, which allows 3, fails. VP8 has a switch of that kind, which changes nothing.
+- **Next: text that scrolls does not move smoothly yet, on any line.** The quality setting is the upper limit of the bitrate, however fast
+  the line is (`MAX_BR_MULTIPLE` in `src/server/video_qos.rs`, `base_bitrate` in `libs/scrap/src/common/codec.rs`), and the encoder leaves
+  out what does not fit. Of 60 steps of a wheel in two seconds, three lines each, the viewer gets at the usual quality with VP9 (measured
+  with the encoder alone):
+  - small text: 12 at 1280x800, 14 at 1080p, 23 at 4K. Before the tuning for screens it was 8, 7 and 5, and more blurred.
+  - text of twice that size: 16, 19 and 11 instead of 13, 12 and 8. With small steps of 60 pixels 43, 53 and 52 instead of 12, 11 and 7.
+  - VP8, which hosts up to 4 GB use, has no such tuning: 9, 4 and 3 for small text.
+  - Idea: while the picture changes and `FramePacer` sees that the line is free, the bitrate may rise above the setting. It falls back when
+    the load rises. The setting then says how good a picture on a slow line is.
 - A host cannot send a display in a lower resolution than it has. That would be the next thing to save when the memory is short,
   before a display is refused (`Saves` in `src/server/video_service.rs`).
 - On macOS a display stream that the system ends looks like a screen that does not change
@@ -886,7 +892,7 @@ the account of the login screen, for example `gdm-greeter`, and replaces it when
   is built for these two only.
 - A viewer on Wayland, not tried yet: GNOME 46 since the keyboard works there, and the relative mouse towards Windows.
 - A viewer on Wayland at 125, 150 or 175 %: "Scale original" shows the picture smaller than it is, at 62, 75 or 87 %. GTK 3 draws for 200 % there,
-  and the desktop shrinks that. "Scale adaptive" and "Scale custom" fill the window.
+  and the desktop shrinks that. "Scale adaptive" fills the window.
 - Plasma lets a real computer sleep after 15 minutes without a user, also on mains power, and GNOME does so in some distributions. Nobody can
   connect then. The owner has to switch it off once; the guide says how. (read)
 - "Show my cursor" draws the pointer on a Linux computer without the name beside it, if neither Courier New nor Arial is installed.

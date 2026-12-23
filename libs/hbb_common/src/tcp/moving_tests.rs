@@ -512,7 +512,11 @@ fn only_what_nobody_needs_later_is_not_kept() {
     let mut misc = crate::message_proto::Misc::new();
     misc.set_refresh_video(true);
     refresh.set_misc(misc);
-    for message in [&picture(), &probe, &refresh] {
+    let mut key_frame = Msg::new();
+    let mut misc = crate::message_proto::Misc::new();
+    misc.set_needs_key_frame(1);
+    key_frame.set_misc(misc);
+    for message in [&picture(), &probe, &refresh, &key_frame] {
         assert_eq!(worth_of(message), Worth::Fleeting);
     }
     for message in [&text("typed"), &Msg::new()] {

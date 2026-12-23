@@ -327,7 +327,9 @@ pub(super) fn worth_of(message: &impl Message) -> Worth {
             | Union::PointerDeviceEvent(_),
         ) => Worth::Fleeting,
         Some(Union::Misc(misc)) => match misc.union {
-            Some(misc::Union::RefreshVideo(_) | misc::Union::RefreshVideoDisplay(_)) => Worth::Fleeting,
+            Some(
+                misc::Union::RefreshVideo(_) | misc::Union::RefreshVideoDisplay(_) | misc::Union::NeedsKeyFrame(_),
+            ) => Worth::Fleeting,
             _ => Worth::Kept,
         },
         _ => Worth::Kept,

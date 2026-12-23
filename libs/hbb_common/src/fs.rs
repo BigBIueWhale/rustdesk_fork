@@ -525,6 +525,9 @@ pub struct TransferJob {
     // In a send job everything that has failed on either side.
     #[serde(skip_serializing)]
     known_failures: Report,
+    // In a send job the drive with the folder of the files.
+    #[serde(skip_serializing)]
+    source_drive: Option<u64>,
     #[serde(skip_serializing)]
     recent: Recent,
     // Where this attempt has started, as the receiver calls it, and the number that this file has got.
@@ -2075,6 +2078,13 @@ mod nt_nofollow {
         }
     }
 
+    /// The drive with a folder or a file, which nobody opens for anything else.
+    pub(super) fn drive_at(path: &Path) -> io::Result<u64> {
+        let found = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).share_mode(SHARE_ALL)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path)?;
+        nt_file_identity(found.as_raw_handle() as HANDLE).map(|(volume, _, _)| volume.into())
+    }
+
     /// Opens a directory as the system does, with all links in its path.
     fn open_directory(path: &Path) -> io::Result<OwnedHandle> {
         let open = |access: u32| std::fs::OpenOptions::new().access_mode(access).share_mode(SHARE_ALL)
@@ -2809,6 +2819,7 @@ impl TransferJob {
             first_file: if in_pieces { file_num as usize } else { 0 },
             start_num: file_num,
             start_at,
+            source_drive: folder::drive_at(&path).ok(),
             ..Default::default()
         };
         job.path = path;
@@ -3413,8 +3424,10 @@ impl TransferJob {
         self.advance_to(file_num).await?;
         self.agreements.remove(file_num);
         self.retire_current_file_state()?;
-        // Without a reason, the file has disappeared since it was listed. Then there is nothing to tell.
-        if let Some(file) = self.file(file_num).filter(|_| !reason.is_empty()) {
+        // Without a reason, the file has disappeared since it was listed.
+        if reason.is_empty() {
+            self.not_transferred.disappeared += 1;
+        } else if let Some(file) = self.file(file_num) {
             let name = file.name.clone();
             self.not_transferred.add(file_num, &name, reason);
         }
@@ -4274,14 +4287,41 @@ impl TransferJob {
         Ok(Some(bundle))
     }
 
-    /// Goes on without the current file. Returns the reason for the receiver, or nothing if there is no other
-    /// file.
-    pub fn skip_failed_file(&mut self, error: &crate::anyhow::Error) -> Option<String> {
-        let (file_num, name) = (self.file_num, self.file(self.file_num)?.name.clone());
-        if !self.skip_sent_file() { return None; }
+    /// Goes on without the current file, and returns the reason for the receiver. The job ends with the text of the error if there
+    /// is no other file, or if none of them can be there.
+    pub async fn skip_failed_file(&mut self, error: &crate::anyhow::Error) -> Result<String, String> {
+        if !self.has_one_file() && self.source_is_gone().await { return Err(words::SOURCE_GONE.to_owned()); }
+        let (file_num, name) = (self.file_num, self.file(self.file_num).map(|file| file.name.clone()));
+        let Some(name) = name.filter(|_| self.skip_sent_file()) else { return Err(explain(error, Task::Read)) };
         let reason = explain_skipped(error);
-        if !reason.is_empty() { self.known_failures.add(file_num, &name, &reason); }
-        Some(reason)
+        if reason.is_empty() {
+            self.known_failures.disappeared += 1;
+        } else {
+            self.known_failures.add(file_num, &name, &reason);
+        }
+        Ok(reason)
+    }
+
+    /// Whether somebody has pulled out the drive with the files, for example. Then each of them seems to have been removed. The
+    /// folder of a mounted drive can stay, and is empty.
+    async fn source_is_gone(&self) -> bool {
+        let (Some(drive), path) = (self.source_drive, self.path.clone()) else { return false };
+        let now = tokio::task::spawn_blocking(move || folder::drive_at(&path)).await;
+        match now {
+            Ok(Ok(now)) => now != drive,
+            Ok(Err(error)) => words::is_away(&error),
+            Err(_) => false,
+        }
+    }
+
+    /// What the user should know about files that were listed, but were no longer there at their turn.
+    pub fn disappeared(&self) -> Option<String> {
+        let report = if self.role == TransferRole::Receive { &self.not_transferred } else { &self.known_failures };
+        match report.disappeared {
+            0 => None,
+            1 => Some("1 of them disappeared before it was sent".to_owned()),
+            files => Some(format!("{files} of them disappeared before they were sent")),
+        }
     }
 
     /// The next one of the files of the source that are not in the list, for the receiver.
@@ -4890,8 +4930,8 @@ pub fn get_job_immutable(id: i32, jobs: &[TransferJob]) -> Option<&TransferJob> 
     jobs.iter().find(|x| x.id() == id)
 }
 
-/// Why the sender leaves out a file of a folder. A file that has disappeared since it was listed needs no
-/// reason: the copy is like the folder without it.
+/// Why the sender leaves out a file of a folder. A file that has disappeared since it was listed has no reason: the copy is like
+/// the folder without it, and nothing has failed. Both sides count these files.
 pub fn explain_skipped(error: &crate::anyhow::Error) -> String {
     match error.downcast_ref::<std::io::Error>() {
         Some(gone) if gone.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -4957,13 +4997,14 @@ pub async fn handle_read_jobs(
         Err(err) => {
             let id = job.id();
             let file_num = job.file_num();
-            let reason = job.skip_failed_file(&err);
-            let err = explain(&err, Task::Read);
-            if let Some(reason) = reason {
-                let receipt = stream.send_with_receipt(&new_file_error(id, reason, file_num)).await?;
-                jobs[index..].rotate_left(1);
-                return Ok((String::new(), Some(receipt)));
-            }
+            let err = match job.skip_failed_file(&err).await {
+                Ok(reason) => {
+                    let receipt = stream.send_with_receipt(&new_file_error(id, reason, file_num)).await?;
+                    jobs[index..].rotate_left(1);
+                    return Ok((String::new(), Some(receipt)));
+                }
+                Err(err) => err,
+            };
             let job_log = serialize_transfer_job(job, false, false, &err);
             jobs.remove(index);
             let receipt = stream
@@ -4976,13 +5017,10 @@ pub async fn handle_read_jobs(
     let (job_log, message, finished) = match job.read().await {
         Err(err) => {
             let (id, file_num) = (job.id(), job.file_num());
-            let reason = job.skip_failed_file(&err);
-            let err = explain(&err, Task::Read);
-            if let Some(reason) = reason {
-                (String::new(), new_file_error(id, reason, file_num), false)
-            } else {
-                (serialize_transfer_job(job, false, false, &err),
-                    new_error(id, err, file_num), true)
+            match job.skip_failed_file(&err).await {
+                Ok(reason) => (String::new(), new_file_error(id, reason, file_num), false),
+                Err(err) => (serialize_transfer_job(job, false, false, &err),
+                    new_error(id, err, file_num), true),
             }
         }
         Ok(Some(block)) => (String::new(), new_block(block), false),
@@ -7723,6 +7761,44 @@ mod tests {
         assert!(receiver.inspect_receive_digest(&receive_digest(0, 6), false).await.is_err());
     }
 
+    /// Somebody pulls out the stick with the files. All that did not get their turn yet seem to have been removed.
+    #[tokio::test]
+    async fn a_source_that_goes_away_is_no_success() {
+        let tmp = TestTempDir::new("rustdesk_source_away");
+        let from = tmp.join("from");
+        std::fs::create_dir_all(&from).unwrap();
+        for name in ["1", "2", "3", "4"] { std::fs::write(from.join(name), "content").unwrap(); }
+        let mut sender = TransferJob::new_read(9, JobType::Generic, String::new(), from.clone(), 0, false, false, false).unwrap();
+        let mut receiver = receive_job(&tmp.join("to"), &[("1", 7), ("2", 7), ("3", 7), ("4", 7)]);
+        assert_eq!((sender.disappeared(), receiver.disappeared()), (None, None));
+
+        // Two files that somebody has removed are no error, but the user hears of them.
+        for (file_num, told) in [(0, "1 of them disappeared before it was sent"), (1, "2 of them disappeared before they were sent")] {
+            std::fs::remove_file(from.join(&sender.files()[file_num].name)).unwrap();
+            let error = sender.init_data_stream_for_cm().await.unwrap_err();
+            let reason = sender.skip_failed_file(&error).await.unwrap();
+            assert_eq!(reason, "");
+            receiver.skip_received_file(file_num as i32, &reason).await.unwrap();
+            assert_eq!((sender.disappeared().as_deref(), receiver.disappeared().as_deref()), (Some(told), Some(told)));
+        }
+        // An attempt after a lost connection has another list, in which they are not.
+        for job in [&sender, &receiver] {
+            let mut later = TransferJob { role: job.role, ..Default::default() };
+            later.restore(&job.gen_meta());
+            assert_eq!(later.disappeared(), job.disappeared());
+        }
+
+        // A drive in Linux can leave its empty folder behind.
+        std::fs::remove_file(from.join(&sender.files()[2].name)).unwrap();
+        let error = sender.init_data_stream_for_cm().await.unwrap_err();
+        let drive = std::mem::replace(&mut sender.source_drive, Some(u64::MAX));
+        assert_eq!(sender.skip_failed_file(&error).await.unwrap_err(), words::SOURCE_GONE);
+        sender.source_drive = drive;
+        std::fs::rename(&from, tmp.join("elsewhere")).unwrap();
+        assert_eq!(sender.skip_failed_file(&error).await.unwrap_err(), words::SOURCE_GONE);
+        assert_eq!(sender.file_num(), 2);
+    }
+
     /// Both sides as they are after a list has been exchanged.
     #[cfg(unix)]
     async fn start_in_pieces(from: &Path, to: &Path, meta: &TransferJobMeta, files: usize) -> (TransferJob, TransferJob) {
@@ -7770,7 +7846,7 @@ mod tests {
                 Ok(Some(block)) => receiver.write(block).await?,
                 Ok(None) => break,
                 Err(error) => {
-                    let reason = sender.skip_failed_file(&error).unwrap();
+                    let reason = sender.skip_failed_file(&error).await.unwrap();
                     receiver.skip_received_file(file_num, &reason).await?;
                 }
             }
@@ -8135,7 +8211,7 @@ mod tests {
             self.on_the_way.push_back(match step {
                 Ok(Some(block)) => Sent::Block(block),
                 Ok(None) => { self.waits = true; Sent::Done(file_num) }
-                Err(error) => Sent::Skipped(file_num, sender.skip_failed_file(&error).unwrap()),
+                Err(error) => Sent::Skipped(file_num, sender.skip_failed_file(&error).await.unwrap()),
             });
         }
 

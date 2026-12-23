@@ -871,6 +871,55 @@ void main() {
             .having((error) => error.message, 'message', 'mkdir denied')));
   });
 
+  testWidgets('a session that has shown no folder leaves the remembered ones',
+      (tester) async {
+    final h = _DeleteHarness();
+    await h.mount(tester);
+    try {
+      h.controller.directory.value.path = '';
+      // Storing something would need the library, which is not here.
+      await h.controller.close(h.session);
+      h.controller.directory.value.path = '/files';
+      await expectLater(h.controller.close(h.session), throwsA(anything));
+    } finally {
+      await h.drain(tester);
+    }
+  });
+
+  for (final local in [false, true]) {
+    testWidgets('a folder that was created or renamed on the ${local ? "local" : "remote"} side shows up in its list',
+        (tester) async {
+      final h = _DeleteHarness(isLocal: local);
+      await h.mount(tester);
+      try {
+        final create = h.controller.createDir('/files/new');
+        await h.jobs.jobDone({'id': '1', 'file_num': '0'}, h.session);
+        expect(await create, isTrue);
+        await tester.pumpAndSettle();
+        expect(h.refreshes, 1);
+
+        final entry = _file('new', '/files/new')..entryType = 0;
+        final rename = h.controller.renameAction(entry, local);
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), 'newer');
+        await tester.tap(find.text('OK'));
+        await tester.pump();
+        await h.jobs.jobDone({'id': '2', 'file_num': '0'}, h.session);
+        await tester.pumpAndSettle();
+        await rename;
+        expect(h.refreshes, 2);
+
+        final refused = h.controller.createDir('/files/denied');
+        h.jobs.jobError({'id': '3', 'file_num': '0', 'err': 'mkdir denied'}, h.session);
+        await expectLater(refused, throwsA(isA<StateError>()));
+        await tester.pumpAndSettle();
+        expect(h.refreshes, 2);
+      } finally {
+        await h.drain(tester);
+      }
+    });
+  }
+
   testWidgets(
       'remote empty-directory deletion uses a fresh exact result owner',
       (tester) async {
@@ -1089,6 +1138,107 @@ void main() {
                   'folder /local/large',
                 ]);
       if (!keep) expect(jobController.jobTable.single.fileCount, 5);
+    }
+  });
+
+  testWidgets('a forged list deletes nothing outside of the chosen folder',
+      (tester) async {
+    for (final (platform, folder, name, isBelow) in [
+      ('Windows', r'C:\junk\sub', r'more\a.txt', true),
+      ('Windows', r'C:\junk\sub', r'C:\Windows\notepad.exe', false),
+      ('Windows', r'C:\junk\sub', r'\Windows\notepad.exe', false),
+      ('Windows', r'C:\junk\sub', r'\\server\share\a.txt', false),
+      ('Windows', r'C:\junk\sub', r'more\..\..\a.txt', false),
+      ('Windows', r'C:\junk\sub', '../a.txt', false),
+      ('Windows', r'C:\junk\sub', 'D:a.txt', false),
+      ('Windows', r'C:\junk\sub', '', false),
+      ('Linux', '/home/me/junk', r'more/C:\a.txt', true),
+      ('Linux', '/home/me/junk', '/etc/passwd', false),
+      ('Linux', '/home/me/junk', 'more/../../a.txt', false),
+    ]) {
+      late BuildContext context;
+      await tester.pumpWidget(MaterialApp(
+          home: Builder(builder: (value) {
+        context = value;
+        return const SizedBox.shrink();
+      })));
+      final session = const Uuid().v4obj();
+      final manager = _DialogHarness(context);
+      var nextJobId = 0;
+      final removed = <String>[];
+      late FileFetcher fileFetcher;
+      final jobController = JobController(() => session, () => manager,
+          isCurrentSession: (actual) => actual == session,
+          requests: _jobRequests(),
+          nextJobId: () => ++nextJobId);
+      fileFetcher = FileFetcher(() => session,
+          requests: FileFetcherRequests(
+            readDirectory: (actual, path, _) async {
+              fileFetcher.tryCompleteTask(actual,
+                  jsonEncode({'id': 0, 'path': path, 'entries': []}), 'false');
+            },
+            readEmptyDirectories: (_, __, ___) async {},
+            readDirectoryTree: (actual, id, path, _, __) async {
+              fileFetcher.tryCompleteTask(
+                  actual,
+                  jsonEncode({
+                    'id': id,
+                    // Whoever forges the list can name another folder as well.
+                    'path': '/somewhere/else',
+                    'entries': [
+                      {
+                        'entry_type': 4,
+                        'name': name,
+                        'size': 1,
+                        'modified_time': 1
+                      }
+                    ]
+                  }),
+                  'false');
+            },
+          ));
+      Future<void> remove(SessionID actual, int id, String path, int fileNum) async {
+        removed.add(path);
+        scheduleMicrotask(() => jobController.jobDone(
+            {'id': '$id', 'file_num': '$fileNum', 'speed': '0'}, actual));
+      }
+
+      final controller = FileController(
+        isLocal: false,
+        getSessionID: () => session,
+        // Without one, the refusal is only written to the log.
+        getDialogManager: () => isBelow ? manager : null,
+        isCurrentSession: (actual) => actual == session,
+        getPeerPlatform: () => platform,
+        comparePeerVersion: (_) => 1,
+        jobController: jobController,
+        fileFetcher: fileFetcher,
+        getOtherSideDirectoryData: () =>
+            DirectoryData(FileDirectory(), DirectoryOptions()),
+        translateText: _identityTranslate,
+        requests: _controllerRequests(
+          removeFile: (actual, id, path, _, fileNum) =>
+              remove(actual, id, path, fileNum),
+          removeEmptyDirectories: (actual, id, path, _) =>
+              remove(actual, id, path, 0),
+        ),
+      );
+      controller.options.value.isWindows = platform == 'Windows';
+      controller.directory.value.path =
+          PathUtil.dirname(folder, platform == 'Windows');
+      final removal = controller.removeAction(SelectedItems(isLocal: false)
+        ..add(Entry()
+          ..entryType = 0
+          ..name = 'sub'
+          ..path = folder));
+      if (isBelow) {
+        await manager.opened.future;
+        await manager.dialog.onSubmit!.call();
+      }
+      expect(await removal, isBelow, reason: name);
+      final separator = platform == 'Windows' ? r'\' : '/';
+      expect(removed, isBelow ? ['$folder$separator$name', folder] : isEmpty,
+          reason: name);
     }
   });
 

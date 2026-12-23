@@ -4166,7 +4166,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                     Some(login_response::Union::PeerInfo(pi)) => {
                         let named_display = pi.current_display;
-                        let pi = bound_peer_info(pi);
+                        let mut pi = bound_peer_info(pi);
                         let initial_display = pi.current_display;
                         self.clip_peer =
                             wire::Peer::new(pi.clipboard_parts_version, &pi.platform);
@@ -4220,6 +4220,9 @@ impl<T: InvokeUiSession> Remote<T> {
                                 return false;
                             }
                         }
+                        // The window shows it when it has taken away what it showed while connecting.
+                        let missing = self.handler.lc.read().unwrap().missing_administrator_rights(&pi);
+                        pi.features.mut_or_insert_default().no_administrator = missing.unwrap_or_default();
                         self.handler.handle_peer_info(pi);
                         if shows_nothing {
                             log::info!("The host begins with display {named_display}, which is gone");
@@ -5581,6 +5584,9 @@ impl<T: InvokeUiSession> Remote<T> {
             .iter()
             .filter_map(|display| usize::try_from(*display).ok())
             .collect();
+        if let Some(recording) = &self.recording {
+            recording.show(self.wanted_displays.iter().copied());
+        }
         for (display, thread) in &self.video_threads {
             if !self.wanted_displays.contains(display) {
                 // False means that the decoder has ended, so there is nothing to free.
@@ -5856,6 +5862,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 display_idx: 0,
                 camera: self.handler.is_view_camera(),
             }, self.recording_changed.clone());
+            attempt.show(self.wanted_displays.iter().copied());
             for (&display, video) in &self.video_threads {
                 if let Some(writer) = attempt.writer(display) {
                     if video.media_thread.admit_control(VideoControl::RecordScreen(Some(writer)))
@@ -6574,6 +6581,25 @@ mod tests {
             };
             assert_eq!(ends_its_own_update(&pi), expected);
         }
+    }
+
+    #[test]
+    fn a_session_says_why_it_has_only_ordinary_rights() {
+        let mut lc = LoginConfigHandler::default();
+        lc.conn_type = ConnType::TERMINAL;
+        let mut pi = PeerInfo::new();
+        assert_eq!(lc.missing_administrator_rights(&pi), None, "nobody has asked for them");
+        lc.config.options.insert("terminal-as-administrator".to_owned(), "Y".to_owned());
+        let too_old = lc.missing_administrator_rights(&pi).unwrap();
+        assert!(too_old.contains("too old"), "{too_old}");
+        pi.features.mut_or_insert_default().no_administrator = "The user has none.".to_owned();
+        let none = lc.missing_administrator_rights(&pi).unwrap();
+        assert!(none.ends_with("ordinary rights. The user has none."), "{none}");
+        pi.features.mut_or_insert_default().is_administrator = true;
+        assert_eq!(lc.missing_administrator_rights(&pi), None);
+        lc.conn_type = ConnType::DEFAULT_CONN;
+        pi.features.mut_or_insert_default().is_administrator = false;
+        assert_eq!(lc.missing_administrator_rights(&pi), None, "a desktop has no such choice");
     }
 
     #[test]

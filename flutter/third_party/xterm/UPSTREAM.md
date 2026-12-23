@@ -29,7 +29,8 @@ root. Our changes since then:
 - `ui/custom_text_edit.dart` remembers what it has sent of the system's text field
   and empties that field in a pause. Upstream emptied it after each letter and
   sent its whole text with the next one, so fast typing doubled letters, and
-  words of an input method came several times.
+  words of an input method came several times. It also names the window of the
+  field. Upstream does not, and Flutter for Windows then gives no letters.
 - `paste()` leaves out control characters other than tab and line breaks, because
   a text with the end of a bracketed paste in it ran commands. Without that mode
   `confirmLines` is asked before a text with line breaks is sent. What an input

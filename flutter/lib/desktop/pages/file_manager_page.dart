@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter_hbb/common/widgets/administrator_rights.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/popup_menu_position.dart';
@@ -69,6 +70,13 @@ class FileManagerPage extends StatefulWidget {
 
   FFI get ffi => (_lastState.value! as _FileManagerPageState)._ffi;
 
+  /// Returns when the other computer knows that the session is over. With its last window the program can end. If it
+  /// were faster, the other computer would wait for this one to come back, for minutes.
+  Future<void> prepareForRemoval() async {
+    final state = _lastState.value;
+    if (state is _FileManagerPageState) await state._closeSession();
+  }
+
   @override
   State<StatefulWidget> createState() {
     final state = _FileManagerPageState();
@@ -87,6 +95,7 @@ class _FileManagerPageState extends State<FileManagerPage>
 
   late FFI _ffi;
   late final SessionID _sessionId;
+  Future<void>? _closing;
 
   FileModel get model => _ffi.fileModel;
   JobController get jobController => model.jobController;
@@ -114,28 +123,30 @@ class _FileManagerPageState extends State<FileManagerPage>
     WidgetsBinding.instance.addObserver(this);
   }
 
+  Future<void> _closeSession() => _closing ??= () async {
+        try {
+          try {
+            await model.close(_sessionId);
+          } catch (error, stackTrace) {
+            debugPrint('Failed to close file model session $_sessionId: $error');
+            debugPrintStack(stackTrace: stackTrace);
+          }
+          await _ffi.close(expectedSessionId: _sessionId);
+        } catch (error, stackTrace) {
+          debugPrint('Failed to finish file session $_sessionId cleanup: $error');
+          debugPrintStack(stackTrace: stackTrace);
+        } finally {
+          if (_ffi.sessionId == _sessionId) {
+            _ffi.dialogManager.dismissAll();
+          }
+          Get.delete<FFI>(tag: 'ft_${widget.id}');
+        }
+      }();
+
   @override
   void dispose() {
     WakelockManager.disable(_uniqueKey);
-    unawaited(() async {
-      try {
-        try {
-          await model.close(_sessionId);
-        } catch (error, stackTrace) {
-          debugPrint('Failed to close file model session $_sessionId: $error');
-          debugPrintStack(stackTrace: stackTrace);
-        }
-        await _ffi.close(expectedSessionId: _sessionId);
-      } catch (error, stackTrace) {
-        debugPrint('Failed to finish file session $_sessionId cleanup: $error');
-        debugPrintStack(stackTrace: stackTrace);
-      } finally {
-        if (_ffi.sessionId == _sessionId) {
-          _ffi.dialogManager.dismissAll();
-        }
-        Get.delete<FFI>(tag: 'ft_${widget.id}');
-      }
-    }());
+    unawaited(_closeSession());
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -582,7 +593,10 @@ class _FileManagerViewState extends State<FileManagerView> {
                       Text(isLocal
                               ? translate("Local Computer")
                               : translate("Remote Computer"))
-                          .marginOnly(left: 8.0)
+                          .marginOnly(left: 8.0),
+                      if (!isLocal)
+                        AdministratorSign(_ffi.ffiModel)
+                            .marginOnly(left: 8.0)
                     ],
                   ),
                   preferredSize: Size(double.infinity, 70))
@@ -806,7 +820,7 @@ class _FileManagerViewState extends State<FileManagerView> {
                                     !_ffi.isCurrentSession(
                                         expectedSessionId)) return;
                                 setState(() {
-                                  errorText = e.toString();
+                                  errorText = fileErrorText(e);
                                 });
                                 return;
                               }
@@ -841,6 +855,7 @@ class _FileManagerViewState extends State<FileManagerView> {
                                       "Please enter the folder name",
                                     ),
                                     errorText: errorText,
+                                    errorMaxLines: 5,
                                   ),
                                   controller: name,
                                   autofocus: true,
@@ -1065,7 +1080,8 @@ class _FileManagerViewState extends State<FileManagerView> {
   }
 
   Widget menu({bool isLocal = false}) {
-    final List<MenuEntryBase<String>> items = [
+    // Made when it is opened, because only then it is known what the computer can do.
+    List<MenuEntryBase<String>> makeItems() => [
       MenuEntrySwitch<String>(
         switchType: SwitchType.scheckbox,
         text: translate("Show Hidden Files"),
@@ -1079,6 +1095,15 @@ class _FileManagerViewState extends State<FileManagerView> {
         padding: kDesktopMenuPadding,
         dismissOnClicked: true,
       ),
+      if (!isLocal && _ffi.ffiModel.pi.platform == kPeerPlatformWindows)
+        MenuEntrySwitch<String>(
+          switchType: SwitchType.scheckbox,
+          text: translate(AdministratorRights.label),
+          getter: () => AdministratorRights.ofFiles.areChosen(_ffi),
+          setter: (bool v) => AdministratorRights.ofFiles.choose(_ffi, v),
+          padding: kDesktopMenuPadding,
+          dismissOnClicked: true,
+        ),
       MenuEntryButton(
           childBuilder: (style) => Text(translate("Select All"), style: style),
           proc: () {
@@ -1110,7 +1135,7 @@ class _FileManagerViewState extends State<FileManagerView> {
           mod_menu.showMenu(
             context: context,
             position: popupMenuPosition(context, offset),
-            items: items
+            items: makeItems()
                 .map(
                   (e) => e.build(
                     context,

@@ -91,6 +91,8 @@ use ipc_auth::linux_proc_stat_start_time;
 pub(crate) use ipc_auth::log_rejected_windows_ipc_connection;
 #[cfg(windows)]
 pub(crate) use ipc_auth::seal_windows_cm_launch_parent_handle;
+#[cfg(windows)]
+pub(crate) use ipc_auth::session_user_sid;
 #[cfg(target_os = "macos")]
 pub(crate) use ipc_auth::macos_deployed_helper_matches_installed_app_bytes;
 #[cfg(target_os = "linux")]
@@ -2170,6 +2172,8 @@ pub enum Data {
         is_file_transfer: bool,
         is_view_camera: bool,
         is_terminal: bool,
+        /// The manager has no say in this session: whatever it sends is ignored.
+        only_shown: bool,
         peer_id: String,
         name: String,
         authorized: bool,
@@ -2217,6 +2221,8 @@ pub enum Data {
     CmErr(String),
     /// The connection manager is gone, and the session waits for another one.
     CmLost,
+    /// The connection manager has taken the login.
+    CmReady,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

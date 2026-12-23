@@ -659,5 +659,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The connections in the tunnel have ended, because the remote computer was away for too long or has restarted. New ones work as soon as it answers.", "Les connexions du tunnel sont terminées, car l’ordinateur distant a été absent trop longtemps ou a redémarré. De nouvelles fonctionneront dès qu’il répondra."),
         ("Each line runs as soon as it is pasted.", "Chaque ligne s’exécute dès qu’elle est collée."),
         ("Lines: {}", "Lignes : {}"),
+        ("The other computer asked for administrator rights. Only it can end this session.", "L’autre ordinateur a demandé des droits d’administrateur. Lui seul peut mettre fin à cette session."),
     ].iter().cloned().collect();
 }

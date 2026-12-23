@@ -832,22 +832,29 @@ class CmControlPanel extends StatelessWidget {
             ],
           ),
         ),
-        Row(
-          children: [
-            Expanded(
-              child: buildButton(context,
-                  color: Colors.redAccent,
-                  onClick: handleDisconnect,
-                  text: 'Disconnect',
-                  icon: Icon(
-                    Icons.link_off_rounded,
-                    color: Colors.white,
-                    size: 14,
-                  ),
-                  textColor: Colors.white),
-            ),
-          ],
-        )
+        if (client.onlyShown)
+          Text(
+            translate(
+                'The other computer asked for administrator rights. Only it can end this session.'),
+            textAlign: TextAlign.center,
+          ).marginSymmetric(horizontal: 8)
+        else
+          Row(
+            children: [
+              Expanded(
+                child: buildButton(context,
+                    color: Colors.redAccent,
+                    onClick: handleDisconnect,
+                    text: 'Disconnect',
+                    icon: Icon(
+                      Icons.link_off_rounded,
+                      color: Colors.white,
+                      size: 14,
+                    ),
+                    textColor: Colors.white),
+              ),
+            ],
+          )
       ],
     ).marginOnly(bottom: buttonBottomMargin);
   }

@@ -450,6 +450,8 @@ pub struct Client {
     pub is_file_transfer: bool,
     pub is_view_camera: bool,
     pub is_terminal: bool,
+    /// The session ignores what comes from here, so there is no button that would end it.
+    pub only_shown: bool,
     pub port_forward: String,
     pub conn_type: ipc::CmAuthConnType,
     pub name: String,
@@ -1168,6 +1170,7 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
         is_file_transfer: bool,
         is_view_camera: bool,
         is_terminal: bool,
+        only_shown: bool,
         port_forward: String,
         conn_type: ipc::CmAuthConnType,
         peer_id: String,
@@ -1191,6 +1194,7 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
             is_file_transfer,
             is_view_camera,
             is_terminal,
+            only_shown,
             port_forward,
             conn_type,
             name,
@@ -1512,7 +1516,7 @@ where
                                 break;
                             }
                             match data {
-                                Data::Login{id, is_file_transfer, is_view_camera, is_terminal, port_forward, conn_type, peer_id, name, authorized, connected_at, keyboard, clipboard, audio, file, file_transfer_enabled: _file_transfer_enabled, privacy_mode, cm_auth_token} => {
+                                Data::Login{id, is_file_transfer, is_view_camera, is_terminal, only_shown, port_forward, conn_type, peer_id, name, authorized, connected_at, keyboard, clipboard, audio, file, file_transfer_enabled: _file_transfer_enabled, privacy_mode, cm_auth_token} => {
                                     log::debug!("conn_id: {}", id);
                                     if self.client_owner.is_some() {
                                         log::warn!(
@@ -1590,6 +1594,7 @@ where
                                         is_file_transfer,
                                         is_view_camera,
                                         is_terminal,
+                                        only_shown,
                                         port_forward,
                                         conn_type,
                                         peer_id,
@@ -1630,6 +1635,10 @@ where
                                     self.client_owner = Some(client_owner);
                                     self.file_authority = file_authority;
                                     self.cm_auth_token = cm_auth_token;
+                                    if let Err(error) = self.stream.send(&Data::CmReady).await {
+                                        log::error!("failed to answer the login: {error}");
+                                        break;
+                                    }
                                     continue;
                                 }
                                 Data::Close => {
@@ -2116,7 +2125,7 @@ async fn ipc_task<T: InvokeUiCM>(stream: Connection, cm: ConnectionManager<T>) {
 #[tokio::main(flavor = "current_thread")]
 pub async fn start_ipc<T: InvokeUiCM>(cm: ConnectionManager<T>) {
     #[cfg(target_os = "windows")]
-    {
+    if !crate::common::is_administrator_files() {
         let enabled = crate::Connection::is_permission_enabled_locally(OPTION_ENABLE_FILE_TRANSFER);
         let mut lock = crate::ui_interface::IS_FILE_TRANSFER_ENABLED
             .lock()
@@ -2357,6 +2366,7 @@ pub async fn start_listen<T: InvokeUiCM>(
                 is_file_transfer,
                 is_view_camera,
                 is_terminal,
+                only_shown,
                 port_forward,
                 conn_type,
                 peer_id,
@@ -2406,6 +2416,7 @@ pub async fn start_listen<T: InvokeUiCM>(
                     is_file_transfer,
                     is_view_camera,
                     is_terminal,
+                    only_shown,
                     port_forward,
                     conn_type,
                     peer_id,
@@ -3782,6 +3793,19 @@ mod owner_tests;
 mod tests {
     use super::*;
 
+    /// The first word of the manager is that it has taken the login.
+    async fn next_after_login<S>(peer: &mut ipc::ConnectionTmpl<S>) -> ResultType<Option<Data>>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        loop {
+            match peer.next().await {
+                Ok(Some(Data::CmReady)) => {}
+                other => return other,
+            }
+        }
+    }
+
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     mod receive_cleanup;
 
@@ -3919,6 +3943,7 @@ mod tests {
             is_file_transfer: file,
             is_view_camera: conn_type == ipc::CmAuthConnType::ViewCamera,
             is_terminal: conn_type == ipc::CmAuthConnType::Terminal,
+            only_shown: false,
             port_forward: if conn_type == ipc::CmAuthConnType::PortForward {
                 "127.0.0.1:1".to_owned()
             } else {
@@ -4147,7 +4172,7 @@ mod tests {
             let mut received = Vec::new();
             let mut initialized = 0;
             let error = loop {
-                let response = tokio::time::timeout(std::time::Duration::from_secs(2), peer.next())
+                let response = tokio::time::timeout(std::time::Duration::from_secs(2), next_after_login(&mut peer))
                     .await.unwrap().unwrap().unwrap();
                 let Data::CmFileResponse(envelope) = response else {
                     panic!("expected typed file reply");
@@ -4222,7 +4247,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     async fn next_read_response(peer: &mut ipc::ConnectionTmpl<tokio::net::UnixStream>, patience: std::time::Duration)
         -> Option<(ipc::CmFileResponseKind, usize)> {
-        let response = tokio::time::timeout(patience, peer.next()).await.ok()?.unwrap().unwrap();
+        let response = tokio::time::timeout(patience, next_after_login(peer)).await.ok()?.unwrap().unwrap();
         let Data::CmFileResponse(envelope) = response else { panic!("expected typed file reply") };
         let length = match *envelope.response {
             ipc::CmFileResponseKind::ReadBlock { .. } => peer.next_raw().await.unwrap().len(),
@@ -4342,7 +4367,7 @@ mod tests {
                     assert!(!early_effect);
                 }
                 let Data::CmFileResponse(response) = tokio::time::timeout(
-                    std::time::Duration::from_secs(2), peer.next(),
+                    std::time::Duration::from_secs(2), next_after_login(&mut peer),
                 ).await.unwrap().unwrap().unwrap() else { panic!("typed native operation response"); };
                 assert_eq!(response.conn_id, id);
                 assert_eq!(response.cm_auth_token, "test-token");
@@ -4429,7 +4454,7 @@ mod tests {
         };
         let decoded = tokio::time::timeout(std::time::Duration::from_secs(2), async {
             sender.send(&data).await.expect("write actual native IPC frame");
-            peer.next().await.expect("read actual native IPC frame").expect("one IPC frame")
+            next_after_login(peer).await.expect("read actual native IPC frame").expect("one IPC frame")
         }).await.expect("native IPC response deadline");
         let Data::CmFileResponse(envelope) = decoded else { panic!("expected typed CM file response"); };
         assert_eq!(envelope.conn_id, 42);
@@ -4533,7 +4558,7 @@ mod tests {
             cm_auth_token: "test-token".to_owned(),
             fs: ipc::FS::ReadDir { dir: get_string(&temp.path), include_hidden: true, request_id: 8 },
         }).await.unwrap();
-        let response = tokio::time::timeout(std::time::Duration::from_secs(2), peer.next())
+        let response = tokio::time::timeout(std::time::Duration::from_secs(2), next_after_login(&mut peer))
             .await.unwrap().unwrap().unwrap();
         let Data::CmFileResponse(envelope) = response else { panic!("expected typed directory reply"); };
         let ipc::CmFileResponseKind::ReadDirectory { request_id, result: Ok(directory), .. } =
@@ -4564,7 +4589,7 @@ mod tests {
         let stale_sender = CLIENTS.read().unwrap().clients[&id].tx.clone();
         peer.send(&request).await.unwrap();
         for expected_init in [true, false] {
-            let response = tokio::time::timeout(std::time::Duration::from_secs(2), peer.next())
+            let response = tokio::time::timeout(std::time::Duration::from_secs(2), next_after_login(&mut peer))
                 .await.unwrap().unwrap().unwrap();
             let Data::CmFileResponse(envelope) = response else { panic!("expected typed file reply"); };
             assert!(match *envelope.response {
@@ -4590,7 +4615,7 @@ mod tests {
         peer.send(&request).await.unwrap();
         let mut received = Vec::new();
         loop {
-            let response = tokio::time::timeout(std::time::Duration::from_secs(2), peer.next())
+            let response = tokio::time::timeout(std::time::Duration::from_secs(2), next_after_login(&mut peer))
                 .await.unwrap().unwrap().unwrap();
             let Data::CmFileResponse(envelope) = response else { panic!("expected typed file reply"); };
             match *envelope.response {
@@ -4968,7 +4993,7 @@ mod tests {
             .send_raw(bytes::Bytes::from(vec![0; ipc::CM_FILE_BLOCK_MAX_FRAME_BYTES]))
             .await
             .unwrap();
-        let response = tokio::time::timeout(std::time::Duration::from_secs(2), valid_peer.next())
+        let response = tokio::time::timeout(std::time::Duration::from_secs(2), next_after_login(&mut valid_peer))
             .await
             .expect("exact-limit block must reach the file handler")
             .expect("exact-limit response must be readable")
@@ -5242,7 +5267,7 @@ mod tests {
             true,
         ));
 
-        let readiness = tokio::time::timeout(std::time::Duration::from_secs(3), peer.next())
+        let readiness = tokio::time::timeout(std::time::Duration::from_secs(3), next_after_login(&mut peer))
             .await
             .expect("CM readiness must be bounded")
             .expect("CM readiness frame must be readable")
@@ -5298,7 +5323,7 @@ mod tests {
             assert_controlled_route_vacant(id);
             peer.send(&Data::Close).await.unwrap();
             // The session was told nothing about the clipboard, and it lasted until this end.
-            assert!(!matches!(peer.next().await, Ok(Some(_))));
+            assert!(!matches!(next_after_login(&mut peer).await, Ok(Some(_))));
             join_cm_route_test_runner(task).await;
             assert_eq!(lock_cm_egress_test(&ui.removed).len(), 1);
         }
@@ -6006,6 +6031,7 @@ mod tests {
         let admission = std::thread::spawn(move || {
             manager.add_connection(
                 id,
+                false,
                 false,
                 false,
                 false,
@@ -7431,6 +7457,7 @@ mod tests {
             is_file_transfer: false,
             is_view_camera: false,
             is_terminal: false,
+            only_shown: false,
             peer_id: "peer".to_owned(),
             name: "owner".to_owned(),
             authorized: true,
@@ -7474,6 +7501,7 @@ mod tests {
             is_file_transfer: false,
             is_view_camera: false,
             is_terminal: false,
+            only_shown: false,
             port_forward: String::new(),
             conn_type: ipc::CmAuthConnType::Remote,
             name: "owner".to_owned(),
@@ -7528,6 +7556,7 @@ mod tests {
             is_file_transfer: false,
             is_view_camera: false,
             is_terminal: false,
+            only_shown: false,
             port_forward: String::new(),
             conn_type: ipc::CmAuthConnType::Remote,
             name: "owner".to_owned(),
@@ -7617,6 +7646,7 @@ mod tests {
             peer.send(&cm_test_login(ID)).await.unwrap();
             println!("CM_DURATION_CHILD=login-sent");
             io::stdout().flush().unwrap();
+            assert!(matches!(peer.next().await.unwrap(), Some(Data::CmReady)), "the login is not answered");
             assert!(matches!(peer.next().await.unwrap(), Some(Data::ChatMessage { text }) if text == "finish"));
             peer.send(&Data::Disconnected).await.unwrap();
             return;

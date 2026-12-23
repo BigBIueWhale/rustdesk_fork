@@ -2863,10 +2863,14 @@ pub(crate) fn windows_object_security(handle: winapi::shared::ntdef::HANDLE) -> 
     windows_config_acl::object_security(handle)
 }
 
-/// The account of this process.
+/// The account of this process, unless the user has programs without its rights. Those have the same account.
 #[cfg(windows)]
-pub(crate) fn windows_user_sid() -> std::io::Result<String> {
+pub(crate) fn windows_trusted_user() -> std::io::Result<Option<String>> {
+    if windows_config_acl::is_split_elevated() {
+        return Ok(None);
+    }
     windows_config_acl::current_user_sid_string()
+        .map(Some)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, format!("{error:#}")))
 }
 
@@ -2978,7 +2982,7 @@ mod windows_config_acl {
 
     /// Whether the same user also runs programs without this process's rights. Those programs
     /// control the profile, so its paths and files must not steer what this process does.
-    fn is_split_elevated() -> bool {
+    pub(super) fn is_split_elevated() -> bool {
         static SPLIT_ELEVATED: OnceLock<bool> = OnceLock::new();
         *SPLIT_ELEVATED.get_or_init(|| match current_token_elevation_type() {
             Ok(elevation) => elevation == TokenElevationTypeFull,

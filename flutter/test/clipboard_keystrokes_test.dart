@@ -22,6 +22,8 @@ class _Binding implements RustdeskImpl {
         return invocation.namedArguments[#name] as String;
       case #sessionGetCommonSync:
         return 'false';
+      case #mainGetCommonSync:
+        return '';
       case #sessionTypeSavedSystemPassword:
         final failure = systemPasswordFailure;
         typedSystemPassword.add(invocation.namedArguments[#sessionId] as SessionID);

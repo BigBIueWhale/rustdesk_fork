@@ -7,17 +7,23 @@ import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/native_model.dart';
+import 'package:flutter_hbb/native/common.dart' show operatingSystem;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:uuid/uuid.dart';
 
 class _Binding implements RustdeskImpl {
   final calls = <List<Object>>[];
   Future<String> Function() complete = () async => '';
+  String viewerFile = '';
   @override
   dynamic noSuchMethod(Invocation invocation) {
     switch (invocation.memberName) {
       case #translate:
         return invocation.namedArguments[#name] as String;
+      case #mainGetCommonSync:
+        return viewerFile;
+      case #mainGetHomeDir:
+        return Future.value(r'C:\Users\guest');
       case #sessionHandleScreenshot:
         calls.add([
           invocation.namedArguments[#sessionId] as SessionID,
@@ -121,6 +127,20 @@ class _Fixture {
 }
 
 void main() {
+  testWidgets('the viewer in a single file saves a screenshot in the folder of the user', (tester) async {
+    final system = operatingSystem;
+    operatingSystem = 'windows';
+    addTearDown(() => operatingSystem = system);
+    for (final viewerFile in ['', 'forgets']) {
+      final f = _Fixture();
+      f.binding.viewerFile = viewerFile;
+      await f.open(tester);
+      await f.press(tester);
+      final options = f.picker.requests.single['options'] as SaveDialogOptions;
+      expect(options.initialDirectory, viewerFile.isEmpty ? isNull : r'C:\Users\guest');
+    }
+  });
+
   testWidgets('screenshot save preserves selected path and exact request', (tester) async {
     final f = _Fixture();
     await f.open(tester);

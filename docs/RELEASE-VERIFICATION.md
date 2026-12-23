@@ -12,7 +12,8 @@ you already trust. It belongs to one version and one commit of the source.
 sha256sum rustdesk-1.4.7-hardened.7.deb
 ```
 
-On Windows: `Get-FileHash rustdesk-1.4.7-hardened.7-setup.exe` in PowerShell. Every character has to be the same.
+On Windows: `Get-FileHash rustdesk-1.4.7-hardened.7-setup.exe` in PowerShell, and in the same way for the `.msi` and for `-viewer.exe`. Every character
+has to be the same. Check the viewer at home, before you take it to a computer that is not yours.
 
 **Build it yourself** from the commit that the release names, and compare. The release says which packages were built twice with the same
 result. How to build is in [scripts/README.md](../scripts/README.md). So far only we can expect the same bytes: the images with the compilers

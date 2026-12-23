@@ -32,6 +32,9 @@ login screen, or for all at once: `sudo systemctl mask sleep.target suspend.targ
 
 ## Windows
 
+There are three files. `-setup.exe` is the one to install. The `.msi` contains the same program, for administrators who distribute it. `-viewer.exe`
+installs nothing and [only controls others](#on-a-computer-that-is-not-yours).
+
 64-bit Windows 10 version 1607 or later, or Windows 11. Run `rustdesk-setup.exe` or the MSI as an administrator, then set the password in
 the window of the program.
 
@@ -55,6 +58,45 @@ If no monitor is connected, Windows has no desktop that could be shown. The view
 the terminal work all the same. For a picture put a **dummy plug** into a video output of the computer, HDMI or DisplayPort as it has them. It costs
 a few euros, and Windows takes it for a monitor. A monitor that is only switched off is often enough too, but some of them disappear for
 Windows when they are off.
+
+## On a computer that is not yours
+
+To reach your computers from there, nothing has to be installed, and you need no rights on it.
+
+**On Windows,** open `rustdesk-1.4.7-hardened.7-viewer.exe`, for example from a stick. It can only control others; nobody can reach the computer
+through it. It does not touch a RustDesk that is installed there. When you close it, it has forgotten all addresses, passwords and settings, and removes its
+own files and what you had copied in it or on the other computer. It says so if you copied that in the last minute. What you want to take along, paste
+before.
+
+- *Take your computers along:* "Keep settings beside this file" in the settings puts them into a folder on the stick: addresses, names of computers and of
+  users, the addresses of network cards for waking, the paths of unfinished transfers, the address of a proxy, and how you like the windows. Passwords never get there. The one for a
+  login screen can only be typed, not saved. Whoever finds the stick can read the rest. If there is such a folder already, for example because somebody else has opened the same file in *Downloads*, the start page
+  says so, and "Keep nothing this time" leaves it as it was. Opened for one computer, as with `--connect 192.0.2.10`, the viewer only reads the folder.
+- *Windows warns of the file* because nobody known to Microsoft has signed it: *More info*, then *Run anyway*. [Check it](RELEASE-VERIFICATION.md)
+  before, on a computer of yours. If the rules of a company allow only installed programs, or *Smart App Control* is on, it does not start.
+- *If it could not clean up,* because the power failed or somebody ended it in the task manager, the files of the program stay in
+  `%LOCALAPPDATA%\RustDesk Viewer`, with nothing of yours in them. The next start there removes them, or you do.
+- *As administrator* it is not needed. It then puts its files below `%ProgramFiles%\RustDesk Viewer` meanwhile, and only reads the settings beside the file.
+
+**What no program can prevent:** the computer belongs to somebody else. It can record what you type and see, the password too. So set a different password
+on the host afterwards, from a computer that you trust. The network sees which address you connect to.
+
+**What stays there:** recordings and files that you have saved, the names of files and folders that you have chosen in a window for that, a note of Windows
+that a program with this name has run, and what the driver of the graphics card keeps to draw faster, which contains no picture.
+
+**On Debian and Ubuntu,** unpack the package instead of installing it, and give the program an empty home folder:
+
+```sh
+dpkg-deb -x rustdesk-1.4.7-hardened.7.deb viewer
+export XAUTHORITY=${XAUTHORITY:-$HOME/.Xauthority}
+export HOME=$PWD/viewer/home XDG_CONFIG_HOME=$PWD/viewer/home XDG_CACHE_HOME=$PWD/viewer/home
+mkdir viewer/home
+viewer/usr/share/rustdesk/rustdesk
+rm -r viewer
+```
+
+All that it keeps lies in `viewer/home` until the last line. Close the terminal afterwards, because it has the empty home folder too. The program needs
+the libraries of an ordinary desktop.
 
 ## Make it reachable
 

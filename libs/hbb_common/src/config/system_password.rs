@@ -45,6 +45,9 @@ impl PeerConfig {
 
     pub fn save_system_password(id: &str, password: &str) -> crate::ResultType<()> {
         check_system_password(password)?;
+        if super::keeps_nothing() {
+            bail!("the viewer in a single file saves no such password");
+        }
         let sealed = encrypt_vec_or_original(&[FIRST, password.as_bytes()].concat(), FIRST.len() + MAX_LENGTH);
         if sealed.is_empty() {
             bail!("the password cannot be sealed");

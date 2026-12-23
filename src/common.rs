@@ -778,12 +778,13 @@ pub fn get_app_name() -> String {
 
 #[inline]
 pub fn is_rustdesk() -> bool {
-    hbb_common::config::APP_NAME.read().unwrap().eq("RustDesk")
+    // The viewer in a single file has a name of its own, but it is the same program.
+    hbb_common::config::APP_NAME.read().unwrap().eq("RustDesk") || hbb_common::config::keeps_nothing()
 }
 
 #[inline]
 pub fn get_uri_prefix() -> String {
-    format!("{}://", get_app_name().to_lowercase())
+    format!("{}://", get_app_name().to_lowercase().replace(' ', "-"))
 }
 
 #[cfg(target_os = "macos")]
@@ -1283,7 +1284,7 @@ pub fn get_builtin_option(key: &str) -> String {
 
 #[inline]
 pub fn is_custom_client() -> bool {
-    get_app_name() != "RustDesk"
+    !is_rustdesk()
 }
 
 pub fn verify_login(_raw: &str, _id: &str) -> bool {

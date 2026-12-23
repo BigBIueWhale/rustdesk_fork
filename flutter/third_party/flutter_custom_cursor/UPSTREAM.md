@@ -8,7 +8,7 @@ The runtime Dart, Linux, macOS and Windows source and build descriptions are
 retained with the upstream Apache-2.0 license. Example applications, placeholder
 tests and template documentation are omitted. Native ownership verification lives
 in `scripts/test-linux-cursor-image.py` and `scripts/test-linux-cursor-image.cc`.
-Linux cursor registration owns its copied pixbuf with `g_autoptr`, releasing the
-reference when registration returns, including when cursor creation fails.
+On Linux the image comes as plain pixels, not as a PNG file. Registration releases
+its pixbuf when it returns, including when cursor creation fails.
 An image that cannot become a cursor gets an error as its answer. Upstream built a
 string from a null pointer there, which ends the program.

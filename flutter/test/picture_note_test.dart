@@ -20,6 +20,7 @@ void main() {
   testWidgets('a display without a new picture says so until it has one',
       (tester) async {
     final notes = <int, String>{}.obs;
+    final silentSeconds = 0.obs;
     var clicks = 0;
     // As large as a display in a window that shows sixteen of them, and as one
     // that has a window for itself.
@@ -31,7 +32,9 @@ void main() {
             child: Stack(fit: StackFit.expand, children: [
               GestureDetector(
                   onTap: () => clicks++, child: const ColoredBox(color: Colors.red)),
-              PictureNote(notes, 1, takesInput: size.width > 100),
+              PictureNote(notes, 1,
+                  takesInput: () =>
+                      silentSeconds.value == 0 && size.width > 100),
             ]),
           ),
         ),
@@ -49,6 +52,13 @@ void main() {
       expect(find.byType(Text), findsOneWidget);
       expect(find.textContaining('Mouse and keyboard'),
           size.width > 100 ? findsOneWidget : findsNothing);
+      // Nothing is sent while the remote computer does not answer.
+      silentSeconds.value = 5;
+      await tester.pump();
+      expect(find.textContaining('Mouse and keyboard'), findsNothing);
+      expect(find.textContaining('not enough memory'), findsOneWidget);
+      silentSeconds.value = 0;
+      await tester.pump();
       expect(tester.takeException(), isNull);
       // The picture is covered, and the remote computer gets the click.
       final cover = tester.widget<Container>(find.descendant(

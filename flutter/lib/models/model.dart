@@ -453,9 +453,13 @@ class FfiModel with ChangeNotifier {
 
   bool get viewOnly => _viewOnly;
 
-  /// Whether what is typed and clicked here goes to the remote computer.
-  bool get takesInput =>
-      parent.target?.connType == ConnType.defaultConn && keyboard && !viewOnly;
+  /// Whether what is typed and clicked here goes to the remote computer. It is
+  /// not sent while that does not answer, see [SilenceNotice].
+  bool takesInput() =>
+      silentSeconds.value == 0 &&
+      parent.target?.connType == ConnType.defaultConn &&
+      keyboard &&
+      !viewOnly;
   bool get showMyCursor => _showMyCursor;
 
   set inputBlocked(v) {

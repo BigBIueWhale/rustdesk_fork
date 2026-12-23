@@ -611,7 +611,7 @@ class PictureNote extends StatelessWidget {
 
   /// What is typed and clicked here goes to the remote computer, also while its
   /// picture is covered. That can be what it needs, to wake its screen.
-  final bool takesInput;
+  final bool Function() takesInput;
 
   @override
   Widget build(BuildContext context) {
@@ -631,7 +631,7 @@ class PictureNote extends StatelessWidget {
               child: Text(
                 [
                   translate(note),
-                  if (takesInput)
+                  if (takesInput())
                     translate(
                         'Mouse and keyboard still reach the other computer.'),
                 ].join(' '),

@@ -6284,8 +6284,13 @@ mod tests {
         isolate();
         // Nothing is saved, so the address gets its usual form.
         assert_eq!(PeerConfig::id_of("[2001:DB8::51]:21118"), "2001:db8::51");
-        // This is how an earlier version saved it.
         let saved = "192.0.2.51:21118";
+        // On Windows the settings stay in the folder of the account, whatever isolate() says, and an earlier run has left
+        // these two there.
+        for id in ["192.0.2.51", saved] {
+            PeerConfig::remove(id).ok();
+        }
+        // This is how an earlier version saved it.
         PeerConfig::default().store(saved).unwrap();
         for address in ["192.0.2.51", saved, "::ffff:192.0.2.51"] {
             assert_eq!(PeerConfig::id_of(address), saved);

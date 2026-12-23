@@ -130,7 +130,8 @@ sudo rustdesk --password
 
 It opens the whole computer, with the login screen and also when no desktop runs. The former one opens nothing any more, and each account loses it from
 its settings, at the latest at its next login. The same one is refused, because programs may have read it, and it may still be in the history of a
-terminal or in a backup.
+terminal or in a backup. RustDesk only recognizes the one of the desktop that is open at that moment. So do not take one either that another account of this
+computer has had.
 
 If you removed the old version before you installed this one, all of this is the same. After `apt purge`, nobody can connect until you set a password; choose a
 different one then too.
@@ -180,7 +181,9 @@ desktop runs the server itself. The examples are for Docker, with `desktop` as t
   If other accounts use the container as well, say which one you mean: `runuser -u me -- rustdesk --password`. Root alone means whoever
   runs a server at that moment, and that is somebody else while yours is down.
 - *Port.* Leave it alone inside, and choose the one outside: `-p 4443:21118`. Viewers then need `:4443` in the address.
-- *Home folder.* Keep it outside of the image. The password and the settings are in `.config/rustdesk`.
+- *Home folder.* Keep it outside of the image. The password and the settings are in `.config/rustdesk`. If an account of the host uses the same
+  folder, and the host has RustDesk as well, give the container an `/etc/machine-id` of its own. With the one of the host, the password of the container
+  counts as the former one of that account, and is removed when you set a different one on the host after its [update](#update).
 - *Update.* Build the image with the new package and start it with the same home folder. The password goes with it, with one exception: **after
   the change from `hardened.1` or `.5`, set it again** if the new image has another `/etc/machine-id`, as a newly built one mostly has. The
   former password cannot be read there, and nobody can connect until then. So do this where you can enter a command in the container.

@@ -7,7 +7,7 @@ The program contains four libraries written in C that read data of others: libso
 places below by hand.** A hole that a hostile computer can reach has to be corrected before a release.
 `scripts/native-codec-watch.sh` only checks that recipes, pins and archives fit together.
 
-ffmpeg and the libraries for graphics cards (`mfx-dispatch`, `ffnvcodec`, `amd-amf`) are not in the program, and neither is AV1.
+ffmpeg, AV1 and the coding of video by a graphics card are not in the program.
 
 | Library | Version | Where holes are announced |
 | --- | --- | --- |

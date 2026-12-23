@@ -54,13 +54,6 @@ windows-full-peer-presentation-probe = []
 # capability has no path (orthogonal to the terminal pin — SwitchPermission does
 # not cover terminal/tunnel).
 default = []
-# TODO(one-binary): the fork ships CPU-only software video; VP8/VP9 are supported and
-# AV1/libaom is runtime-quarantined (spec R-R2b / Appendix C #87). Never select `hwcodec`/`vram`
-# (or ffmpeg amf/nvcodec/qsv) in any build path — no `--features hwcodec`/`--vram`.
-# Defs kept only so upstream parity stays auditable.
-hwcodec = ["scrap/hwcodec"]
-vram = ["scrap/vram"]
-mediacodec = ["scrap/mediacodec"]
 linux-pkg-config = ["magnum-opus/linux-pkg-config", "scrap/linux-pkg-config"]
 unix-file-copy-paste = ["clipboard/unix-file-copy-paste"]
 screencapturekit = ["cpal/screencapturekit"]

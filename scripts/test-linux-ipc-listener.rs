@@ -895,7 +895,7 @@ async fn main_response_fixture(scenario: &str) {
                 use MainStatusOptionKey::*;
                 // These unpinned keys may coexist in the effective status map.
                 let keys = [AllowAutoDisconnect, AutoDisconnectTimeout, AllowAutoRecordIncoming,
-                            EnableAbr, AllowRemoveWallpaper, AllowAlwaysSoftwareRender, EnableHwcodec,
+                            EnableAbr, AllowRemoveWallpaper, AllowAlwaysSoftwareRender,
                             EnableDirectxCapture, EnableAndroidSoftwareEncodingHalfScale,
                             KeepAwakeDuringIncomingSessions, AudioInput, VoiceCallInput];
                 let entries = keys.into_iter().map(|key| MainStatusOption {

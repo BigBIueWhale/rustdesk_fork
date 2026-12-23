@@ -7345,8 +7345,6 @@ impl Connection {
                     for data in conn.file_remove_log_control.on_timer().drain(..) {
                         conn.send_to_cm(data).await;
                     }
-                    #[cfg(feature = "hwcodec")]
-                    conn.update_supported_encoding();
                 }
                 _ = async {
                     match restart_due {
@@ -13622,36 +13620,6 @@ impl Connection {
             .map(|t| t.0 = Instant::now());
     }
 
-    #[cfg(feature = "hwcodec")]
-    fn update_supported_encoding(&mut self) {
-        let Some(last) = &self.last_supported_encoding else {
-            return;
-        };
-        let usable = scrap::codec::Encoder::usable_encoding();
-        let Some(usable) = usable else {
-            return;
-        };
-        if usable.vp8 != last.vp8
-            || usable.av1 != last.av1
-            || usable.h264 != last.h264
-            || usable.h265 != last.h265
-        {
-            let mut misc: Misc = Misc::new();
-            let supported_encoding = SupportedEncoding {
-                vp8: usable.vp8,
-                av1: usable.av1,
-                h264: usable.h264,
-                h265: usable.h265,
-                ..last.clone()
-            };
-            log::info!("update supported encoding: {:?}", supported_encoding);
-            self.last_supported_encoding = Some(supported_encoding.clone());
-            misc.set_supported_encoding(supported_encoding);
-            let mut msg = Message::new();
-            msg.set_misc(misc);
-            self.inner.send(msg.into());
-        };
-    }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     async fn handle_cursor_switch_display(&mut self, pos: CursorPosition) {

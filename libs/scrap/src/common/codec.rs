@@ -6,24 +6,13 @@ use std::{
     },
 };
 
-#[cfg(feature = "hwcodec")]
-use crate::hwcodec::*;
-#[cfg(feature = "mediacodec")]
-use crate::mediacodec::{MediaCodecDecoder, H264_DECODER_SUPPORT, H265_DECODER_SUPPORT};
-#[cfg(feature = "vram")]
-use crate::vram::*;
 use crate::{
     common::GoogleImage,
     vpxcodec::{VpxDecoder, VpxDecoderConfig, VpxEncoder, VpxEncoderConfig, VpxVideoCodecId},
-    CodecFormat, EncodeInput, EncodeYuvFormat, ImageRgb, ImageTexture,
+    CodecFormat, EncodeInput, EncodeYuvFormat, ImageRgb,
 };
 
-#[cfg(any(
-    feature = "hwcodec",
-    feature = "mediacodec",
-    feature = "vram",
-    target_os = "windows"
-))]
+#[cfg(target_os = "windows")]
 use hbb_common::config::{option2bool, Config};
 use hbb_common::{
     anyhow::anyhow,
@@ -44,8 +33,6 @@ lazy_static::lazy_static! {
     static ref ENCODE_CODEC_FORMAT: Arc<Mutex<CodecFormat>> = Arc::new(Mutex::new(CodecFormat::VP9));
     static ref USABLE_ENCODING: Arc<Mutex<Option<SupportedEncoding>>> = Arc::new(Mutex::new(None));
 }
-
-pub const ENCODE_NEED_SWITCH: &'static str = "ENCODE_NEED_SWITCH";
 
 /// Maximum encoded bytes passed to an in-process native video decoder for one
 /// post-key VideoFrame union. The outer session frame cap is 32 MiB; this
@@ -99,10 +86,6 @@ pub fn validate_native_video_frames(codec: &str, frames: &EncodedVideoFrames) ->
 #[derive(Debug, Clone)]
 pub enum EncoderCfg {
     VPX(VpxEncoderConfig),
-    #[cfg(feature = "hwcodec")]
-    HWRAM(HwRamEncoderConfig),
-    #[cfg(feature = "vram")]
-    VRAM(VRamEncoderConfig),
 }
 
 pub trait EncoderApi {
@@ -120,20 +103,11 @@ pub trait EncoderApi {
 
     fn yuvfmt(&self) -> EncodeYuvFormat;
 
-    #[cfg(feature = "vram")]
-    fn input_texture(&self) -> bool;
-
     fn set_quality(&mut self, ratio: f32) -> ResultType<()>;
 
     fn bitrate(&self) -> u32;
 
     fn support_changing_quality(&self) -> bool;
-
-    fn latency_free(&self) -> bool;
-
-    fn is_hardware(&self) -> bool;
-
-    fn disable(&self);
 }
 
 pub struct Encoder {
@@ -157,22 +131,8 @@ impl DerefMut for Encoder {
 pub struct Decoder {
     vp8: Option<VpxDecoder>,
     vp9: Option<VpxDecoder>,
-    #[cfg(feature = "hwcodec")]
-    h264_ram: Option<HwRamDecoder>,
-    #[cfg(feature = "hwcodec")]
-    h265_ram: Option<HwRamDecoder>,
-    #[cfg(feature = "vram")]
-    h264_vram: Option<VRamDecoder>,
-    #[cfg(feature = "vram")]
-    h265_vram: Option<VRamDecoder>,
-    #[cfg(feature = "mediacodec")]
-    h264_media_codec: MediaCodecDecoder,
-    #[cfg(feature = "mediacodec")]
-    h265_media_codec: MediaCodecDecoder,
     format: CodecFormat,
     valid: bool,
-    #[cfg(feature = "hwcodec")]
-    i420: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]
@@ -303,28 +263,6 @@ impl Encoder {
             EncoderCfg::VPX(_) => Ok(Encoder {
                 codec: Box::new(VpxEncoder::new(config, i444)?),
             }),
-            #[cfg(feature = "hwcodec")]
-            EncoderCfg::HWRAM(_) => match HwRamEncoder::new(config, i444) {
-                Ok(hw) => Ok(Encoder {
-                    codec: Box::new(hw),
-                }),
-                Err(e) => {
-                    log::error!("new hw encoder failed: {e:?}, clear config");
-                    HwCodecConfig::clear(false, true);
-                    Err(e)
-                }
-            },
-            #[cfg(feature = "vram")]
-            EncoderCfg::VRAM(_) => match VRamEncoder::new(config, i444) {
-                Ok(tex) => Ok(Encoder {
-                    codec: Box::new(tex),
-                }),
-                Err(e) => {
-                    log::error!("new vram encoder failed: {e:?}, clear config");
-                    HwCodecConfig::clear(true, true);
-                    Err(e)
-                }
-            },
         }
     }
 
@@ -336,26 +274,9 @@ impl Encoder {
 
     /// Chooses the one codec that every video service encodes.
     fn negotiate(peers: &mut [PeerDeclaration]) {
-        #[allow(unused_mut)]
         let mut encodable = vec![CodecFormat::VP8, CodecFormat::VP9];
         if av1_supported_by_policy() {
             encodable.push(CodecFormat::AV1);
-        }
-        #[cfg(feature = "vram")]
-        if enable_vram_option(true) {
-            for format in [CodecFormat::H264, CodecFormat::H265].iter() {
-                if VRamEncoder::available(*format).len() > 0 {
-                    encodable.push(*format);
-                }
-            }
-        }
-        #[cfg(feature = "hwcodec")]
-        if enable_hwcodec_option() {
-            for format in [CodecFormat::H264, CodecFormat::H265].iter() {
-                if !encodable.contains(format) && HwRamEncoder::try_get(*format).is_some() {
-                    encodable.push(*format);
-                }
-            }
         }
         let common = serve_peers(encodable, peers);
         let served: Vec<_> = peers
@@ -366,8 +287,6 @@ impl Encoder {
         let vp8_useable = common.contains(&CodecFormat::VP8);
         let vp9_useable = common.contains(&CodecFormat::VP9);
         let av1_useable = common.contains(&CodecFormat::AV1);
-        let h264_useable = common.contains(&CodecFormat::H264);
-        let h265_useable = common.contains(&CodecFormat::H265);
         let mut format = ENCODE_CODEC_FORMAT.lock().unwrap();
         let preferences: Vec<_> = served
             .iter()
@@ -375,16 +294,12 @@ impl Encoder {
                 s.prefer == PreferCodec::VP9.into() && vp9_useable
                     || s.prefer == PreferCodec::VP8.into() && vp8_useable
                     || s.prefer == PreferCodec::AV1.into() && av1_useable
-                    || s.prefer == PreferCodec::H264.into() && h264_useable
-                    || s.prefer == PreferCodec::H265.into() && h265_useable
             })
             .map(|s| s.prefer)
             .collect();
         *USABLE_ENCODING.lock().unwrap() = Some(SupportedEncoding {
             vp8: vp8_useable,
             av1: av1_useable,
-            h264: h264_useable,
-            h265: h265_useable,
             ..Default::default()
         });
         // find the most frequent preference
@@ -402,7 +317,7 @@ impl Encoder {
             .unwrap_or((PreferCodec::Auto.into(), 0));
         let preference = most_frequent.enum_value_or(PreferCodec::Auto);
 
-        // auto: h265 > h264 > vp9/vp8. Unknown means that no live peer can decode anything this
+        // Unknown means that no live peer can decode anything this
         // host encodes, so there is nobody to encode for.
         let mut auto_codec = if vp9_useable {
             CodecFormat::VP9
@@ -411,12 +326,6 @@ impl Encoder {
         } else {
             CodecFormat::Unknown
         };
-        if h264_useable {
-            auto_codec = CodecFormat::H264;
-        }
-        if h265_useable {
-            auto_codec = CodecFormat::H265;
-        }
         if auto_codec == CodecFormat::VP9 {
             let mut system = System::new();
             system.refresh_memory();
@@ -441,28 +350,11 @@ impl Encoder {
                     auto_codec
                 }
             }
-            PreferCodec::AV1 => {
-                auto_codec
-            }
-            PreferCodec::H264 => {
-                if h264_useable {
-                    CodecFormat::H264
-                } else {
-                    auto_codec
-                }
-            }
-            PreferCodec::H265 => {
-                if h265_useable {
-                    CodecFormat::H265
-                } else {
-                    auto_codec
-                }
-            }
-            PreferCodec::Auto => auto_codec,
+            PreferCodec::AV1 | PreferCodec::H264 | PreferCodec::H265 | PreferCodec::Auto => auto_codec,
         };
         if peers.len() > 0 {
             log::info!(
-                "usable: vp8={vp8_useable}, vp9={vp9_useable}, av1={av1_useable}, h264={h264_useable}, h265={h265_useable}",
+                "usable: vp8={vp8_useable}, vp9={vp9_useable}, av1={av1_useable}",
             );
             log::info!(
                 "video peers: {}, served: {}, used preference: {:?}, encoder: {:?}",
@@ -480,8 +372,7 @@ impl Encoder {
     }
 
     pub fn supported_encoding() -> SupportedEncoding {
-        #[allow(unused_mut)]
-        let mut encoding = SupportedEncoding {
+        SupportedEncoding {
             vp8: true,
             av1: false,
             i444: Some(CodecAbility {
@@ -491,18 +382,7 @@ impl Encoder {
             })
             .into(),
             ..Default::default()
-        };
-        #[cfg(feature = "hwcodec")]
-        if enable_hwcodec_option() {
-            encoding.h264 |= HwRamEncoder::try_get(CodecFormat::H264).is_some();
-            encoding.h265 |= HwRamEncoder::try_get(CodecFormat::H265).is_some();
         }
-        #[cfg(feature = "vram")]
-        if enable_vram_option(true) {
-            encoding.h264 |= VRamEncoder::available(CodecFormat::H264).len() > 0;
-            encoding.h265 |= VRamEncoder::available(CodecFormat::H265).len() > 0;
-        }
-        encoding
     }
 
     pub fn usable_encoding() -> Option<SupportedEncoding> {
@@ -516,31 +396,6 @@ impl Encoder {
             EncoderCfg::VPX(vpx) => match vpx.codec {
                 VpxVideoCodecId::VP8 => CodecFormat::VP8,
                 VpxVideoCodecId::VP9 => CodecFormat::VP9,
-            },
-            #[cfg(feature = "hwcodec")]
-            EncoderCfg::HWRAM(hw) => {
-                let name = hw.name.to_lowercase();
-                if name.contains("vp8") {
-                    CodecFormat::VP8
-                } else if name.contains("vp9") {
-                    CodecFormat::VP9
-                } else if name.contains("h264") {
-                    CodecFormat::H264
-                } else {
-                    CodecFormat::H265
-                }
-            }
-            #[cfg(feature = "vram")]
-            EncoderCfg::VRAM(vram) => match vram.feature.data_format {
-                hwcodec::common::DataFormat::H264 => CodecFormat::H264,
-                hwcodec::common::DataFormat::H265 => CodecFormat::H265,
-                _ => {
-                    log::error!(
-                        "should not reach here, vram not support {:?}",
-                        vram.feature.data_format
-                    );
-                    return negotiated;
-                }
             },
         };
         let mut current = ENCODE_CODEC_FORMAT.lock().unwrap();
@@ -595,13 +450,10 @@ pub fn decoding_for_log(decoding: &SupportedDecoding) -> String {
 impl Decoder {
     pub fn supported_decodings(
         id_for_perfer: Option<&str>,
-        _use_texture_render: bool,
-        _luid: Option<i64>,
         mark_unsupported: &Vec<CodecFormat>,
     ) -> SupportedDecoding {
         let (prefer, prefer_chroma) = Self::preference(id_for_perfer);
 
-        #[allow(unused_mut)]
         let mut decoding = SupportedDecoding {
             ability_vp8: 1,
             ability_vp9: 1,
@@ -616,69 +468,20 @@ impl Decoder {
             prefer_chroma: prefer_chroma.into(),
             ..Default::default()
         };
-        #[cfg(feature = "hwcodec")]
-        {
-            decoding.ability_h264 |= if HwRamDecoder::try_get(CodecFormat::H264).is_some() {
-                1
-            } else {
-                0
-            };
-            decoding.ability_h265 |= if HwRamDecoder::try_get(CodecFormat::H265).is_some() {
-                1
-            } else {
-                0
-            };
-        }
-        #[cfg(feature = "vram")]
-        if enable_vram_option(false) && _use_texture_render {
-            decoding.ability_h264 |= if VRamDecoder::available(CodecFormat::H264, _luid).len() > 0 {
-                1
-            } else {
-                0
-            };
-            decoding.ability_h265 |= if VRamDecoder::available(CodecFormat::H265, _luid).len() > 0 {
-                1
-            } else {
-                0
-            };
-        }
-        #[cfg(feature = "mediacodec")]
-        if enable_hwcodec_option() {
-            decoding.ability_h264 =
-                if H264_DECODER_SUPPORT.load(std::sync::atomic::Ordering::SeqCst) {
-                    1
-                } else {
-                    0
-                };
-            decoding.ability_h265 =
-                if H265_DECODER_SUPPORT.load(std::sync::atomic::Ordering::SeqCst) {
-                    1
-                } else {
-                    0
-                };
-        }
         for unsupported in mark_unsupported {
             match unsupported {
                 CodecFormat::VP8 => decoding.ability_vp8 = 0,
                 CodecFormat::VP9 => decoding.ability_vp9 = 0,
                 CodecFormat::AV1 => decoding.ability_av1 = 0,
-                CodecFormat::H264 => decoding.ability_h264 = 0,
-                CodecFormat::H265 => decoding.ability_h265 = 0,
                 _ => {}
             }
         }
         decoding
     }
 
-    pub fn new(format: CodecFormat, _luid: Option<i64>) -> Decoder {
-        log::info!("try create new decoder, format: {format:?}, _luid: {_luid:?}");
+    pub fn new(format: CodecFormat) -> Decoder {
+        log::info!("try create new decoder, format: {format:?}");
         let (mut vp8, mut vp9) = (None, None);
-        #[cfg(feature = "hwcodec")]
-        let (mut h264_ram, mut h265_ram) = (None, None);
-        #[cfg(feature = "vram")]
-        let (mut h264_vram, mut h265_vram) = (None, None);
-        #[cfg(feature = "mediacodec")]
-        let (mut h264_media_codec, mut h265_media_codec) = (None, None);
         let mut valid = false;
 
         match format {
@@ -703,61 +506,8 @@ impl Decoder {
             CodecFormat::AV1 => {
                 log::warn!("AV1 decoding is disabled by hardened codec policy");
             }
-            CodecFormat::H264 => {
-                #[cfg(feature = "vram")]
-                if !valid && enable_vram_option(false) && _luid.clone().unwrap_or_default() != 0 {
-                    match VRamDecoder::new(format, _luid) {
-                        Ok(v) => h264_vram = Some(v),
-                        Err(e) => log::error!("create H264 vram decoder failed: {}", e),
-                    }
-                    valid = h264_vram.is_some();
-                }
-                #[cfg(feature = "hwcodec")]
-                if !valid {
-                    match HwRamDecoder::new(format) {
-                        Ok(v) => h264_ram = Some(v),
-                        Err(e) => log::error!("create H264 ram decoder failed: {}", e),
-                    }
-                    valid = h264_ram.is_some();
-                }
-                #[cfg(feature = "mediacodec")]
-                if !valid && enable_hwcodec_option() {
-                    h264_media_codec = MediaCodecDecoder::new(format);
-                    if h264_media_codec.is_none() {
-                        log::error!("create H264 media codec decoder failed");
-                    }
-                    valid = h264_media_codec.is_some();
-                }
-            }
-            CodecFormat::H265 => {
-                #[cfg(feature = "vram")]
-                if !valid && enable_vram_option(false) && _luid.clone().unwrap_or_default() != 0 {
-                    match VRamDecoder::new(format, _luid) {
-                        Ok(v) => h265_vram = Some(v),
-                        Err(e) => log::error!("create H265 vram decoder failed: {}", e),
-                    }
-                    valid = h265_vram.is_some();
-                }
-                #[cfg(feature = "hwcodec")]
-                if !valid {
-                    match HwRamDecoder::new(format) {
-                        Ok(v) => h265_ram = Some(v),
-                        Err(e) => log::error!("create H265 ram decoder failed: {}", e),
-                    }
-                    valid = h265_ram.is_some();
-                }
-                #[cfg(feature = "mediacodec")]
-                if !valid && enable_hwcodec_option() {
-                    h265_media_codec = MediaCodecDecoder::new(format);
-                    if h265_media_codec.is_none() {
-                        log::error!("create H265 media codec decoder failed");
-                    }
-                    valid = h265_media_codec.is_some();
-                }
-            }
-            CodecFormat::Unknown => {
-                log::error!("unknown codec format, cannot create decoder");
-            }
+            // The original can send these. This program never says that it can decode them.
+            CodecFormat::H264 | CodecFormat::H265 | CodecFormat::Unknown => {}
         }
         if !valid {
             log::error!("failed to create {format:?} decoder");
@@ -767,22 +517,8 @@ impl Decoder {
         Decoder {
             vp8,
             vp9,
-            #[cfg(feature = "hwcodec")]
-            h264_ram,
-            #[cfg(feature = "hwcodec")]
-            h265_ram,
-            #[cfg(feature = "vram")]
-            h264_vram,
-            #[cfg(feature = "vram")]
-            h265_vram,
-            #[cfg(feature = "mediacodec")]
-            h264_media_codec,
-            #[cfg(feature = "mediacodec")]
-            h265_media_codec,
             format,
             valid,
-            #[cfg(feature = "hwcodec")]
-            i420: vec![],
         }
     }
 
@@ -799,8 +535,6 @@ impl Decoder {
         &mut self,
         frame: &video_frame::Union,
         rgb: &mut ImageRgb,
-        _texture: &mut ImageTexture,
-        _pixelbuffer: &mut bool,
         chroma: &mut Option<Chroma>,
     ) -> ResultType<bool> {
         match frame {
@@ -821,52 +555,6 @@ impl Decoder {
             video_frame::Union::Av1s(av1s) => {
                 validate_native_video_frames("av1", av1s)?;
                 bail!("AV1 decoding is disabled by hardened codec policy");
-            }
-            #[cfg(any(feature = "hwcodec", feature = "vram"))]
-            video_frame::Union::H264s(h264s) => {
-                *chroma = Some(Chroma::I420);
-                #[cfg(feature = "vram")]
-                if let Some(decoder) = &mut self.h264_vram {
-                    *_pixelbuffer = false;
-                    return Decoder::handle_vram_video_frame(decoder, h264s, _texture);
-                }
-                #[cfg(feature = "hwcodec")]
-                if let Some(decoder) = &mut self.h264_ram {
-                    return Decoder::handle_hwram_video_frame(decoder, h264s, rgb, &mut self.i420);
-                }
-                Err(anyhow!("don't support h264!"))
-            }
-            #[cfg(any(feature = "hwcodec", feature = "vram"))]
-            video_frame::Union::H265s(h265s) => {
-                *chroma = Some(Chroma::I420);
-                #[cfg(feature = "vram")]
-                if let Some(decoder) = &mut self.h265_vram {
-                    *_pixelbuffer = false;
-                    return Decoder::handle_vram_video_frame(decoder, h265s, _texture);
-                }
-                #[cfg(feature = "hwcodec")]
-                if let Some(decoder) = &mut self.h265_ram {
-                    return Decoder::handle_hwram_video_frame(decoder, h265s, rgb, &mut self.i420);
-                }
-                Err(anyhow!("don't support h265!"))
-            }
-            #[cfg(feature = "mediacodec")]
-            video_frame::Union::H264s(h264s) => {
-                *chroma = Some(Chroma::I420);
-                if let Some(decoder) = &mut self.h264_media_codec {
-                    Decoder::handle_mediacodec_video_frame(decoder, h264s, rgb)
-                } else {
-                    Err(anyhow!("don't support h264!"))
-                }
-            }
-            #[cfg(feature = "mediacodec")]
-            video_frame::Union::H265s(h265s) => {
-                *chroma = Some(Chroma::I420);
-                if let Some(decoder) = &mut self.h265_media_codec {
-                    Decoder::handle_mediacodec_video_frame(decoder, h265s, rgb)
-                } else {
-                    Err(anyhow!("don't support h265!"))
-                }
             }
             _ => Err(anyhow!("unsupported video frame type!")),
         }
@@ -896,60 +584,6 @@ impl Decoder {
         Ok(rendered)
     }
 
-    // rgb [in/out] fmt and stride must be set in ImageRgb
-    #[cfg(feature = "hwcodec")]
-    fn handle_hwram_video_frame(
-        decoder: &mut HwRamDecoder,
-        frames: &EncodedVideoFrames,
-        rgb: &mut ImageRgb,
-        i420: &mut Vec<u8>,
-    ) -> ResultType<bool> {
-        let mut ret = false;
-        for h264 in frames.frames.iter() {
-            for image in decoder.decode(&h264.data)? {
-                // TODO: just process the last frame
-                if image.to_fmt(rgb, i420).is_ok() {
-                    ret = true;
-                }
-            }
-        }
-        return Ok(ret);
-    }
-
-    #[cfg(feature = "vram")]
-    fn handle_vram_video_frame(
-        decoder: &mut VRamDecoder,
-        frames: &EncodedVideoFrames,
-        texture: &mut ImageTexture,
-    ) -> ResultType<bool> {
-        let mut ret = false;
-        for h26x in frames.frames.iter() {
-            for image in decoder.decode(&h26x.data)? {
-                *texture = ImageTexture {
-                    texture: image.frame.texture,
-                    w: image.frame.width as _,
-                    h: image.frame.height as _,
-                };
-                ret = true;
-            }
-        }
-        return Ok(ret);
-    }
-
-    // rgb [in/out] fmt and stride must be set in ImageRgb
-    #[cfg(feature = "mediacodec")]
-    fn handle_mediacodec_video_frame(
-        decoder: &mut MediaCodecDecoder,
-        frames: &EncodedVideoFrames,
-        rgb: &mut ImageRgb,
-    ) -> ResultType<bool> {
-        let mut ret = false;
-        for h264 in frames.frames.iter() {
-            return decoder.decode(&h264.data, rgb);
-        }
-        return Ok(false);
-    }
-
     fn preference(id: Option<&str>) -> (PreferCodec, Chroma) {
         let id = id.unwrap_or_default();
         if id.is_empty() {
@@ -973,37 +607,6 @@ impl Decoder {
             Chroma::I420
         };
         (codec, chroma)
-    }
-}
-
-#[cfg(any(feature = "hwcodec", feature = "mediacodec"))]
-pub fn enable_hwcodec_option() -> bool {
-    use hbb_common::config::keys::OPTION_ENABLE_HWCODEC;
-
-    if !cfg!(target_os = "ios") {
-        return option2bool(
-            OPTION_ENABLE_HWCODEC,
-            &Config::get_option(OPTION_ENABLE_HWCODEC),
-        );
-    }
-    false
-}
-#[cfg(feature = "vram")]
-pub fn enable_vram_option(encode: bool) -> bool {
-    use hbb_common::config::keys::OPTION_ENABLE_HWCODEC;
-
-    if cfg!(windows) {
-        let enable = option2bool(
-            OPTION_ENABLE_HWCODEC,
-            &Config::get_option(OPTION_ENABLE_HWCODEC),
-        );
-        if encode {
-            enable && enable_directx_capture()
-        } else {
-            enable && allow_d3d_render()
-        }
-    } else {
-        false
     }
 }
 

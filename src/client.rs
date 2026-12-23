@@ -2824,7 +2824,8 @@ impl LoginConfigHandler {
 
     /// Why this session has only ordinary rights, if it has asked for others.
     pub fn missing_administrator_rights(&self, pi: &PeerInfo) -> Option<String> {
-        if !self.wants_administrator() || pi.features.is_administrator {
+        // The choice may be from a time when Windows ran at this address. Only there such rights exist.
+        if !self.wants_administrator() || pi.features.is_administrator || pi.platform != crate::PLATFORM_WINDOWS {
             return None;
         }
         let reason = match pi.features.no_administrator.as_str() {

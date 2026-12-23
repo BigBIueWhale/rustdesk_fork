@@ -12,6 +12,9 @@ use anyhow::{anyhow, bail};
 /// In bytes. Linux takes no longer one, and it has to fit into one message for the keyboard.
 const MAX_LENGTH: usize = 512;
 
+/// Sealed together with it. What looks as if it was sealed already is not sealed again, and a password may look like that.
+const FIRST: &[u8] = b"=";
+
 /// Typed on the remote computer, a new line would be Enter, and no other control character belongs into a password.
 pub fn check_system_password(password: &str) -> crate::ResultType<()> {
     if password.is_empty() || password.len() > MAX_LENGTH || password.chars().any(char::is_control) {
@@ -33,7 +36,8 @@ impl PeerConfig {
             return Ok(None);
         }
         let (password, is_opened, _) = decrypt_vec_or_original(&sealed, PASSWORD_ENC_VERSION);
-        let password = is_opened.then(|| String::from_utf8(password).ok()).flatten();
+        let password = password.strip_prefix(FIRST).filter(|_| is_opened).map(|password| password.to_vec());
+        let password = password.and_then(|password| String::from_utf8(password).ok());
         let password = password.ok_or_else(|| anyhow!("the saved password cannot be read on this computer"))?;
         check_system_password(&password)?;
         Ok(Some(password))
@@ -41,7 +45,7 @@ impl PeerConfig {
 
     pub fn save_system_password(id: &str, password: &str) -> crate::ResultType<()> {
         check_system_password(password)?;
-        let sealed = encrypt_vec_or_original(password.as_bytes(), MAX_LENGTH);
+        let sealed = encrypt_vec_or_original(&[FIRST, password.as_bytes()].concat(), FIRST.len() + MAX_LENGTH);
         if sealed.is_empty() {
             bail!("the password cannot be sealed");
         }
@@ -130,7 +134,13 @@ mod tests {
                 assert!(PeerConfig::save_system_password(ID, password).is_err(), "{password:?}");
             }
             assert!(!PeerConfig::exists(ID));
-            PeerConfig::save_system_password(ID, &"ä".repeat(MAX_LENGTH / 2)).unwrap();
+            let looks_sealed = format!("{PASSWORD_ENC_VERSION}{}", "Abcd".repeat(20));
+            for password in ["ä".repeat(MAX_LENGTH / 2), looks_sealed] {
+                PeerConfig::save_system_password(ID, &password).unwrap();
+                assert_eq!(PeerConfig::read_system_password(ID).unwrap(), Some(password.clone()));
+                let sealed = PeerConfig::load_for_write(ID).unwrap().system_password;
+                assert!(!sealed.windows(8).any(|part| password.as_bytes().starts_with(part)));
+            }
 
             // From another computer.
             let sealed = crate::password_security::seal(b"password", b"the ID of another machine".to_vec()).unwrap();

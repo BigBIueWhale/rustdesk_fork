@@ -429,9 +429,11 @@ impl EncoderApi for VpxEncoder {
     }
 
     fn is_unfinished(&self, part: &Part, ms: i64) -> bool {
+        // A film that needs the whole bitrate loses three of four pictures once the budget is low, and a part would keep it there.
+        let has_room = part.is_still || self.budget.bits >= f64::from(self.usual.rc_target_bitrate) * f64::from(self.usual.rc_buf_optimal_sz) / 2.0;
         match self.left_out_since {
             Some(_) => part.is_still || self.was_too_large,
-            None => self.blocks.is_coarse(Self::finest(part.quality), ms),
+            None => has_room && self.blocks.is_coarse(Self::finest(part.quality), ms),
         }
     }
 

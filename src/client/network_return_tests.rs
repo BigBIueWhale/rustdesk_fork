@@ -297,6 +297,7 @@ struct Outcome {
     /// Those from before the outage that were shown after it as if they were new, and whether there were marked ones.
     old_pictures: usize,
     waited: bool,
+    moves: usize,
     searches: bool,
 }
 
@@ -366,18 +367,23 @@ impl Scene {
 /// One session, one outage, and the times after it.
 async fn outage(conn_type: ConnType, outage: Duration, delay: Duration) -> Outcome {
     let begun = Instant::now();
-    outage_in(Scene::new(kind_of(conn_type), delay, begun).await, conn_type, outage, begun).await
+    outage_in(Scene::new(kind_of(conn_type), delay, begun).await, conn_type, &[(Duration::from_secs(2), outage)], begun).await
 }
 
-async fn outage_in(scene: Scene, conn_type: ConnType, outage: Duration, begun: Instant) -> Outcome {
+/// Each outage begins so long after the scene, and lasts so long. The last one is measured.
+async fn outage_in(scene: Scene, conn_type: ConnType, outages: &[(Duration, Duration)], begun: Instant) -> Outcome {
     let viewer = scene.viewer.clone();
     let mut stream = scene.log_in(None).await;
     let mut keeper = Keeper::new(conn_type);
     let (mut old_pictures, mut waited) = (0, false);
-    let since = begun + Duration::from_secs(2);
-    let back = since + outage;
+    let signals = stream.signals();
+    let mut moves = 0;
+    let last = outages[outages.len() - 1];
+    let back = begun + last.0 + last.1;
     let change = async {
-        scene.away(since, back).await;
+        for (since, length) in outages {
+            scene.away(begun + *since, begun + *since + *length).await;
+        }
         std::future::pending::<()>().await
     };
     tokio::pin!(change);
@@ -395,6 +401,10 @@ async fn outage_in(scene: Scene, conn_type: ConnType, outage: Duration, begun: I
                 let text = format!("{} {typed}", begun.elapsed().as_millis());
                 typed += 1;
                 stream.send(&chat(text)).await.unwrap();
+                continue;
+            }
+            () = signals.moved() => {
+                moves += 1;
                 continue;
             }
             _ = &mut change => unreachable!(),
@@ -445,6 +455,7 @@ async fn outage_in(scene: Scene, conn_type: ConnType, outage: Duration, begun: I
         moved,
         old_pictures,
         waited,
+        moves,
         searches: keeper.search.is_some() || keeper.question.is_some(),
     }
 }
@@ -492,22 +503,68 @@ fn an_old_connection_that_speaks_first_does_not_make_the_picture_old() {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
     let ms = Duration::from_millis;
     let mut lines = Vec::new();
-    // With another connection it is fast. If the host lets no other one in, the old one has to deliver everything first.
-    for (length, on_the_line, only_one, most) in
-        [(6_100, 200_000, false, 1_500), (6_000, 200_000, false, 1_500), (6_100, 0, false, 1_500), (6_100, 200_000, true, 5_000)]
-    {
+    let control = ConnType::DEFAULT_CONN;
+    let once = |length: u64| vec![(ms(2_000), ms(length))];
+    for (what, conn_type, on_the_line, only_one, outages, moves, most) in [
+        ("a paste", control, 200_000, false, once(6_100), Some(1), 1_500),
+        ("a paste, a little earlier", control, 200_000, false, once(6_000), Some(1), 1_500),
+        // Either may win.
+        ("nothing waits", control, 0, false, once(6_100), None, 1_500),
+        // The old one has to deliver everything first.
+        ("no other connection gets in", control, 200_000, true, once(6_100), Some(0), 5_000),
+        // All of it is kept until it has arrived, so another connection would carry it twice.
+        ("files", ConnType::FILE_TRANSFER, 200_000, false, once(6_100), Some(0), 5_000),
+    ] {
         let outcome = runtime.block_on(async {
             let begun = Instant::now();
-            let scene = Scene::with(moving_kind::CONTROL, ms(40), begun, on_the_line, only_one).await;
-            outage_in(scene, ConnType::DEFAULT_CONN, ms(length), begun).await
+            let scene = Scene::with(kind_of(conn_type), ms(40), begun, on_the_line, only_one).await;
+            outage_in(scene, conn_type, &outages, begun).await
         });
-        let good = outcome.moved && outcome.old_pictures == 0 && !outcome.searches && outcome.picture <= ms(most) && outcome.key <= ms(most);
-        lines.push((good, format!("{length} ms, {on_the_line} bytes on the line, only one connection: {only_one}: picture {:?}, key {:?}, old ones shown as new: {}, old ones marked: {}, still searching: {}",
-            outcome.picture, outcome.key, outcome.old_pictures, outcome.waited, outcome.searches)));
+        let is_live = conn_type == control;
+        // With another connection there may be none of the old ones at all.
+        let is_honest = outcome.old_pictures == 0 && (outcome.waited || outcome.moves == 1) || !is_live;
+        let good = outcome.moved && is_honest && !outcome.searches
+            && moves.map_or(true, |moves| outcome.moves == moves) && outcome.picture <= ms(most) && outcome.key <= ms(most);
+        lines.push((good, format!("{what}: picture {:?}, key {:?}, old ones shown as new: {}, old ones marked: {}, moves: {}, still searching: {}",
+            outcome.picture, outcome.key, outcome.old_pictures, outcome.waited, outcome.moves, outcome.searches)));
     }
     let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
     println!("{text}");
     assert!(lines.iter().all(|(good, _)| *good), "\n{text}");
+}
+
+/// The old connection is asked when it speaks again. If it falls silent once more before the answer, that comes before everything that
+/// has waited since then.
+#[tokio::test]
+async fn an_answer_from_before_a_second_silence_says_nothing() {
+    Config::set_permanent_password_prs_for_runtime(&password()).unwrap();
+    let scene = Scene::new(moving_kind::CONTROL, Duration::from_millis(5), Instant::now()).await;
+    let mut stream = scene.log_in(None).await;
+    let mut keeper = Keeper::new(ConnType::DEFAULT_CONN);
+    let find = || -> Search { Box::pin(std::future::pending()) };
+    let answer = |time| {
+        let mut message = Message::new();
+        message.set_test_delay(TestDelay { time, from_client: true, ..Default::default() });
+        message.write_to_bytes().unwrap()
+    };
+    for number in 1..=3 {
+        // Nobody reads from the stream here, so nothing arrives.
+        for _ in 0..20 {
+            assert!(keeper.look(&mut stream, &find).is_none());
+        }
+        assert!(keeper.catches_up() && keeper.search.is_some());
+        assert!((1..number).all(|number| !keeper.is_answered_by(&answer(number))), "it is silent");
+        // Something arrives.
+        keeper.silence.is_back();
+        assert!(keeper.look(&mut stream, &find).is_none());
+        keeper.ask(&mut stream).await;
+        assert!((1..number).all(|number| !keeper.is_answered_by(&answer(number))), "from before the silence number {number}");
+        assert!(keeper.is_answered_by(&answer(number)) && keeper.catches_up());
+    }
+    // A question of the host is no answer.
+    let mut question = Message::new();
+    question.set_test_delay(TestDelay { time: 3, ..Default::default() });
+    assert!(!keeper.is_answered_by(&question.write_to_bytes().unwrap()));
 }
 
 /// A line that falls silent again and again. The session may move each time, but not when the line is good.

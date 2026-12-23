@@ -32,6 +32,8 @@ const FILE_CONTENTS_SIZE_BYTES: usize = std::mem::size_of::<u64>();
 
 /// The longest any local paste waits for its answer.
 const RESPONSE_DEADLINE: Duration = Duration::from_secs(30);
+/// An answer that comes in pieces may take longer, but not for ever: it holds up the program that pastes, and what waits behind it.
+const LONGEST_ANSWER: Duration = Duration::from_secs(600);
 /// How long the late answer to an abandoned file list request is still expected.
 const LATE_ANSWER_WINDOW: Duration = Duration::from_secs(30);
 /// Local pastes read one block at a time, so more than this only accumulates after timeouts.
@@ -43,6 +45,7 @@ struct Announcement {
 }
 
 struct ListRequest {
+    asked: Instant,
     deadline: Instant,
     /// Which of the peer's announcements it asks for.
     announcement: u64,
@@ -52,6 +55,7 @@ struct ContentsRequest {
     stream_id: i32,
     max_bytes: usize,
     exact: bool,
+    asked: Instant,
     deadline: Instant,
 }
 
@@ -210,6 +214,7 @@ impl FileClipboardExchange {
                 push_bounded(
                     &mut self.list_requests,
                     ListRequest {
+                        asked: now,
                         deadline: now + RESPONSE_DEADLINE,
                         announcement: self.peer_announcements,
                     },
@@ -232,11 +237,23 @@ impl FileClipboardExchange {
                             usize::try_from(*cb_requested).unwrap_or(0)
                         },
                         exact,
+                        asked: Instant::now(),
                         deadline: Instant::now() + RESPONSE_DEADLINE,
                     },
                 );
             }
             _ => {}
+        }
+    }
+
+    /// A piece of an answer has come, so nobody has to give up waiting for it. A large one takes longer than the deadline on a slow
+    /// line.
+    pub(crate) fn answer_is_coming(&mut self) {
+        let now = Instant::now();
+        let requests = self.contents_requests.iter_mut().map(|request| (request.asked, &mut request.deadline))
+            .chain(self.list_requests.iter_mut().map(|request| (request.asked, &mut request.deadline)));
+        for (asked, deadline) in requests.filter(|(_, deadline)| **deadline > now) {
+            *deadline = (now + RESPONSE_DEADLINE).min(asked + LONGEST_ANSWER).max(*deadline);
         }
     }
 
@@ -604,5 +621,30 @@ mod tests {
                 text: String::new(),
             })
             .is_err());
+    }
+    #[test]
+    fn an_answer_that_comes_in_pieces_may_take_longer() {
+        let mut exchange = FileClipboardExchange::default();
+        for stream_id in [1, 2] {
+            exchange.record_local(&contents_request(stream_id, 2, 100));
+        }
+        exchange.record_local(&ClipboardFile::FormatDataRequest { requested_format_id: 1 });
+        let now = Instant::now();
+        // The first one is over, and the second has a moment left.
+        exchange.contents_requests[0].deadline = now;
+        exchange.contents_requests[1].deadline = now + Duration::from_secs(1);
+        exchange.list_requests[0].deadline = now + Duration::from_secs(1);
+        exchange.answer_is_coming();
+        assert!(exchange.contents_requests[1].deadline >= now + RESPONSE_DEADLINE);
+        assert!(exchange.list_requests[0].deadline >= now + RESPONSE_DEADLINE);
+        assert!(exchange.admit(&contents(1, 100)).is_err(), "nobody waits for it any more");
+        // A peer that sends a little now and then holds nobody for ever.
+        let long_ago = now.checked_sub(LONGEST_ANSWER - Duration::from_secs(5)).unwrap();
+        exchange.record_local(&contents_request(3, 2, 100));
+        exchange.contents_requests[1].asked = long_ago;
+        exchange.contents_requests[1].deadline = now + Duration::from_secs(1);
+        exchange.answer_is_coming();
+        assert_eq!(exchange.contents_requests[1].deadline, long_ago + LONGEST_ANSWER);
+        assert!(exchange.admit(&contents(2, 100)).is_ok());
     }
 }

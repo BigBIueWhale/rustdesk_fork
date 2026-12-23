@@ -25,8 +25,9 @@ computer to the next. A large clip no longer ends the session. A paste waits for
 program in the terminal that would run each at once, such as the command prompt of Windows, the viewer shows them and asks. On Windows, programs
 that read a pasted file in very large pieces work.
 
-**Picture and input.** A picture that stayed frozen while input worked is corrected. The keyboard goes only to the window that you look at.
-Touch screens and viewers in virtual machines work.
+**Picture and input.** The picture stays fresh on a slow line, behind a far one, on a slow computer and while you copy something large.
+Four 4K displays no longer end the program or the service of a computer with little memory. A picture that stayed frozen while input worked is
+corrected. The keyboard goes only to the window that you look at. Touch screens and viewers in virtual machines work.
 
 **Linux.** The service runs on ordinary Ubuntu and Debian desktops, no longer limits what you do in the terminal (`sudo`, network tools, mounts),
 and can be updated from its own terminal. If nobody could log in after an update, the version before it comes back by itself. Wayland works with

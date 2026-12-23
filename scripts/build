@@ -113,7 +113,7 @@ step bridge
 BUILD_DEB = BRIDGE + r"""if [ "${2:-}" = test ]; then
     # Only here do these tests meet our own libvpx: those of scripts/fast use Debian's, which has none of our limits.
     CARGO_TARGET_DIR=/native/tests cargo test --offline --locked -p scrap --test frame_size_limit --test size_change \
-        --test picture_memory \
+        --test picture_memory --test encoder_memory --test encoder_round_trip \
         >/tmp/tests 2>&1 || { tail -n 60 /tmp/tests; exit 1; }
     rm -rf /native/tests
     step the tests of libvpx

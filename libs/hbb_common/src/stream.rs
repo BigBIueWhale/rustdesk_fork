@@ -120,6 +120,12 @@ impl Stream {
     }
 
     /// For a session that moves (`tcp::moving`).
+    pub fn sent_bytes(&self) -> u64 {
+        match self {
+            Self::Tcp(tcp) => tcp.sent_bytes(),
+        }
+    }
+
     pub fn tcp(&mut self) -> &mut tcp::FramedStream {
         match self {
             Self::Tcp(tcp) => tcp,

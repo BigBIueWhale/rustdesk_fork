@@ -94,7 +94,10 @@ async fn receipts(viewer: &mut Stream, host: &mut Stream) -> Vec<(i32, u64)> {
             return receipts;
         }
         if let Some(message::Union::VideoFrameReceipt(receipt)) = message.union {
-            receipts.push((receipt.display, receipt.generation));
+            // Without a generation it only tells what a decoder has taken.
+            if receipt.generation != 0 {
+                receipts.push((receipt.display, receipt.generation));
+            }
         }
     }
 }

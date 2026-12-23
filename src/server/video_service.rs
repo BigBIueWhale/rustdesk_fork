@@ -25,6 +25,8 @@ use qos_apply::check_qos;
 #[path = "screenshot_png.rs"]
 mod screenshot_png;
 use screenshot_png::BoundedScreenshotPng;
+use super::capture_health;
+use super::capture_memory::{CaptureMemory, DoesNotFit, Need};
 use super::incoming_recording::{IncomingRecording, RecordingWorkers};
 #[cfg(test)]
 mod capture_stop_tests;
@@ -38,8 +40,6 @@ mod recording_only_tests;
 use crate::common::SimpleCallOnReturn;
 #[cfg(target_os = "linux")]
 use crate::platform::linux::is_x11;
-#[cfg(target_os = "linux")]
-use std::collections::btree_map::{BTreeMap, Entry};
 use crate::privacy_mode::{get_privacy_mode_conn_id, INVALID_PRIVACY_MODE_CONN_ID};
 #[cfg(windows)]
 use crate::{
@@ -76,6 +76,10 @@ use std::{
 };
 
 pub const OPTION_REFRESH: &'static str = "refresh";
+/// A viewer has lost frames that the next ones depend on. The capture and the encoder go on.
+pub const OPTION_KEY_FRAME: &'static str = "key-frame";
+/// A key frame for one viewer is a large frame for all of them.
+const KEY_FRAME_INTERVAL: Duration = Duration::from_secs(1);
 
 const MAX_VIDEO_FRAME_ACK_CONTROLLERS: usize = 64;
 const MAX_SCREENSHOT_REQUEST_OWNERS: usize = 64;
@@ -503,11 +507,18 @@ struct VideoFrameAckRound {
     // Peer progress is historical for the round: disconnecting the peer that
     // acknowledged must not restore the shared capture barrier.
     progressed: bool,
+    prepared: Option<Instant>,
 }
 
 impl VideoFrameAckRound {
-    fn capture_may_advance(&self) -> bool {
-        self.targets.is_empty() || self.progressed
+    /// When the capture may go on: as soon as every viewer can take the next frame or has lost this one. If only some can, the
+    /// others get a moment, because each frame that is overtaken costs all of them a key frame.
+    fn capture_may_advance(&self, patience: Duration, now: Instant) -> Option<Instant> {
+        let nobody_waits = self.targets.values().all(|state| *state != VideoFrameTargetState::Pending);
+        if self.targets.is_empty() || self.progressed && nobody_waits {
+            return Some(now);
+        }
+        self.progressed.then(|| self.prepared.map_or(now, |prepared| prepared + patience))
     }
 }
 
@@ -541,6 +552,7 @@ impl VideoFrameAckState {
                 .map(|connection_id| (connection_id, VideoFrameTargetState::Pending)),
         );
         round.progressed = false;
+        round.prepared = Some(Instant::now());
         self.changed.notify_all();
         Ok(())
     }
@@ -589,33 +601,39 @@ impl VideoFrameAckState {
         true
     }
 
-    fn wait_for_progress(&self, timeout: Duration) -> bool {
-        let round = self.round.lock().unwrap();
-        if round.capture_may_advance() {
-            return true;
+    /// `patience` is how long after the frame the slower viewers may hold up the others.
+    fn wait_for_progress(&self, timeout: Duration, patience: Duration) -> bool {
+        let give_up = Instant::now() + timeout;
+        let mut round = self.round.lock().unwrap();
+        loop {
+            let now = Instant::now();
+            let advances = round.capture_may_advance(patience, now);
+            if advances.map_or(false, |at| at <= now) {
+                return true;
+            }
+            let until = advances.map_or(give_up, |at| at.min(give_up));
+            if until <= now {
+                return false;
+            }
+            #[cfg(test)]
+            self.test_waiter_blocked
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            round = self.changed.wait_timeout(round, until - now).unwrap().0;
+            #[cfg(test)]
+            self.test_waiter_blocked
+                .store(false, std::sync::atomic::Ordering::SeqCst);
         }
-        #[cfg(test)]
-        self.test_waiter_blocked
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        let (round, _) = self
-            .changed
-            .wait_timeout_while(round, timeout, |round| !round.capture_may_advance())
-            .unwrap();
-        #[cfg(test)]
-        self.test_waiter_blocked
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        round.capture_may_advance()
     }
 }
 
-struct VideoFrameController {
+pub(super) struct VideoFrameController {
     key: VideoFrameStreamKey,
     state: Arc<VideoFrameAckState>,
     is_capturing: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl VideoFrameController {
-    fn new(source: VideoSource, display_idx: usize) -> ResultType<Self> {
+    pub(super) fn new(source: VideoSource, display_idx: usize) -> ResultType<Self> {
         let key = VideoFrameStreamKey {
             source,
             display_idx,
@@ -660,16 +678,16 @@ impl VideoFrameController {
         (self.is_capturing)()
     }
 
-    fn reset(&self) {
+    pub(super) fn reset(&self) {
         self.state.reset();
     }
 
-    fn prepare(&self, connection_ids: &HashSet<i32>, generation: u64) -> ResultType<()> {
+    pub(super) fn prepare(&self, connection_ids: &HashSet<i32>, generation: u64) -> ResultType<()> {
         self.state.prepare(connection_ids, generation)
     }
 
-    fn wait_for_progress(&self, timeout: Duration) -> bool {
-        self.state.wait_for_progress(timeout)
+    pub(super) fn wait_for_progress(&self, timeout: Duration, patience: Duration) -> bool {
+        self.state.wait_for_progress(timeout, patience)
     }
 }
 
@@ -677,8 +695,9 @@ fn frame_wait_can_finish(
     sp: &GenericService,
     frame_controller: &VideoFrameController,
     timeout: Duration,
+    patience: Duration,
 ) -> bool {
-    sp.is_option_true(OPTION_REFRESH) || frame_controller.wait_for_progress(timeout)
+    sp.is_option_true(OPTION_REFRESH) || frame_controller.wait_for_progress(timeout, patience)
 }
 
 impl Drop for VideoFrameController {
@@ -822,11 +841,13 @@ fn service_display(source: VideoSource, name: &str) -> Option<usize> {
     (get_service_name(source, display) == name).then_some(display)
 }
 
-/// Restarts the capture of each display of `source` that `conn_id` is watching and `select` accepts.
+/// Asks for a new capture (`OPTION_REFRESH`) or a key frame (`OPTION_KEY_FRAME`) of each display of `source` that `conn_id` is
+/// watching and `select` accepts.
 pub(super) fn refresh_watched(
     server: &Server,
     source: VideoSource,
     conn_id: i32,
+    option: &str,
     mut select: impl FnMut(usize) -> bool,
 ) {
     for (name, service) in &server.services {
@@ -836,7 +857,7 @@ pub(super) fn refresh_watched(
         if let Some(display) = service_display(source, name).filter(|display| select(*display)) {
             server.set_video_service_opt(
                 Some((source, display)),
-                OPTION_REFRESH,
+                option,
                 super::service::SERVICE_OPTION_VALUE_TRUE,
             );
         }
@@ -862,7 +883,9 @@ pub fn new(
     let mut recording = None;
     GenericService::run(&vs, move |vs| {
         let sp = vs.sp.clone();
-        let result = run(vs, &mut recordings, &mut recording);
+        let name = sp.name();
+        // All of it, also the wait for the permission of a phone.
+        let result = capture_health::watch(&name, || run(vs, &mut recordings, &mut recording));
         // It goes on when the encoder starts anew, as long as somebody watches.
         if !sp.ok() {
             recording = None;
@@ -973,6 +996,9 @@ pub(super) struct CapturerInfo {
     pub privacy_mode_id: i32,
     pub _capturer_privacy_mode_id: i32,
     pub capturer: Box<dyn TraitCapturer>,
+    saves: Option<Saves>,
+    /// The last field, because it is dropped last.
+    _memory: CaptureMemory,
 }
 
 impl Deref for CapturerInfo {
@@ -989,31 +1015,60 @@ impl DerefMut for CapturerInfo {
     }
 }
 
-/// The viewer shows an old picture or none. Its user has to know why, and what to report.
-#[cfg(target_os = "linux")]
-fn tell_unreadable(sp: &GenericService, err: &std::io::Error) {
-    const AGAIN: Duration = Duration::from_secs(60);
-    static TOLD: Mutex<BTreeMap<(String, i32), Instant>> = Mutex::new(BTreeMap::new());
-    // Who has had no picture yet is not among the receivers, and that is who needs this most.
-    sp.snapshot(|_| Ok(())).ok();
-    let mut told = TOLD.lock().unwrap();
-    told.retain(|_, time| time.elapsed() < AGAIN);
-    let mut ids = sp.subscriber_ids();
-    ids.retain(|id| match told.entry((sp.name(), *id)) {
-        Entry::Vacant(entry) => {
-            entry.insert(Instant::now());
-            true
+/// The displays that this viewer watches, and why one has no picture or an old one.
+pub(super) fn watched_displays(server: &Server, source: VideoSource, viewer: i32) -> HashMap<usize, Option<String>> {
+    server.services.iter().filter(|(_, service)| service.is_subed(viewer)).filter_map(|(name, _)| {
+        Some((service_display(source, name)?, capture_health::missing(name)))
+    }).collect()
+}
+
+/// What a display goes without if there is not enough memory for all that its viewers want. A picture with less is better than
+/// none. It stays so until the capture starts anew.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Saves {
+    /// VP9 without 4:4:4.
+    Colours,
+    /// VP8, which needs more of the line for the same picture.
+    Vp9,
+}
+
+fn hold_memory(service: String, width: usize, height: usize) -> ResultType<(CaptureMemory, Option<Saves>)> {
+    let codec = Encoder::negotiated_codec();
+    let vp8 = (Some(Saves::Vp9), None);
+    let choices: Vec<_> = match codec {
+        CodecFormat::VP8 => vec![(None, None)],
+        _ => {
+            let has_all_colours = Encoder::vp9_uses_i444();
+            let mut choices = vec![(None, Some(has_all_colours))];
+            choices.extend(has_all_colours.then_some((Some(Saves::Colours), Some(false))));
+            choices.extend(Encoder::all_decode(CodecFormat::VP8).then_some(vp8));
+            choices
         }
-        Entry::Occupied(_) => false,
-    });
-    let mut msg_out = Message::new();
-    msg_out.set_message_box(MessageBox {
-        msgtype: "custom-nook-nocancel-hasclose".to_owned(),
-        title: "No picture".to_owned(),
-        text: format!("Keyboard, mouse, files and terminal work, but RustDesk {err}"),
-        ..Default::default()
-    });
-    sp.send_to_ids(msg_out, &ids);
+    };
+    let needs: Vec<_> = choices.iter().map(|(_, vp9)| Need::of(width, height, *vp9)).collect();
+    let (memory, choice) = CaptureMemory::hold(service.clone(), &needs).ok_or(DoesNotFit)?;
+    let saves = choices[choice].0;
+    if let Some(saves) = saves {
+        log::warn!("{service} begins with less, because there is not enough memory: {saves:?}");
+    }
+    Ok((memory, saves))
+}
+
+/// This display has to wait until there is memory for it. It is tried again as long as somebody wants to see it.
+fn wait_for_memory(sp: &GenericService, display: usize) {
+    // A viewer that comes asks for a new picture. That was this try, and only the next question ends the wait.
+    sp.set_option_bool(OPTION_REFRESH, false);
+    // The viewer translates this sentence.
+    if capture_health::cannot(&sp.name(), format!(
+        "There is not enough memory to show display {{{}}}. Show fewer displays, or choose a lower resolution.",
+        display + 1
+    )) {
+        log::warn!("{} does not begin: {DoesNotFit}", sp.name());
+    }
+    let begun = Instant::now();
+    while sp.ok() && !sp.is_option_true(OPTION_REFRESH) && begun.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn get_capturer_monitor(
@@ -1090,6 +1145,8 @@ fn get_capturer_monitor(
             log::info!("In privacy mode, the peer side cannot watch the screen");
         }
     }
+    let service = get_service_name(VideoSource::Monitor, current);
+    let (memory, saves) = hold_memory(service, width, height)?;
     let capturer = create_capturer(capturer_privacy_mode_id, display, current)?;
     Ok(CapturerInfo {
         origin,
@@ -1102,6 +1159,8 @@ fn get_capturer_monitor(
         privacy_mode_id,
         _capturer_privacy_mode_id: capturer_privacy_mode_id,
         capturer,
+        saves,
+        _memory: memory,
     })
 }
 
@@ -1123,11 +1182,14 @@ fn get_capturer_camera(
             current
         );
     };
+    let (width, height) = (camera.width as usize, camera.height as usize);
+    // All cameras are of one generation, or on their way out.
+    let service = get_service_name(VideoSource::Camera(0), current);
+    let (memory, saves) = hold_memory(service, width, height)?;
     #[cfg(not(target_os = "linux"))]
     let capturer = camera::Cameras::get_capturer(current)?;
     #[cfg(target_os = "linux")]
     let capturer = catalog.capturer(current)?;
-    let (width, height) = (camera.width as usize, camera.height as usize);
     let origin = (camera.x as i32, camera.y as i32);
     let name = &camera.name;
     let privacy_mode_id = get_privacy_mode_conn_id().unwrap_or(INVALID_PRIVACY_MODE_CONN_ID);
@@ -1154,6 +1216,8 @@ fn get_capturer_camera(
         privacy_mode_id,
         _capturer_privacy_mode_id: privacy_mode_id,
         capturer,
+        saves,
+        _memory: memory,
     });
 }
 fn get_capturer(
@@ -1199,14 +1263,20 @@ fn run(
     let display_idx = vs.idx;
     let source = vs.source; // R-S19: screenshot requests are keyed by (source, display_idx)
     let sp = vs.sp;
-    let mut c = get_capturer(
+    let mut c = match get_capturer(
         source,
         display_idx,
         #[cfg(target_os = "linux")]
         vs.camera_catalog.as_ref(),
         #[cfg(target_os = "android")]
         vs.android_generation,
-    )?;
+    ) {
+        Err(err) if err.is::<DoesNotFit>() => {
+            wait_for_memory(&sp, display_idx);
+            return Ok(());
+        }
+        capturer => capturer?,
+    };
     #[cfg(windows)]
     let mut way_back = WayBackToDxgi::default();
     #[cfg(windows)]
@@ -1273,6 +1343,9 @@ fn run(
     if sp.is_option_true(OPTION_REFRESH) {
         sp.set_option_bool(OPTION_REFRESH, false);
     }
+    // A new encoder begins with a key frame.
+    sp.set_option_bool(OPTION_KEY_FRAME, false);
+    let mut last_key_frame = Instant::now();
 
     let frame_controller = VideoFrameController::new(source, display_idx)?;
     // On Android the capture has an owner of its own, who can stop it, and start another one, without
@@ -1345,6 +1418,15 @@ fn run(
             }
             log::info!("switch to refresh");
             return Ok(());
+        }
+        if sp.is_option_true(OPTION_KEY_FRAME) && last_key_frame.elapsed() >= KEY_FRAME_INTERVAL {
+            sp.set_option_bool(OPTION_KEY_FRAME, false);
+            if !encoder.force_key_frame() {
+                return Ok(());
+            }
+            last_key_frame = Instant::now();
+            // On a still screen the last picture is encoded once more.
+            frame_pending = true;
         }
         if codec_format != Encoder::negotiated_codec() {
             log::info!(
@@ -1538,8 +1620,9 @@ fn run(
             Err(err) => Err(err),
         };
 
+        let is_silent = is_silent_camera(vs.source, &res);
         match res {
-            Err(ref e) if e.kind() == WouldBlock => {
+            Err(ref e) if e.kind() == WouldBlock || is_silent => {
                 #[cfg(windows)]
                 if try_gdi > 0 && !c.is_gdi() {
                     if try_gdi > 3 {
@@ -1606,7 +1689,8 @@ fn run(
                 }
                 #[cfg(target_os = "linux")]
                 if err.kind() == std::io::ErrorKind::Unsupported {
-                    tell_unreadable(&sp, &err);
+                    // The user has to know why, and what to report.
+                    capture_health::cannot(&sp.name(), format!("Keyboard, mouse, files and terminal work, but RustDesk {err}"));
                 }
                 #[cfg(not(windows))]
                 return Err(err.into());
@@ -1619,11 +1703,20 @@ fn run(
             }
         }
 
+        // Also if nothing has changed. A picture that cannot be encoded is none.
+        let works = !is_silent && encode_fail_counter == 0;
+        if works {
+            capture_health::works(&_raii.name);
+        }
         let timeout_millis = 3_000u64;
         let wait_begin = Instant::now();
         while wait_begin.elapsed().as_millis() < timeout_millis as _ {
             if !frame_controller.is_capturing() {
                 return Ok(());
+            }
+            if works {
+                // A viewer that is slow says nothing about the capture.
+                capture_health::works(&_raii.name);
             }
             if vs.source.is_monitor() {
                 if check_privacy_mode_changed(
@@ -1636,7 +1729,7 @@ fn run(
                     return Ok(());
                 }
             }
-            if frame_wait_can_finish(&sp, &frame_controller, Duration::from_millis(300)) {
+            if frame_wait_can_finish(&sp, &frame_controller, Duration::from_millis(300), spf * 3 / 2) {
                 break;
             }
         }
@@ -1657,6 +1750,11 @@ fn run(
     }
 
     Ok(())
+}
+
+/// The camera gave no picture in time. The next one may come, so the capture goes on.
+fn is_silent_camera<T>(source: VideoSource, result: &std::io::Result<T>) -> bool {
+    !source.is_monitor() && matches!(result, Err(error) if error.kind() == std::io::ErrorKind::TimedOut)
 }
 
 /// Succeeds if the capturer now captures through GDI after `err`. Otherwise the error stands, and the
@@ -1730,6 +1828,8 @@ impl Drop for Raii {
         #[cfg(feature = "vram")]
         Encoder::update(scrap::codec::EncodingUpdate::Check);
         VIDEO_QOS.lock().unwrap().remove_display(&self.name, &self.generation);
+        // This is dropped last, after the encoder and the capture.
+        hbb_common::give_back::give_back_to_the_system();
     }
 }
 
@@ -1760,6 +1860,14 @@ fn setup_encoder(
         let encoder_cfg = get_encoder_config(c, CodecFormat::VP9, quality, record);
         let encoder = Encoder::new(encoder_cfg.clone(), false)?;
         return Ok((encoder, encoder_cfg, negotiated, false));
+    }
+    if let Some(saves) = c.saves {
+        let codec = if saves == Saves::Vp9 { CodecFormat::VP8 } else { CodecFormat::VP9 };
+        let encoder_cfg = get_encoder_config(c, codec, quality, record);
+        let encoder = Encoder::new(encoder_cfg.clone(), false)?;
+        // The other displays have what was agreed on, and this one starts anew when that changes.
+        let wanted_i444 = Encoder::use_i444(&encoder_cfg);
+        return Ok((encoder, encoder_cfg, negotiated, wanted_i444));
     }
     let start = |encoder_cfg: EncoderCfg| -> ResultType<(Encoder, EncoderCfg, CodecFormat, bool)> {
         let codec_format = Encoder::set_fallback(negotiated, &encoder_cfg);
@@ -2034,7 +2142,6 @@ fn handle_one_frame(
             let repeat = !encoder.latency_free();
             // repeat encoders can reach max_fail_times on the first frame
             if (first && !repeat) || *encode_fail_counter >= max_fail_times {
-                *encode_fail_counter = 0;
                 if encoder.is_hardware() {
                     encoder.disable();
                     log::error!("switch due to encoding fails, first frame: {first}, error: {e:?}");
@@ -2377,14 +2484,14 @@ mod video_frame_ack_tests {
         let replacement_round = prepare(&replacement, &ids(&[12]), 1);
 
         notify_video_frame_fetched(VideoSource::Monitor, 10_001, monitor_round, 11, None);
-        assert!(monitor.wait_for_progress(Duration::ZERO));
-        assert!(!camera.wait_for_progress(Duration::ZERO));
+        assert!(monitor.wait_for_progress(Duration::ZERO, Duration::ZERO));
+        assert!(!camera.wait_for_progress(Duration::ZERO, Duration::ZERO));
 
         notify_video_frame_fetched(VideoSource::Camera(1), 10_001, camera_round, 12, None);
-        assert!(camera.wait_for_progress(Duration::ZERO));
-        assert!(!replacement.wait_for_progress(Duration::ZERO));
+        assert!(camera.wait_for_progress(Duration::ZERO, Duration::ZERO));
+        assert!(!replacement.wait_for_progress(Duration::ZERO, Duration::ZERO));
         notify_video_frame_fetched(VideoSource::Camera(2), 10_001, replacement_round, 12, None);
-        assert!(replacement.wait_for_progress(Duration::ZERO));
+        assert!(replacement.wait_for_progress(Duration::ZERO, Duration::ZERO));
     }
 
     #[test]
@@ -2394,12 +2501,12 @@ mod video_frame_ack_tests {
         let round = prepare(&controller, &ids(&[21, 22]), 1);
 
         notify_video_frame_fetched(VideoSource::Monitor, 10_002, round, 99, None);
-        assert!(!controller.wait_for_progress(Duration::ZERO));
+        assert!(!controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
 
         notify_video_frame_fetched(VideoSource::Monitor, 10_002, round, 21, None);
-        assert!(controller.wait_for_progress(Duration::ZERO));
+        assert!(controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
         retire_video_frame_connection(21);
-        assert!(controller.wait_for_progress(Duration::ZERO));
+        assert!(controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
     }
 
     #[test]
@@ -2411,7 +2518,7 @@ mod video_frame_ack_tests {
         let (wait_result_tx, wait_result_rx) = std::sync::mpsc::sync_channel(0);
 
         let waiter = std::thread::spawn(move || {
-            let advanced = controller.wait_for_progress(Duration::from_secs(5));
+            let advanced = controller.wait_for_progress(Duration::from_secs(5), Duration::ZERO);
             wait_result_tx
                 .send(advanced)
                 .expect("test wait-result receiver must remain live");
@@ -2439,6 +2546,37 @@ mod video_frame_ack_tests {
         waiter.join().expect("test capture waiter must not panic");
     }
 
+    /// All viewers get the same frames. One that is a little slower would lose every other one, and each loss costs all of
+    /// them a key frame.
+    #[test]
+    fn the_capture_gives_a_slower_viewer_a_moment_and_no_more() {
+        let _test = ACK_TEST_LOCK.lock().unwrap();
+        let controller = VideoFrameController::new(VideoSource::Monitor, 10_009).unwrap();
+        let (moment, long) = (Duration::from_millis(80), Duration::from_secs(5));
+        let fetched = |round, viewer| notify_video_frame_fetched(VideoSource::Monitor, 10_009, round, viewer, None);
+        let begun = Instant::now();
+        let round = prepare(&controller, &ids(&[41, 42]), 1);
+        fetched(round, 41);
+        assert!(!controller.wait_for_progress(Duration::ZERO, moment));
+        assert!(controller.wait_for_progress(long, moment));
+        assert!(begun.elapsed() >= moment && begun.elapsed() < long / 2);
+        // Both can take the next one, or one of them has lost this one: nobody has to wait.
+        for is_lost in [false, true] {
+            let round = prepare(&controller, &ids(&[41, 42]), 2 + u64::from(is_lost));
+            fetched(round, 41);
+            if is_lost {
+                retire_video_frame_round(VideoSource::Monitor, 10_009, round, 42);
+            } else {
+                fetched(round, 42);
+            }
+            assert!(controller.wait_for_progress(Duration::ZERO, long));
+        }
+        // A frame that all have lost is no progress.
+        let round = prepare(&controller, &ids(&[41]), 9);
+        retire_video_frame_round(VideoSource::Monitor, 10_009, round, 41);
+        assert!(!controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
+    }
+
     #[test]
     fn r_s11fb_late_completion_cannot_satisfy_a_new_round() {
         let _test = ACK_TEST_LOCK.lock().unwrap();
@@ -2447,9 +2585,9 @@ mod video_frame_ack_tests {
         let current_round = prepare(&controller, &ids(&[31]), 2);
 
         notify_video_frame_fetched(VideoSource::Monitor, 10_003, old_round, 31, None);
-        assert!(!controller.wait_for_progress(Duration::ZERO));
+        assert!(!controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
         notify_video_frame_fetched(VideoSource::Monitor, 10_003, current_round, 31, None);
-        assert!(controller.wait_for_progress(Duration::ZERO));
+        assert!(controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
     }
 
     #[test]
@@ -2461,8 +2599,8 @@ mod video_frame_ack_tests {
         prepare(&camera, &ids(&[31]), 1);
 
         retire_video_frame_connection(31);
-        assert!(monitor.wait_for_progress(Duration::ZERO));
-        assert!(camera.wait_for_progress(Duration::ZERO));
+        assert!(monitor.wait_for_progress(Duration::ZERO, Duration::ZERO));
+        assert!(camera.wait_for_progress(Duration::ZERO, Duration::ZERO));
     }
 
     #[test]
@@ -2473,12 +2611,12 @@ mod video_frame_ack_tests {
         let current_round = prepare(&controller, &ids(&[32]), 2);
 
         retire_video_frame_round(VideoSource::Monitor, 10_005, old_round, 32);
-        assert!(!controller.wait_for_progress(Duration::ZERO));
+        assert!(!controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
         retire_video_frame_round(VideoSource::Monitor, 10_005, current_round, 32);
-        assert!(!controller.wait_for_progress(Duration::ZERO));
+        assert!(!controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
         notify_video_frame_fetched(VideoSource::Monitor, 10_005, current_round, 32, None);
         assert!(
-            !controller.wait_for_progress(Duration::ZERO),
+            !controller.wait_for_progress(Duration::ZERO, Duration::ZERO),
             "a receipt for a locally retired candidate must remain inert"
         );
 
@@ -2490,7 +2628,7 @@ mod video_frame_ack_tests {
             32,
             None,
         );
-        assert!(controller.wait_for_progress(Duration::ZERO));
+        assert!(controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
     }
 
     #[test]
@@ -2499,13 +2637,13 @@ mod video_frame_ack_tests {
         let controller = VideoFrameController::new(VideoSource::Monitor, 10_006).unwrap();
 
         prepare(&controller, &HashSet::new(), 1);
-        assert!(controller.wait_for_progress(Duration::ZERO));
+        assert!(controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
 
         prepare(&controller, &ids(&[33, 34]), 2);
         retire_video_frame_connection(33);
-        assert!(!controller.wait_for_progress(Duration::ZERO));
+        assert!(!controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
         retire_video_frame_connection(34);
-        assert!(controller.wait_for_progress(Duration::ZERO));
+        assert!(controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
     }
 
     #[test]
@@ -2518,10 +2656,11 @@ mod video_frame_ack_tests {
         assert!(!frame_wait_can_finish(
             &service,
             &controller,
+            Duration::ZERO,
             Duration::ZERO
         ));
         service.set_option_bool(OPTION_REFRESH, true);
-        assert!(frame_wait_can_finish(&service, &controller, Duration::ZERO));
+        assert!(frame_wait_can_finish(&service, &controller, Duration::ZERO, Duration::ZERO));
     }
 
     #[test]
@@ -2862,7 +3001,7 @@ mod refresh_tests {
             services.push(service);
         }
         let refreshed = |source, conn_id, display: Option<usize>| {
-            refresh_watched(&server, source, conn_id, |watched| {
+            refresh_watched(&server, source, conn_id, OPTION_REFRESH, |watched| {
                 display.map_or(true, |display| display == watched)
             });
             let mut names = Vec::new();

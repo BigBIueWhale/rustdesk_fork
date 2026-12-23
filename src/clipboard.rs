@@ -185,9 +185,12 @@ const SENSITIVE_MARK: (&str, &[u8]) = ("org.nspasteboard.ConcealedType", b"1");
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "android")))]
 const SENSITIVE_MARK: (&str, &[u8]) = ("x-kde-passwordManagerHint", b"secret");
 
-/// What the viewer in a single file has put there.
+/// What the viewer in a single file has put there. By this, the starter knows at the end what it has to remove
+/// (libs/portable/src/viewer_starter.rs).
 #[cfg(not(target_os = "android"))]
-const VIEWER_FILE_MARK: &str = "RustDesk Viewer";
+fn viewer_file_mark() -> ClipboardData {
+    ClipboardData::Special(("RustDesk Viewer".to_owned(), vec![1]))
+}
 
 /// In the order in which they are read. One read keeps a limited amount, and the picture of a
 /// copied spreadsheet must not take the room of its cells.
@@ -835,8 +838,7 @@ pub(crate) fn native_clipboard_data_from_multi_clipboards(
         mark_as_sensitive(&mut data);
     }
     if keeps_nothing && !data.is_empty() {
-        // By this, the starter knows at the end what it has to remove (libs/portable/src/viewer_starter.rs).
-        data.push(ClipboardData::Special((VIEWER_FILE_MARK.to_owned(), vec![1])));
+        data.push(viewer_file_mark());
     }
     data
 }
@@ -851,11 +853,15 @@ fn mark_as_sensitive(data: &mut Vec<ClipboardData>) {
     }
 }
 
-/// Copies a password of ours, and asks clipboard histories and the cloud not to keep it.
+/// Copies a password of ours, and asks clipboard histories and the cloud not to keep it. In the viewer in a single file,
+/// everything that is copied in its windows goes this way.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn copy_secret(text: String) -> ResultType<()> {
     let mut data = vec![ClipboardData::Text(text)];
     mark_as_sensitive(&mut data);
+    if hbb_common::config::keeps_nothing() {
+        data.push(viewer_file_mark());
+    }
     let mut ctx = CLIPBOARD_CTX.lock().unwrap();
     let _lock = ARBOARD_MTX.lock().unwrap();
     if ctx.is_none() {

@@ -36,6 +36,26 @@ void main() {
     expect(find.textContaining('Nothing stays'), findsOneWidget);
   });
 
+  testWidgets('the start page says that settings are kept, and lets the user leave them', (tester) async {
+    var state = 'beside';
+    Widget page() => MaterialApp(
+        home: Material(
+            child: ViewerFileNotice(
+                state: () => state, translateText: (text) => text, onLeave: () async => state = 'nothing')));
+    await tester.pumpWidget(page());
+    expect(find.textContaining('are kept in the folder'), findsOneWidget);
+    await tester.tap(find.text('Keep nothing this time'));
+    await tester.pumpAndSettle();
+    expect(state, 'nothing');
+    expect(find.byType(TextButton), findsNothing);
+    for (final other in ['', 'alone', 'of-another-copy', 'only-read', 'failed']) {
+      state = other;
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(page());
+      expect(find.byType(TextButton), findsNothing, reason: other);
+    }
+  });
+
   testWidgets('the second copy offers nothing to change', (tester) async {
     await tester.pumpWidget(MaterialApp(
         home: Material(child: ViewerFileSettings(

@@ -289,6 +289,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
               overflow: TextOverflow.clip,
               style: Theme.of(context).textTheme.bodySmall,
             ),
+          if (isOutgoingOnly) const ViewerFileNotice(),
         ],
       ),
     );

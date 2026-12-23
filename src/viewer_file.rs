@@ -19,6 +19,8 @@ pub(crate) fn begin(arguments: Vec<String>) -> ResultType<Vec<String>> {
         bail!("RustDesk Viewer knows no such command. Open it without one, or for example with: --connect 192.0.2.10");
     }
     config::keep_nothing()?;
+    #[cfg(windows)]
+    end_quietly_after_a_panic();
     // For the windows, and for everything that has a name in this computer, so that nothing meets the installed program.
     *config::APP_NAME.write().unwrap() = NAME.to_owned();
     config::HARD_SETTINGS.write().unwrap().insert("conn-type".to_owned(), "outgoing".to_owned());
@@ -26,6 +28,16 @@ pub(crate) fn begin(arguments: Vec<String>) -> ResultType<Vec<String>> {
         config::look_beside(std::path::Path::new(&file));
     }
     Ok(arguments)
+}
+
+/// Rust would end the process in a way of which Windows makes a report, with what is in the memory.
+#[cfg(windows)]
+fn end_quietly_after_a_panic() {
+    use winapi::um::processthreadsapi::{GetCurrentProcess, TerminateProcess};
+
+    std::panic::set_hook(Box::new(|_| unsafe {
+        TerminateProcess(GetCurrentProcess(), 101);
+    }));
 }
 
 #[cfg(windows)]

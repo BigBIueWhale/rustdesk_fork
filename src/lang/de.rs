@@ -665,5 +665,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Keep settings beside this file", "Einstellungen neben dieser Datei behalten"),
         ("Delete the folder with your computers and settings?", "Den Ordner mit Ihren Computern und Einstellungen löschen?"),
         ("Do you not own this computer? It can record what you type and see. Set a different password for the remote computer afterwards.", "Gehört Ihnen dieser Computer nicht? Er kann aufzeichnen, was Sie tippen und sehen. Setzen Sie danach ein anderes Passwort für den entfernten Computer."),
+        ("The computers that you connect to are kept in the folder beside this file.", "Die Computer, mit denen Sie sich verbinden, bleiben im Ordner neben dieser Datei."),
+        ("Keep nothing this time", "Diesmal nichts behalten"),
+        ("This viewer runs as administrator. It has read the settings beside this file, but changes nothing there.", "Dieser Viewer läuft als Administrator. Er hat die Einstellungen neben dieser Datei gelesen, ändert dort aber nichts."),
     ].iter().cloned().collect();
 }

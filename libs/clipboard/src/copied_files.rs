@@ -10,6 +10,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 /// How long the path of a pasted file can be in UTF-16 in the usual list. Windows has given its format.
@@ -19,6 +20,10 @@ pub(crate) const MAX_LONG_PATH_UNITS: usize = 32_767;
 /// What `write_long_paths` puts before each path, and the two numbers that say how many there are of each kind.
 const LONG_PATH_HEAD_BYTES: usize = 8;
 const LIST_HEAD_BYTES: usize = 8;
+/// How long files are opened to see whether they can be read. The virus scanner of Windows looks at each of them, which
+/// took five minutes for 80,000 small ones, and the other computer does not wait so long for the list. A file that was not
+/// opened and cannot be read fails when it is pasted.
+const CHECK_TIME: Duration = Duration::from_secs(3);
 pub(crate) const PATH_TOO_LONG: &str = "its path is too long for a paste, but not for the file transfer";
 
 /// Calls `add` with the place of each file, the folder that its path in the paste begins after, and what it is.
@@ -45,6 +50,7 @@ pub(crate) fn list(
         long: Vec::new(),
         long_bytes: 0,
         is_empty: true,
+        check_until: Instant::now() + CHECK_TIME,
     };
     for path in copied {
         // Search results come from different folders.
@@ -74,6 +80,7 @@ struct Listing<'a> {
     long: Vec<(PathBuf, Rc<Path>, Metadata, usize)>,
     long_bytes: usize,
     is_empty: bool,
+    check_until: Instant,
 }
 
 impl Listing<'_> {
@@ -131,7 +138,7 @@ impl Listing<'_> {
         // Reading a pipe would wait for somebody who writes to it.
         if !metadata.is_file() && !metadata.is_dir() { return Err(refused("it is a device, a pipe or a socket")); }
         let entries = if metadata.is_dir() { Some(std::fs::read_dir(path)?) } else { None };
-        if entries.is_none() { check_readable(path)?; }
+        if entries.is_none() && Instant::now() < self.check_until { check_readable(path)?; }
         if units > MAX_PATH_UNITS {
             let bytes = DESCRIPTOR_BYTES + LONG_PATH_HEAD_BYTES + 2 * units;
             if bytes > self.limit.saturating_sub(self.long_bytes) { return Err(refused(PATH_TOO_LONG)); }

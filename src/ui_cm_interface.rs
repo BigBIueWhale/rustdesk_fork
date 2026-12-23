@@ -162,6 +162,7 @@ fn is_cm_egress_data(data: &Data) -> bool {
         | Data::CmIsBusy
         | Data::ChatMessage { .. }
         | Data::CmFileResponse(_)
+        | Data::FileTransferLog(_)
         | Data::VoiceCallCommand(_) => true,
         #[cfg(target_os = "windows")]
         Data::ClipboardFile(_) => true,
@@ -1110,7 +1111,10 @@ pub trait InvokeUiCM: Send + Clone + 'static + Sized {
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(Clone, Copy)]
-struct NoUiCmHandler;
+struct NoUiCmHandler {
+    /// Another process shows the session, and hears through it what happens to the files here.
+    tells_session: bool,
+}
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl InvokeUiCM for NoUiCmHandler {
@@ -1130,13 +1134,12 @@ impl InvokeUiCM for NoUiCmHandler {
 
     fn update_voice_call_state(&self, _client: &Client) {}
 
-    fn file_transfer_log(
-        &self,
-        _id: i32,
-        _registry_generation: i64,
-        _action: &str,
-        _log: &str,
-    ) {
+    fn file_transfer_log(&self, id: i32, generation: i64, action: &str, log: &str) {
+        if !self.tells_session { return; }
+        let Some(tx) = sender_of(CmClientOwner { id, generation }) else { return };
+        if let Err(error) = tx.send(Data::FileTransferLog((action.to_owned(), log.to_owned()))) {
+            log::debug!("the session of these files has ended: {error}");
+        }
     }
 }
 
@@ -1320,6 +1323,13 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
     }
 }
 
+#[cfg(not(any(target_os = "ios")))]
+fn sender_of(owner: CmClientOwner) -> Option<CmEgressSender> {
+    let clients = CLIENTS.read().unwrap();
+    let client = clients.clients.get(&owner.id)?;
+    (clients.is_current(owner) && !client.disconnected).then(|| client.tx.clone())
+}
+
 #[inline]
 #[cfg(not(any(target_os = "ios")))]
 pub fn close(id: i32, registry_generation: i64) -> bool {
@@ -1327,15 +1337,7 @@ pub fn close(id: i32, registry_generation: i64) -> bool {
         id,
         generation: registry_generation,
     };
-    let tx = {
-        let clients = CLIENTS.read().unwrap();
-        clients
-            .clients
-            .get(&id)
-            .filter(|client| clients.is_current(owner) && !client.disconnected)
-            .map(|client| client.tx.clone())
-    };
-    if let Some(tx) = tx {
+    if let Some(tx) = sender_of(owner) {
         match tx.send(Data::Close) {
             Ok(()) => true,
             Err(error) => {
@@ -1732,8 +1734,11 @@ where
                                             break;
                                         }
                                     };
-                                    // It comes for every block and changes nothing that the window shows.
-                                    let is_report = matches!(fs, ipc::FS::ReadTaken { .. });
+                                    // They come for every block. The first changes nothing that the window shows, and
+                                    // nobody reads the other one so often.
+                                    let is_report = matches!(fs, ipc::FS::ReadTaken { .. })
+                                        || matches!(fs, ipc::FS::WriteBlock { .. })
+                                            && logged_at.map_or(false, |at| at.elapsed() < LOG_INTERVAL);
                                     let operation_tx = self.tx.clone();
                                     let operation_token = self.cm_auth_token.clone();
                                     let operation_id = self.conn_id;
@@ -1792,8 +1797,11 @@ where
                                             break;
                                         }
                                     }
-                                    if !is_report && !self.cm.file_transfer_log(owner_key, "transfer", &log) {
-                                        break;
+                                    if !is_report {
+                                        logged_at = Some(Instant::now());
+                                        if !self.cm.file_transfer_log(owner_key, "transfer", &log) {
+                                            break;
+                                        }
                                     }
                                 }
                                 Data::FS(_) => {
@@ -2203,7 +2211,11 @@ pub fn start_cm_no_ui() {
     set_exit_on_idle(true);
     #[cfg(target_os = "linux")]
     std::thread::spawn(crate::ipc::start_pa);
-    start_ipc(ConnectionManager::new(NoUiCmHandler, 0));
+    #[cfg(windows)]
+    let tells_session = crate::common::is_administrator_files();
+    #[cfg(not(windows))]
+    let tells_session = false;
+    start_ipc(ConnectionManager::new(NoUiCmHandler { tells_session }, 0));
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -8008,6 +8020,30 @@ mod tests {
         ));
         assert!(registry.clients.is_empty());
         assert_eq!(client.registry_generation, 0);
+    }
+
+    #[tokio::test]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    async fn a_process_without_a_window_tells_its_session_about_the_files() {
+        let id = 2_000_200_013;
+        for tells_session in [true, false] {
+            let (tx, mut session) = cm_egress_channel();
+            let owner = {
+                let mut client = registry_test_client(id, "files");
+                client.tx = tx;
+                CLIENTS.write().unwrap().admit(&mut client, 73).unwrap().0
+            };
+            let manager = ConnectionManager::new(NoUiCmHandler { tells_session }, 0);
+            assert!(manager.file_transfer_log(owner, "transfer", "half"));
+            let told = tokio::time::timeout(std::time::Duration::from_millis(100), session.recv()).await;
+            let expected = tells_session.then(|| ("transfer".to_owned(), "half".to_owned()));
+            let told = told.ok().flatten().map(|item| match item {
+                CmEgressItem::Data(Data::FileTransferLog(log)) => log,
+                _ => panic!("something else"),
+            });
+            assert_eq!(told, expected);
+            CLIENTS.write().unwrap().clients.remove(&id);
+        }
     }
 
     #[test]

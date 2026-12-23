@@ -1340,6 +1340,14 @@ pub async fn start_ipc_url_server() {
                             })
                             .to_string()
                         }
+                        crate::ipc::DesktopUrlIpcRequest::OpenOwn { url } => {
+                            serde_json::json!({
+                                "name": "on_url_scheme_received",
+                                "url": url,
+                                "own": "true",
+                            })
+                            .to_string()
+                        }
                         crate::ipc::DesktopUrlIpcRequest::Activate {} => {
                             serde_json::json!({
                                 "name": "on_desktop_instance_activate_requested",

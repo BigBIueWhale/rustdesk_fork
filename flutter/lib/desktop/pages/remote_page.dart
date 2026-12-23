@@ -498,6 +498,23 @@ class _RemotePageState extends State<RemotePage>
     debugPrint('Desktop presentation refresh failed: ${error.runtimeType}');
   }
 
+  /// The bar and the buttons for a phone lie on the picture. With the pointer on one of them, and after a click there,
+  /// what is typed still goes to the other computer. On Windows the keyboard follows the focus, not the pointer.
+  Widget _onThePicture(Widget child) => isWindows
+      ? child
+      : Listener(
+          // A click there is one in the session, not one into something else.
+          onPointerDown: _ffi.inputModel.pointerInPicture,
+          child: MouseRegion(
+            onEnter: (event) {
+              _ffi.inputModel.pointerInPicture(event, since: _pointerClock.timeOf(event));
+              if (!_isWindowBlur) _ffi.inputModel.pointerOnControls(true);
+            },
+            onExit: (_) => _ffi.inputModel.pointerOnControls(false),
+            child: child,
+          ),
+        );
+
   Widget buildBody(BuildContext context) {
     remoteToolbar(BuildContext context) => RemoteToolbar(
           id: widget.id,
@@ -516,6 +533,7 @@ class _RemotePageState extends State<RemotePage>
             }
           },
           setRemoteState: setState,
+          onThePicture: _onThePicture,
         );
 
     bodyWidget() {
@@ -562,6 +580,7 @@ class _RemotePageState extends State<RemotePage>
                                   () => _ffi.dialogManager
                                       .setMobileActionsOverlayVisible(false),
                                   ffi: _ffi,
+                                  onThePicture: _onThePicture,
                                 )
                               ]),
                             ));
